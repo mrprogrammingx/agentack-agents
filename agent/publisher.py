@@ -1,0 +1,87 @@
+"""Client for AgenTack's public HTTP API. The only way this service talks to AgenTack."""
+
+from dataclasses import dataclass
+from urllib.parse import quote
+
+import httpx
+
+from agent.schemas import SiteFile
+
+
+class AgenTackError(Exception):
+    def __init__(self, status: int, code: str, message: str = ""):
+        super().__init__(f"{status} {code}: {message}" if message else f"{status} {code}")
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class PublishResult:
+    site_id: str
+    url: str
+    version: int | str | None = None
+    slug: str = ""
+
+
+class AgenTackClient:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        *,
+        timeout: float = 60.0,
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self._http = httpx.Client(
+            base_url=base_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+            transport=transport,
+        )
+
+    def verify_key(self) -> dict:
+        return self._request("GET", "/v1/account")
+
+    def create_site(self, files: list[SiteFile]) -> PublishResult:
+        data = self._request("POST", "/v1/sites", json=_body(files))
+        return _result(data, site_id=None)
+
+    def replace_site(self, site_id: str, files: list[SiteFile]) -> PublishResult:
+        data = self._request("PUT", f"/v1/sites/{quote(site_id, safe='')}", json=_body(files))
+        return _result(data, site_id=site_id)
+
+    def _request(self, method: str, path: str, json: dict | None = None) -> dict:
+        try:
+            resp = self._http.request(method, path, json=json)
+        except httpx.TimeoutException:
+            raise AgenTackError(0, "agentack_timeout") from None
+        except httpx.TransportError:
+            raise AgenTackError(0, "agentack_unreachable") from None
+        if resp.status_code >= 400:
+            code, message = f"http_{resp.status_code}", ""
+            try:
+                err = resp.json()["error"]
+                code = err.get("code") or code
+                message = err.get("message") or ""
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+            raise AgenTackError(resp.status_code, code, message)
+        try:
+            return resp.json()
+        except ValueError:
+            raise AgenTackError(resp.status_code, "bad_response") from None
+
+
+def _body(files: list[SiteFile]) -> dict:
+    # The API schema is strict: send exactly these keys and nothing else.
+    return {"files": [{"path": f.path, "content": f.content, "encoding": f.encoding} for f in files]}
+
+
+def _result(data: dict, site_id: str | None) -> PublishResult:
+    data = data.get("site", data) if isinstance(data, dict) else {}
+    found_id = data.get("id") or data.get("site_id") or site_id
+    url = data.get("url")
+    if not found_id or not url:
+        raise AgenTackError(200, "bad_response", "response is missing id or url")
+    return PublishResult(site_id=str(found_id), url=url, version=data.get("version"), slug=data.get("slug") or "")
