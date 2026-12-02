@@ -1,7 +1,10 @@
 """FastAPI service: POST /v1/build streams the pipeline as Server-Sent Events.
 
-The caller's Bearer token is their own AgenTack key. It is checked with GET /v1/account, used
-for this build only, and never stored or logged (chats keep an HMAC of it).
+The caller's Bearer token is their own AgenTack key, or a short-lived browser token (ap_bt_...) from
+AgenTack's /build page; both are checked with GET /v1/account in the same way. The token is used
+for this request only and never stored or logged. Chats and build counters belong to the ACCOUNT:
+they are keyed by an HMAC of the account id that GET /v1/account returns, so a new token or a
+rotated key keeps its chats.
 Logs: stage names, timings, error codes and chat ids only.
 """
 
@@ -18,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -35,6 +38,11 @@ log = logging.getLogger(__name__)
 
 DB_FILE = "agentack-agents.sqlite3"
 RETENTION_EVERY_SECONDS = 3600
+MAX_TOKEN_CHARS = 512
+TITLE_CHARS = 80
+# SSE through Cloudflare and any proxy: no caching, no compression or other changes (no-transform),
+# no buffering (X-Accel-Buffering). Pings keep the connection under Cloudflare's 100 s idle limit.
+SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
 
 
 class ApiError(Exception):
@@ -213,45 +221,94 @@ def create_app(
         code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "error")
         return _error(exc.status_code, code, str(exc.detail).lower())
 
-    def key_hash(key: str) -> str:
-        return limits.hmac_hex(hash_secret, key)
+    def owner_hash(account: dict) -> str:
+        """HMAC of the account id: the owner of chats and build counters. Never the key itself."""
+        account_id = account.get("account_id")
+        if isinstance(account_id, bool) or not isinstance(account_id, (str, int)) or not str(account_id).strip():
+            log.warning("agentack.account_check_failed code=account_id_missing")
+            raise ApiError(502, "agentack_unavailable", "AgenTack did not say which account this key belongs to; try again")
+        return limits.hmac_hex(hash_secret, f"account:{str(account_id).strip()}")
 
-    def owned_chat(chat_id: str, key: str) -> dict:
+    async def authenticate(request: Request) -> tuple[AgenTackClient, dict]:
+        """The caller's AgenTack client (their key or token, this request only) and their account."""
+        key = _bearer(request)
+        agentack = AgenTackClient(settings.agentack_api_base_url, key, transport=agentack_transport)
+        return agentack, await asyncio.to_thread(_check_key, agentack)
+
+    def owned_chat(chat_id: str, owner: str) -> dict:
         chat = store.get_chat(chat_id)
-        if chat is None or not secrets.compare_digest(chat["key_hash"], key_hash(key)):
+        if chat is None or not secrets.compare_digest(chat["owner_hash"], owner):
             raise ApiError(404, "not_found", "chat not found")  # same answer for "not yours"
         return chat
+
+    def site_json(chat: dict) -> dict | None:
+        if not chat["site_id"]:
+            return None
+        return {"id": chat["site_id"], "url": chat["site_url"], "version": chat["site_version"]}
+
+    def build_json(chat_id: str) -> dict:
+        build = builds.get(chat_id)
+        return {"running": True, "stage": build["stage"]} if build else {"running": False}
 
     @app.get("/healthz")
     async def healthz():
         return {"status": "ok"}
 
+    @app.get("/v1/chats")
+    async def list_chats(
+        request: Request,
+        limit: int = Query(20, ge=1, le=50),
+        cursor: str | None = Query(None, min_length=1, max_length=200),
+    ):
+        """The account's chats, most recently updated first, `limit` per page; `next_cursor` for more."""
+        _, account = await authenticate(request)
+        owner = owner_hash(account)
+        try:
+            rows, next_cursor = await asyncio.to_thread(store.list_chats, owner, limit, cursor)
+        except ValueError:
+            raise ApiError(422, "validation_error", "invalid request: cursor") from None
+        return JSONResponse(
+            {
+                "chats": [
+                    {
+                        "chat_id": row["chat_id"],
+                        "title": _title(row["first_message"]),
+                        "created_at": _iso(row["created_at"]),
+                        "updated_at": _iso(row["updated_at"]),
+                        "site": site_json(row),
+                        "build": build_json(row["chat_id"]),
+                    }
+                    for row in rows
+                ],
+                "next_cursor": next_cursor,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/v1/chats/{chat_id}")
     async def get_chat(chat_id: str, request: Request):
-        key = _bearer(request)
-        chat = await asyncio.to_thread(owned_chat, chat_id, key)
-        build = builds.get(chat_id)
-        return {
-            "chat_id": chat_id,
-            "created_at": _iso(chat["created_at"]),
-            "updated_at": _iso(chat["updated_at"]),
-            "messages": [{"role": m["role"], "text": m["text"], "at": _iso(m["at"])} for m in chat["messages"]],
-            "site": (
-                {"id": chat["site_id"], "url": chat["site_url"], "version": chat["site_version"]}
-                if chat["site_id"]
-                else None
-            ),
-            "build": {"running": True, "stage": build["stage"]} if build else {"running": False},
-        }
+        _, account = await authenticate(request)
+        chat = await asyncio.to_thread(owned_chat, chat_id, owner_hash(account))
+        return JSONResponse(
+            {
+                "chat_id": chat_id,
+                "created_at": _iso(chat["created_at"]),
+                "updated_at": _iso(chat["updated_at"]),
+                "messages": [{"role": m["role"], "text": m["text"], "at": _iso(m["at"])} for m in chat["messages"]],
+                "site": site_json(chat),
+                "build": build_json(chat_id),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.post("/v1/build")
     async def build(body: BuildRequest, request: Request):
-        key = _bearer(request)
-        agentack = AgenTackClient(settings.agentack_api_base_url, key, transport=agentack_transport)
-        account = await asyncio.to_thread(_check_key, agentack)
+        agentack, account = await authenticate(request)
         kind = limits.normalize_kind(account.get("kind"))
+        limits.refuse_guests_if_off(settings, kind)  # before anything else, even a rename
+        owner = owner_hash(account)
 
-        chat = await asyncio.to_thread(owned_chat, body.chat_id, key) if body.chat_id else None
+        chat = await asyncio.to_thread(owned_chat, body.chat_id, owner) if body.chat_id else None
         chat_id = chat["chat_id"] if chat else secrets.token_urlsafe(24)
         site_id = chat["site_id"] if chat else None
         is_rename = bool(site_id) and rename_request(body.message) is not None
@@ -265,13 +322,13 @@ def create_app(
                     store,
                     settings,
                     kind=kind,
-                    key_hash=key_hash(key),
+                    owner_hash=owner,
                     ip_hash=limits.hmac_hex(ip_salt, _client_ip(request, settings)),
                     follow_up=bool(site_id),
                     now=now,
                 )
             if chat is None:
-                await asyncio.to_thread(store.create_chat, chat_id, key_hash(key), now)
+                await asyncio.to_thread(store.create_chat, chat_id, owner, now)
             await asyncio.to_thread(store.add_message, chat_id, "user", body.message, now)
         except BaseException:
             builds.release(chat_id)
@@ -315,7 +372,7 @@ def create_app(
         return StreamingResponse(
             stream(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers=SSE_HEADERS,
         )
 
     def _run_build(job: dict, emit) -> None:
@@ -376,14 +433,14 @@ def _check_key(agentack: AgenTackClient) -> dict:
         return agentack.verify_key()
     except AgenTackError as exc:
         if exc.status == 401:
-            raise ApiError(401, "unauthorized", "invalid AgenTack API key", {"WWW-Authenticate": "Bearer"}) from None
+            raise ApiError(401, "unauthorized", "invalid or expired AgenTack key or token", {"WWW-Authenticate": "Bearer"}) from None
         log.warning("agentack.account_check_failed code=%s", exc.code)
         raise ApiError(502, "agentack_unavailable", "could not check the key with AgenTack; try again") from None
 
 
 def _bearer(request: Request) -> str:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
+    if scheme.lower() != "bearer" or not token.strip() or len(token) > MAX_TOKEN_CHARS:
         raise ApiError(401, "unauthorized", "send your AgenTack API key as a Bearer token", {"WWW-Authenticate": "Bearer"})
     return token.strip()
 
@@ -401,6 +458,11 @@ def _error(status: int, code: str, message: str, headers: dict | None = None) ->
 
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _title(first_message: str | None) -> str:
+    text = " ".join((first_message or "").split())
+    return text if len(text) <= TITLE_CHARS else text[: TITLE_CHARS - 1].rstrip() + "…"
 
 
 def _iso(ts: float) -> str:

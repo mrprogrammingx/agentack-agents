@@ -1,5 +1,6 @@
-# agentack-agents next to AgenTack (Milestone 3). INTERNAL ONLY until Milestone 4: the port is
-# published on 127.0.0.1 for the operator's curl checks, and there is no tunnel route.
+# agentack-agents next to AgenTack. Public since Milestone 4 through AgenTack's Cloudflare Tunnel:
+# its cloudflared container reaches this service over AgenTack's Docker network, at
+# http://agentack-agents:8100. The host port stays on 127.0.0.1, for the operator's curl checks only.
 # Everything is configured by .env; no secret is written in this file.
 name: agentack-agents
 
@@ -18,7 +19,9 @@ services:
       - "127.0.0.1:${AGENT_PORT:-8100}:8100" # Loopback only: not reachable from outside the server.
     volumes:
       - agent_data:/data # The SQLite database lives only here.
-    networks: [agentack] # AgenTack's network: reaches its API at http://api:8000.
+    networks:
+      agentack: # AgenTack's network: reaches its API at http://api:8000, and cloudflared reaches us.
+        aliases: [agentack-agents] # The tunnel route's service URL: http://agentack-agents:8100.
     read_only: true # Immutable root filesystem; only /data and the /tmp tmpfs are writable.
     tmpfs: [/tmp]
     cap_drop: [ALL]

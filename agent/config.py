@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROLES = ("planner", "builder", "reviewer")
 MIN_SECRET_CHARS = 32
+CLOUDFLARE_IDLE_SECONDS = 100  # Cloudflare's proxy closes an idle connection after 100 s (error 524)
 # Settings that must be positive whole numbers for the service to start.
 POSITIVE_INTS = (
     "agent_port",
@@ -119,9 +120,27 @@ class Settings(BaseSettings):
                 problems.append(f"{field.upper()} must be a positive whole number")
         if self.agent_daily_llm_calls >= 1 and not 0 <= self.agent_reserved_calls < self.agent_daily_llm_calls:
             problems.append("AGENT_RESERVED_CALLS must be a whole number from 0 to AGENT_DAILY_LLM_CALLS - 1")
-        if self.agent_sse_ping_seconds <= 0:
-            problems.append("AGENT_SSE_PING_SECONDS must be a positive number")
+        if not 0 < self.agent_sse_ping_seconds < CLOUDFLARE_IDLE_SECONDS:
+            problems.append(
+                f"AGENT_SSE_PING_SECONDS must be a positive number under {CLOUDFLARE_IDLE_SECONDS}"
+                " (Cloudflare closes a connection that is quiet that long)"
+            )
+        if self.agent_allowed_origin.strip() and not _is_origin(self.agent_allowed_origin.strip()):
+            problems.append(
+                "AGENT_ALLOWED_ORIGIN must be one origin, scheme://host[:port] with no path or trailing slash,"
+                " https unless localhost (e.g. https://www.example.com)"
+            )
         return list(dict.fromkeys(problems))
+
+
+def _is_origin(value: str) -> bool:
+    """A browser Origin header value: CORS compares it exactly, so "https://x.com/" would never match."""
+    url = urlparse(value)
+    if url.scheme not in ("http", "https") or not url.hostname or url.path or url.query or url.fragment:
+        return False
+    if url.username or url.password or value != f"{url.scheme}://{url.netloc}":
+        return False
+    return url.scheme == "https" or url.hostname in ("localhost", "127.0.0.1")
 
 
 def load_service_settings(**kwargs) -> tuple[Settings | None, list[str]]:

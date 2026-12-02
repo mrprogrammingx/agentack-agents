@@ -1,6 +1,7 @@
 """Who may start a build, answered before any LLM call. All numbers come from Settings.
 
-Counters: per key (new sites, follow-ups), per IP hash, and a global count of LLM calls.
+Counters: per account hash (new sites, follow-ups), per IP hash, and a global count of LLM calls.
+Per account, not per key: a new 60-minute browser token must not reset the caps.
 Guests (trial keys) have lifetime caps; free (kept) and full (standard) accounts have daily caps.
 """
 
@@ -43,20 +44,25 @@ def normalize_kind(kind: object) -> str:
     return kind if kind in (TRIAL, KEPT, STANDARD) else TRIAL
 
 
-def admit_build(store: Store, settings, *, kind: str, key_hash: str, ip_hash: str, follow_up: bool, now: float) -> None:
+def refuse_guests_if_off(settings, kind: str) -> None:
+    """Guest (trial) keys may not build while AGENT_GUEST_BUILDS is off (README, "Data")."""
+    if kind == TRIAL and not settings.agent_guest_builds:
+        raise LimitExceeded(
+            403,
+            "guest_builds_off",
+            "Building sites with AI needs an account. Sign in to AgenTack and use your account's key.",
+        )
+
+
+def admit_build(store: Store, settings, *, kind: str, owner_hash: str, ip_hash: str, follow_up: bool, now: float) -> None:
     """Raise LimitExceeded if this build may not start; otherwise count it (even if it later fails)."""
     day = utc_day(now)
     action = "follow_up" if follow_up else "new_site"
     with _lock:
         if kind == TRIAL:
-            if not settings.agent_guest_builds:
-                raise LimitExceeded(
-                    403,
-                    "guest_builds_off",
-                    "Building sites with AI needs an account. Sign in to AgenTack and use your account's key.",
-                )
+            refuse_guests_if_off(settings, kind)
             cap = settings.agent_guest_follow_ups if follow_up else settings.agent_guest_new_sites
-            key_day, retry = "all", None  # guest caps are per key, not per day
+            key_day, retry = "all", None  # guest caps are for the account's life, not per day
         elif kind == KEPT:
             cap = settings.agent_free_follow_ups_per_day if follow_up else settings.agent_free_new_sites_per_day
             key_day, retry = day, seconds_to_midnight(now)
@@ -64,8 +70,8 @@ def admit_build(store: Store, settings, *, kind: str, key_hash: str, ip_hash: st
             cap = settings.agent_standard_follow_ups_per_day if follow_up else settings.agent_standard_new_sites_per_day
             key_day, retry = day, seconds_to_midnight(now)
         what = "follow-ups" if follow_up else "new sites"
-        if store.usage(key_day, action, key_hash) >= cap:
-            period = "for this key" if kind == TRIAL else "today"
+        if store.usage(key_day, action, owner_hash) >= cap:
+            period = "for this guest account" if kind == TRIAL else "today"
             raise LimitExceeded(429, "rate_limited", f"You have used all {cap} AI {what} {period}.", retry)
 
         if store.usage(day, "ip", ip_hash) >= settings.agent_builds_per_ip_per_day:
@@ -82,7 +88,7 @@ def admit_build(store: Store, settings, *, kind: str, key_hash: str, ip_hash: st
                 seconds_to_midnight(now),
             )
 
-        store.increment(key_day, action, key_hash)
+        store.increment(key_day, action, owner_hash)
         store.increment(day, "ip", ip_hash)
 
 

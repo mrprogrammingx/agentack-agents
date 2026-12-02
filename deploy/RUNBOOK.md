@@ -1,11 +1,14 @@
 # Runbook: agentack-agents next to AgenTack
 
-**Internal only until Milestone 4.** The service listens on `127.0.0.1:8100` on the server and nowhere
-else: no public address, no tunnel route. It becomes public in Milestone 4, together with the chat page.
+The service's host port is `127.0.0.1:8100`, for checks on the server only. The public address is a route
+in **AgenTack's** Cloudflare Tunnel: AgenTack's `cloudflared` container reaches this service over AgenTack's
+Docker network at `http://agentack-agents:8100`. Steps 1 to 8 set the service up; step 9 makes it public for
+AgenTack's `/build` page.
 
-Assumes a server where AgenTack already runs from `/opt/agentack` with Docker Compose. Placeholders:
-`/opt/agentack-agents` for this repo, `<git-host>` and `<owner>` for where the repo lives, `example.com`
-for any domain.
+Assumes a server where AgenTack already runs from `/opt/agentack` with Docker Compose and its Cloudflare
+Tunnel (AgenTack's `deploy/RUNBOOK.md`). Placeholders: `/opt/agentack-agents` for this repo, `<git-host>`
+and `<owner>` for where the repo lives, `www.example.com` for AgenTack's product host (where `/build` runs),
+`build.example.com` for this service's public host, `<product-domain>` for their zone (`example.com`).
 
 ## 1. Clone with a read-only deploy key
 
@@ -40,6 +43,11 @@ Edit `.env`:
   changing them orphans every chat and counter.
 - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL_PLANNER`, `LLM_MODEL_BUILDER`, `LLM_MODEL_REVIEWER`.
 - `AGENT_GUEST_BUILDS=false`: leave it off (README "Data").
+- `AGENT_CLIENT_IP_HEADER=CF-Connecting-IP`: the visitor's IP, set by Cloudflare. Correct only because the
+  tunnel is the only way in from outside.
+- `AGENT_ALLOWED_ORIGIN=https://www.example.com`: AgenTack's product origin, where its `/build` page runs
+  (scheme and host only: no path, no trailing slash).
+- `AGENT_SSE_PING_SECONDS=15`: keep the default (it must stay under Cloudflare's 100 s idle limit).
 - Limits, `AGENT_DAILY_LLM_CALLS` and `AGENT_SHUTDOWN_GRACE_SECONDS` as wanted (positive whole numbers).
 
 The service refuses to start, with one line naming the setting, if any of this is missing or invalid.
@@ -138,3 +146,117 @@ docker compose down   # also removes the container; the data volume stays
 ```
 
 `docker compose down -v` also deletes the volume, which means all chats. Only do that on purpose.
+
+## 9. Go public: the tunnel route for the build host (Milestone 4)
+
+Order: AgenTack first (it must return `account_id` and issue the `ap_bt_` tokens), then this service, then
+the route. Nothing is public until the route exists, and deleting the route takes it offline again.
+
+### 9a. Check AgenTack
+
+After AgenTack's own update, check that `GET /v1/account` returns `account_id`, from inside this service's
+container and with a key you own (`-e KEY` passes the variable without putting it on the command line;
+only `True` or `False` is printed):
+
+```bash
+read -rs KEY; export KEY
+docker compose exec -e KEY agents python -c "import json, os, urllib.request; r = urllib.request.Request('http://api:8000/v1/account', headers={'Authorization': 'Bearer ' + os.environ['KEY']}); print('account_id' in json.load(urllib.request.urlopen(r, timeout=5)))"
+unset KEY
+```
+
+Expect `True`. With `False`, stop: every build and chat read would answer `502 agentack_unavailable`.
+
+### 9b. Update this service and its .env
+
+```bash
+cd /opt/agentack-agents
+git pull --ff-only
+```
+
+In `.env`, add or change exactly these lines (step 2 explains each):
+
+```bash
+AGENT_CLIENT_IP_HEADER=CF-Connecting-IP
+AGENT_ALLOWED_ORIGIN=https://www.example.com
+AGENT_GUEST_BUILDS=false
+AGENT_SSE_PING_SECONDS=15
+```
+
+```bash
+docker compose up -d --build --wait
+docker compose logs agents | grep store.migrated
+```
+
+The first start on a Milestone 3 database prints `store.migrated version=1 chats_deleted=N`: chats were owned
+by key, are now owned by account, and the old test chats are deleted once (README "Data"). Usage counters
+per IP and the daily LLM-call count are kept.
+
+Check that the tunnel's network can reach the service by its alias (the same path `cloudflared` takes):
+
+```bash
+docker run --rm --network agentack_net busybox wget -qO- http://agentack-agents:8100/healthz
+```
+
+Expect `{"status":"ok"}` (use your `AGENT_DOCKER_NETWORK` if it isn't `agentack_net`).
+
+### 9c. Add the route in Cloudflare
+
+1. Cloudflare dashboard → **Zero Trust** → **Networks** → **Tunnels** → `agentack` (AgenTack's tunnel) →
+   **Public hostnames** (newer dashboards: **Published application routes**) → **Add**.
+2. Subdomain `build`, domain `<product-domain>` (check the dropdown: the form offers every zone of the
+   account), path empty.
+3. Service type **HTTP**, URL `agentack-agents:8100` (the full service URL is
+   `http://agentack-agents:8100`): the Docker network alias, never a public hostname or the server's IP.
+4. Leave **Additional application settings** as they are: no HTTP Host Header, no Access application on this
+   host (an Access login in front would block the page's CORS preflight; the service checks every request
+   with AgenTack itself).
+5. Save. Cloudflare creates the DNS record for `build.example.com` (type `Tunnel`); if a record already
+   exists, allow it to be replaced.
+
+Zone settings that would break the stream or the page's calls, for `build.example.com` only:
+
+- **Caching → Cache Rules:** no rule may cache this host. (Cloudflare doesn't cache `POST` or
+  `text/event-stream` by default; a "cache everything" rule would.)
+- **Security:** if Under Attack mode, a managed challenge or Bot Fight Mode applies to the whole zone, skip
+  it for this host: a challenge page answers the page's `fetch` with HTML, and the build fails.
+
+### 9d. Check from outside
+
+From any computer:
+
+```bash
+curl -s https://build.example.com/healthz
+```
+
+Expect `{"status":"ok"}`. The CORS preflight the `/build` page sends:
+
+```bash
+curl -s -o /dev/null -D - -X OPTIONS https://build.example.com/v1/build -H "Origin: https://www.example.com" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: authorization, content-type"
+```
+
+Expect `200`, `access-control-allow-origin: https://www.example.com` and `authorization` and `content-type` in
+`access-control-allow-headers`. The same request with `-H "Origin: https://other.example.net"` gets `400` and
+no `access-control-allow-origin`.
+
+The stream through Cloudflare, with a key you own (the site it makes is real; delete it afterwards):
+
+```bash
+read -rs KEY
+curl -N https://build.example.com/v1/build -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"message": "a one-page website for a flower shop", "chat_id": null}'
+```
+
+Expect `event: chat` at once, then the stages one by one as they happen and `: ping` every 15 seconds. If
+everything arrives together at the end, something is buffering: check the cache rules above. A `524` means
+the pings aren't arriving. Then the account's chat list:
+
+```bash
+curl -s https://build.example.com/v1/chats -H "Authorization: Bearer $KEY"
+unset KEY
+```
+
+Last, sign in on `https://www.example.com/build` and build once from the page.
+
+### 9e. Take it offline again
+
+**Zero Trust** → **Networks** → **Tunnels** → `agentack` → **Public hostnames** → delete the `build` route,
+and delete the DNS record `build.example.com` if it stays. The service keeps running on the server.

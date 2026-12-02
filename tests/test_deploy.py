@@ -104,7 +104,7 @@ def test_healthcheck():
 
 
 def test_external_network_from_env():
-    assert SERVICE["networks"] == "[agentack]"
+    assert set(yaml_values(yaml_block(AGENTS, "networks", 4), 6)) == {"agentack"}
     network = yaml_values(yaml_block(yaml_block(COMPOSE, "networks", 0), "agentack", 2), 4)
     assert network["external"] == "true"
     assert network["name"].startswith("${AGENT_DOCKER_NETWORK:?")
@@ -154,3 +154,56 @@ def test_healthcheck_and_build_rules():
 def test_dockerignore_keeps_secrets_and_data_out():
     entries = {line.strip() for line in DOCKERIGNORE if line.strip() and not line.startswith("#")}
     assert {".env", "data/", "out/", ".git", ".venv", ".pytest_cache"} <= entries
+
+
+# ---- public through the tunnel (Milestone 4) ---------------------------------------------------
+
+def test_tunnel_reaches_the_service_by_a_stable_name_on_the_network():
+    agentack = yaml_values(yaml_block(yaml_block(AGENTS, "networks", 4), "agentack", 6), 8)
+    assert agentack["aliases"] == "[agentack-agents]"
+    # The container listens on all its interfaces (for cloudflared), on the port the route names.
+    env = yaml_values(yaml_block(AGENTS, "environment", 4), 6)
+    assert env["AGENT_HOST"] == "0.0.0.0" and env["AGENT_PORT"] == '"8100"'
+
+
+def test_no_tunnel_or_public_port_in_this_compose_file():
+    """The tunnel is AgenTack's cloudflared; this file publishes nothing beyond loopback."""
+    text = "\n".join(yaml_code(line) for line in COMPOSE)
+    assert "cloudflared" not in text and "TUNNEL_TOKEN" not in text
+    assert "0.0.0.0:" not in text
+    for line in list_items(yaml_block(AGENTS, "ports", 4)):
+        assert line.strip('"').startswith("127.0.0.1:")
+
+
+ENV_EXAMPLE = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+RUNBOOK = (ROOT / "deploy" / "RUNBOOK.md").read_text(encoding="utf-8")
+
+
+def env_example() -> dict[str, str]:
+    pairs = {}
+    for line in ENV_EXAMPLE:
+        if line.strip() and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            pairs[key] = value
+    return pairs
+
+
+def test_env_example_keeps_guest_builds_off():
+    assert env_example()["AGENT_GUEST_BUILDS"] == "false"
+    assert Settings.model_fields["agent_guest_builds"].default is False
+
+
+def test_runbook_covers_the_tunnel_route_and_env():
+    assert "Zero Trust" in RUNBOOK and "http://agentack-agents:8100" in RUNBOOK
+    for setting in ("AGENT_CLIENT_IP_HEADER=CF-Connecting-IP", "AGENT_ALLOWED_ORIGIN=", "AGENT_GUEST_BUILDS=false"):
+        assert setting in RUNBOOK
+    assert "build.example.com" in RUNBOOK
+
+
+def test_docs_use_placeholder_domains_only():
+    """No real domain in the docs: example.com (and its subdomains), localhost and the Docker names only."""
+    hosts = re.compile(r"https?://([A-Za-z0-9.-]+)")
+    allowed = re.compile(r"^(?:[\w-]+\.)*example\.(?:com|net)$|^(localhost|127\.0\.0\.1|api|agentack-agents|sites)$")
+    for name in ("README.md", "deploy/RUNBOOK.md", ".env.example", "docker-compose.yml"):
+        for host in hosts.findall((ROOT / name).read_text(encoding="utf-8")):
+            assert allowed.match(host), f"{name}: {host}"

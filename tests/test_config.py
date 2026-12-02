@@ -88,3 +88,30 @@ def test_serve_refuses_to_start_with_one_line_per_setting(monkeypatch, tmp_path,
     lines = capsys.readouterr().err.strip().splitlines()
     assert lines[0] == "error: AGENT_HASH_SECRET is shorter than 32 characters; make one with: openssl rand -hex 32"
     assert all(line.startswith("error: ") for line in lines)
+
+
+# ---- public deployment (Milestone 4) -----------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "origin",
+    ["https://www.example.com", "https://example.com:8443", "http://localhost:8000", "http://127.0.0.1:8000", ""],
+)
+def test_allowed_origin_accepts_one_origin(origin):
+    assert problems(agent_allowed_origin=origin) == []
+
+
+@pytest.mark.parametrize(
+    "origin",
+    ["https://www.example.com/", "https://www.example.com/build", "http://www.example.com", "www.example.com",
+     "*", "https://a.example.com,https://b.example.com", "https://user@www.example.com"],
+)
+def test_allowed_origin_must_be_exactly_one_https_origin(origin):
+    [problem] = problems(agent_allowed_origin=origin)
+    assert problem.startswith("AGENT_ALLOWED_ORIGIN must be one origin")
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 100, 300])
+def test_ping_must_beat_cloudflares_idle_timeout(seconds):
+    [problem] = problems(agent_sse_ping_seconds=seconds)
+    assert problem.startswith("AGENT_SSE_PING_SECONDS must be a positive number under 100")
+    assert problems(agent_sse_ping_seconds=15) == []

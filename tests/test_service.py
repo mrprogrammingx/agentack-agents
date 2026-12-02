@@ -17,7 +17,7 @@ from agent.llm import QuotaExhausted
 from agent.pipeline import LLMs
 from agent.schemas import MasterPlan, Review, SiteFiles
 from agent.service import DB_FILE, create_app
-from tests.fakes import OTHER_KEY, TEST_KEY, FakeAgenTack, FakeLLM, plan, review, site
+from tests.fakes import OTHER_KEY, TEST_KEY, TEST_TOKEN, FakeAgenTack, FakeLLM, plan, review, site
 
 AUTH = {"Authorization": f"Bearer {TEST_KEY}"}
 OTHER = {"Authorization": f"Bearer {OTHER_KEY}"}
@@ -33,7 +33,7 @@ class Clock:
 
 
 class Env:
-    def __init__(self, tmp_path: Path, keys=None, **overrides):
+    def __init__(self, tmp_path: Path, keys=None, accounts=None, **overrides):
         values = dict(
             agent_data_dir=str(tmp_path),
             agent_hash_secret="test-hash-secret",
@@ -47,7 +47,7 @@ class Env:
         values.update(overrides)
         self.settings = Settings(_env_file=None, **values)
         self.llm = FakeLLM()
-        self.agentack = FakeAgenTack(keys)
+        self.agentack = FakeAgenTack(keys, accounts)
         self.clock = Clock()
         self.app = create_app(
             self.settings,
@@ -116,6 +116,22 @@ def test_full_build_event_order(env):
     assert chat["build"] == {"running": False}
     assert [m["role"] for m in chat["messages"]] == ["user", "service"]
     assert chat["messages"][0]["text"] == "a website for a bakery in Lisbon"
+
+
+def test_sse_headers_for_cloudflare(env):
+    """Nothing between the service and the browser may cache, compress or buffer the stream."""
+    env.script_build()
+    resp, _ = env.build()
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    cache = {d.strip() for d in resp.headers["cache-control"].split(",")}
+    assert {"no-cache", "no-transform"} <= cache
+    assert resp.headers["x-accel-buffering"] == "no"
+    assert "content-encoding" not in resp.headers
+    assert "content-length" not in resp.headers  # streamed, not buffered into one body
+
+
+def test_ping_every_15_seconds_by_default():
+    assert Settings(_env_file=None).agent_sse_ping_seconds == 15
 
 
 def test_ping_comments_while_quiet(env):
@@ -431,28 +447,34 @@ async def _post_then_disconnect(app, body: dict) -> list[dict]:
 
 # ---- secrecy -----------------------------------------------------------------------------------
 
-def test_key_ip_and_prompts_never_in_logs_or_db(env, caplog):
+@pytest.mark.parametrize("credential", [TEST_KEY, TEST_TOKEN])
+def test_key_ip_and_prompts_never_in_logs_or_db(env, caplog, credential):
     caplog.set_level(logging.DEBUG)
+    env.agentack.add_token(TEST_TOKEN, TEST_KEY)
+    auth = {"Authorization": f"Bearer {credential}"}
     ip = "192.0.2.123"
     message = "a website for a bakery called Padaria Secreta"
     env.script_build("GENERATED-MARKER")
-    _, events = env.build(message, ip=ip)
+    _, events = env.build(message, ip=ip, headers=auth)
     chat_id = events[0][1]["chat_id"]
-    env.client.get(f"/v1/chats/{chat_id}", headers=AUTH)
+    env.client.get(f"/v1/chats/{chat_id}", headers=auth)
+    env.client.get("/v1/chats", headers=auth)
 
-    key_hash = hmac_hex("test-hash-secret", TEST_KEY)
+    key_hash = hmac_hex("test-hash-secret", credential)
+    owner_hash = hmac_hex("test-hash-secret", f"account:acct-{TEST_KEY}")
     ip_hash = hmac_hex("test-ip-salt", ip)
     model_prompt = env.llm.calls[1].prompt  # what the Builder was sent
     system_prompt_line = builder_agent.PROMPT.splitlines()[0]
 
     logs = caplog.text
     assert chat_id in logs  # chat ids are fine
-    for secret in (TEST_KEY, key_hash, ip, ip_hash, message, "GENERATED-MARKER", system_prompt_line):
+    for secret in (credential, key_hash, owner_hash, ip, ip_hash, message, "GENERATED-MARKER", system_prompt_line):
         assert secret not in logs
 
     db = b"".join(p.read_bytes() for p in env.db_path.parent.glob(DB_FILE + "*")).decode("utf-8", "ignore")
-    assert key_hash in db  # chats are owned by the hash...
-    for secret in (TEST_KEY, ip, system_prompt_line, "## Master plan"):  # ...never the key, IP or prompts
+    assert owner_hash in db  # chats are owned by the account hash...
+    # ...never the key or token (nor its hash), the account id, the IP or prompts
+    for secret in (credential, key_hash, f"acct-{TEST_KEY}", ip, system_prompt_line, "## Master plan"):
         assert secret not in db
     assert "## Master plan" in model_prompt  # sanity: that marker is a real prompt fragment
 
@@ -488,6 +510,58 @@ def test_cors_allows_only_the_configured_origin(tmp_path):
     assert "access-control-allow-origin" not in bad.headers
     simple = env.client.get("/healthz", headers={"Origin": "https://evil.example.net"})
     assert "access-control-allow-origin" not in simple.headers
+
+
+def test_cors_preflight_for_the_build_page(tmp_path):
+    """The /build page POSTs JSON with a Bearer token: a preflighted request from exactly one origin."""
+    env = Env(tmp_path, agent_allowed_origin="https://www.example.com")
+    resp = env.client.options(
+        "/v1/build",
+        headers={
+            "Origin": "https://www.example.com",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Authorization, Content-Type",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers["access-control-allow-origin"] == "https://www.example.com"
+    assert "POST" in resp.headers["access-control-allow-methods"]
+    allowed = {h.strip().lower() for h in resp.headers["access-control-allow-headers"].split(",")}
+    assert {"authorization", "content-type"} <= allowed
+    assert "access-control-allow-credentials" not in resp.headers  # Bearer tokens, never cookies
+
+    for origin in ("https://evil.example.net", "https://www.example.com.evil.example.net", "null"):
+        bad = env.client.options(
+            "/v1/build",
+            headers={"Origin": origin, "Access-Control-Request-Method": "POST",
+                     "Access-Control-Request-Headers": "Authorization, Content-Type"},
+        )
+        assert bad.status_code == 400 and "access-control-allow-origin" not in bad.headers
+
+
+def test_cors_headers_on_the_stream_errors_and_chat_list(tmp_path):
+    env = Env(tmp_path, agent_allowed_origin="https://www.example.com")
+    origin = {"Origin": "https://www.example.com"}
+    env.script_build()
+    resp, events = env.build(headers={**AUTH, **origin})
+    assert resp.headers["access-control-allow-origin"] == "https://www.example.com"
+    assert resp.headers["access-control-expose-headers"] == "Retry-After"
+    assert "origin" in resp.headers["vary"].lower()
+    assert types(events)[-1] == "published"
+
+    listing = env.client.get("/v1/chats", headers={**AUTH, **origin})
+    assert listing.headers["access-control-allow-origin"] == "https://www.example.com"
+    # An error must carry the header too, or the page sees a CORS failure instead of the error code.
+    denied = env.client.get("/v1/chats", headers=origin)
+    assert denied.status_code == 401 and denied.headers["access-control-allow-origin"] == "https://www.example.com"
+
+
+def test_no_cors_when_no_origin_is_set(env):
+    resp = env.client.options(
+        "/v1/build",
+        headers={"Origin": "https://www.example.com", "Access-Control-Request-Method": "POST"},
+    )
+    assert "access-control-allow-origin" not in resp.headers
 
 
 def test_healthz(env):
@@ -551,3 +625,166 @@ def test_lifespan_drains_on_shutdown(tmp_path):
     with TestClient(env.app) as client:
         assert client.get("/healthz").status_code == 200
     assert env.app.state.builds.draining is True
+
+
+# ---- chats belong to the account (Milestone 4) ---------------------------------------------------
+
+def test_browser_token_builds_like_a_key(env):
+    env.agentack.add_token(TEST_TOKEN, TEST_KEY)
+    env.script_build()
+    resp, events = env.build(headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+    assert resp.status_code == 200 and types(events)[-1] == "published"
+    # The site was published with the token itself: the service has no key of its own.
+    sent = [r for r in env.agentack.requests if r[0] == "POST" and r[1] == "/v1/sites"]
+    assert len(sent) == 1
+
+
+def test_new_token_and_rotated_key_keep_the_accounts_chats(env):
+    env.script_build("v1")
+    chat_id = env.build()[1][0][1]["chat_id"]
+
+    # An hour later the page has a new token for the same account; the old key may be revoked.
+    env.agentack.add_token(TEST_TOKEN, TEST_KEY)
+    rotated = "rotated-key"
+    env.agentack.keys[rotated] = "standard"
+    env.agentack.accounts[rotated] = f"acct-{TEST_KEY}"
+    del env.agentack.keys[TEST_KEY]
+
+    for credential in (TEST_TOKEN, rotated):
+        auth = {"Authorization": f"Bearer {credential}"}
+        assert env.client.get(f"/v1/chats/{chat_id}", headers=auth).status_code == 200
+        assert [c["chat_id"] for c in env.client.get("/v1/chats", headers=auth).json()["chats"]] == [chat_id]
+
+    env.script_build("v2")
+    _, events = env.build("make it blue", chat_id=chat_id, headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+    assert events[-1] == ("published", {"url": "https://padaria-sol.sites.example.com/", "site_id": "site_1", "version": 2})
+    # The revoked key itself is refused.
+    assert env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).status_code == 401
+
+
+def test_expired_token_is_unauthorized(env):
+    # AgenTack answers 401 for an expired ap_bt_ token, as for any bad key.
+    resp = env.client.get("/v1/chats", headers={"Authorization": "Bearer ap_bt_expired0000000000000000"})
+    assert resp.status_code == 401 and error_code(resp) == "unauthorized"
+    assert resp.headers["www-authenticate"] == "Bearer"
+
+
+def test_oversized_token_is_refused_without_asking_agentack(env):
+    resp = env.client.get("/v1/chats", headers={"Authorization": "Bearer " + "x" * 600})
+    assert resp.status_code == 401
+    assert env.agentack.requests == []
+
+
+def test_another_account_cannot_see_the_chat(env):
+    env.script_build()
+    chat_id = env.build()[1][0][1]["chat_id"]
+    assert env.client.get(f"/v1/chats/{chat_id}", headers=OTHER).status_code == 404
+    assert env.client.get("/v1/chats", headers=OTHER).json() == {"chats": [], "next_cursor": None}
+
+
+def test_missing_account_id_is_a_clean_502(tmp_path):
+    """An AgenTack without account_id in GET /v1/account: refuse rather than fall back to the key."""
+    env = Env(tmp_path, accounts={TEST_KEY: None})
+    resp, _ = env.build()
+    assert resp.status_code == 502 and error_code(resp) == "agentack_unavailable"
+    assert env.client.get("/v1/chats", headers=AUTH).status_code == 502
+    assert env.llm.calls == []
+
+
+def test_build_limits_follow_the_account_not_the_token(tmp_path):
+    env = Env(tmp_path, keys={TEST_KEY: "kept"}, agent_free_new_sites_per_day=1)
+    env.agentack.add_token(TEST_TOKEN, TEST_KEY)
+    env.script_build()
+    assert env.build()[0].status_code == 200
+    resp, _ = env.build(headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+    assert resp.status_code == 429 and error_code(resp) == "rate_limited"
+
+
+def test_guest_token_refused_before_anything_while_guest_builds_off(tmp_path):
+    env = Env(tmp_path, keys={TEST_KEY: "trial"}, accounts={TEST_KEY: None})  # guests may have no account id
+    resp, _ = env.build()
+    assert resp.status_code == 403 and error_code(resp) == "guest_builds_off"
+    assert env.llm.calls == [] and env.agentack.writes == []
+
+
+# ---- GET /v1/chats ---------------------------------------------------------------------------
+
+def test_chat_list_newest_first_with_paging(env):
+    ids = []
+    for n in range(5):
+        env.script_build(f"site {n}")
+        ids.append(env.build(f"site number {n}")[1][0][1]["chat_id"])
+        env.clock.now += 60
+    env.script_build("other")
+    env.build("someone else's", headers=OTHER)
+
+    first = env.client.get("/v1/chats?limit=2", headers=AUTH)
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+    page = first.json()
+    assert [c["chat_id"] for c in page["chats"]] == [ids[4], ids[3]]
+    assert page["chats"][0]["title"] == "site number 4"
+    assert page["chats"][0]["site"]["url"].startswith("https://")
+    assert page["chats"][0]["build"] == {"running": False}
+    assert set(page["chats"][0]) == {"chat_id", "title", "created_at", "updated_at", "site", "build"}
+
+    seen = [c["chat_id"] for c in page["chats"]]
+    cursor = page["next_cursor"]
+    while cursor:
+        page = env.client.get("/v1/chats", params={"limit": 2, "cursor": cursor}, headers=AUTH).json()
+        seen += [c["chat_id"] for c in page["chats"]]
+        cursor = page["next_cursor"]
+    assert seen == ids[::-1]  # every chat once, newest first, none of the other account's
+
+
+def test_chat_list_orders_by_last_activity(env):
+    env.script_build("a")
+    older = env.build("first")[1][0][1]["chat_id"]
+    env.clock.now += 60
+    env.script_build("b")
+    newer = env.build("second")[1][0][1]["chat_id"]
+    env.clock.now += 60
+    env.script_build("a2")
+    env.build("make it blue", chat_id=older)  # a follow-up moves the chat to the top
+    assert [c["chat_id"] for c in env.client.get("/v1/chats", headers=AUTH).json()["chats"]] == [older, newer]
+
+
+def test_chat_list_titles_are_short(env):
+    long = "a website for " + "a very fancy bakery " * 20
+    env.script_build()
+    env.build(long)
+    title = env.client.get("/v1/chats", headers=AUTH).json()["chats"][0]["title"]
+    assert len(title) <= 80 and title.endswith("…") and title.startswith("a website for")
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=51", "limit=x", "cursor=not-a-cursor", "cursor=WzEsMl0"])
+def test_chat_list_bad_query(env, query):
+    resp = env.client.get(f"/v1/chats?{query}", headers=AUTH)
+    assert resp.status_code == 422 and error_code(resp) == "validation_error"
+
+
+def test_chat_list_needs_a_key(env):
+    resp = env.client.get("/v1/chats")
+    assert resp.status_code == 401 and error_code(resp) == "unauthorized"
+
+
+def test_chat_list_shows_a_running_build(env):
+    gate = threading.Event()
+
+    def gated_site():
+        gate.wait(5)
+        return site()
+
+    env.llm.add((MasterPlan, plan()), (SiteFiles, gated_site), (Review, review()))
+    results: list = []
+    worker = threading.Thread(target=lambda: results.append(env.build()))
+    worker.start()
+    try:
+        for _ in range(200):
+            chats = env.client.get("/v1/chats", headers=AUTH).json()["chats"]
+            if chats and chats[0]["build"]["running"]:
+                break
+            time.sleep(0.01)
+        assert chats[0]["build"]["running"] is True and chats[0]["site"] is None
+    finally:
+        gate.set()
+        worker.join(5)

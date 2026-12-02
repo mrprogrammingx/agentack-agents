@@ -12,6 +12,8 @@ from agent.schemas import MasterPlan, Review, SiteFiles
 
 TEST_KEY = "test-key"
 OTHER_KEY = "other-key"
+# A short-lived browser token from AgenTack's /build page (made up; same shape as the real ones).
+TEST_TOKEN = "ap_bt_test0browser0token0for0test0key0account"
 BASE_URL = "http://agentack.example.com"
 
 
@@ -53,8 +55,11 @@ class FakeLLM:
 
 
 class FakeAgenTack:
-    def __init__(self, keys: dict[str, str] | None = None):
-        self.keys = keys or {TEST_KEY: "standard", OTHER_KEY: "standard"}  # key -> kind
+    def __init__(self, keys: dict[str, str] | None = None, accounts: dict[str, str | None] | None = None):
+        self.keys = keys or {TEST_KEY: "standard", OTHER_KEY: "standard"}  # key or token -> kind
+        # key or token -> account id; default: one account per key ("acct-<key>"). None: AgenTack
+        # sends no account_id (an AgenTack from before the /build page).
+        self.accounts: dict[str, str | None] = dict(accounts or {})
         self.taken_names: set[str] = set()
         self.sites: dict[str, dict] = {}
         self.requests: list[tuple[str, str, dict | None]] = []
@@ -78,6 +83,11 @@ class FakeAgenTack:
         with self._lock:
             return self._handle(request)
 
+    def add_token(self, token: str, for_key: str) -> None:
+        """A browser token for the same account (and kind) as `for_key`."""
+        self.keys[token] = self.keys[for_key]
+        self.accounts[token] = self.accounts.get(for_key, f"acct-{for_key}")
+
     def _handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
         self.requests.append((request.method, request.url.path, body))
@@ -90,7 +100,11 @@ class FakeAgenTack:
 
         path = request.url.path
         if request.method == "GET" and path == "/v1/account":
-            return httpx.Response(200, json={"kind": kind, "sites": {"used": 0, "limit": 10}})
+            account = {"kind": kind, "sites": {"used": 0, "limit": 10}}
+            account_id = self.accounts.get(key, f"acct-{key}")
+            if account_id is not None:
+                account["account_id"] = account_id
+            return httpx.Response(200, json=account)
         if request.method == "POST" and path == "/v1/sites":
             if problem := _validate(body, allow_name=True):
                 return _error(422, "validation_error", problem)
