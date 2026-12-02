@@ -1,0 +1,305 @@
+"""Questions before building (Milestone 5, feature 1): asked, answered, skipped, limits. No network."""
+
+import threading
+
+import pytest
+
+from agent.questions import clean_questions, resolve_answers
+from agent.schemas import MasterPlan, Question, Review, SiteFiles
+from tests.fakes import TEST_KEY, plan, review, site
+from tests.test_service import AUTH, Env, error_code, types
+
+
+def q(qid="goal", text="What should visitors do first?", options=None, recommended="visit", allow_custom=False):
+    return {
+        "id": qid,
+        "text": text,
+        "options": options
+        or [
+            {"value": "visit", "label": "Visit the shop", "description": "Opening hours and a map"},
+            {"value": "order_ahead", "label": "Order ahead", "description": "A menu with a call to order"},
+        ],
+        "recommended": recommended,
+        "allow_custom": allow_custom,
+    }
+
+
+NAME_Q = q(
+    "name",
+    "What is the bakery called?",
+    [
+        {"value": "padaria_sol", "label": "Padaria Sol", "description": ""},
+        {"value": "forno_azul", "label": "Forno Azul", "description": ""},
+    ],
+    "padaria_sol",
+    allow_custom=True,
+)
+QUESTIONS = [NAME_Q, q()]
+
+
+def ask(env, questions=QUESTIONS, **plan_overrides):
+    """Script the Planner's first call to ask questions."""
+    env.llm.add((MasterPlan, {**plan(**plan_overrides), "questions": questions}))
+
+
+def answer(env, chat_id, answers, script=True):
+    from tests.test_service import parse_sse
+
+    if script:  # the revise call, then a normal build
+        env.llm.add((MasterPlan, plan(site_name="Forno Azul")), (SiteFiles, site()), (Review, review()))
+    resp = env.client.post("/v1/build", json={"chat_id": chat_id, "answers": answers}, headers=AUTH)
+    return resp, parse_sse(resp.text) if resp.status_code == 200 else None
+
+
+@pytest.fixture
+def env(tmp_path):
+    return Env(tmp_path)
+
+
+# ---- cleaning the Planner's questions ----------------------------------------------------------
+
+def test_clean_questions_keeps_good_ones_and_fixes_the_recommendation():
+    out = clean_questions([Question.model_validate(q(recommended="nonsense"))])
+    assert out == [{**q(), "recommended": "visit"}]  # an unknown recommendation becomes the first option
+
+
+def test_clean_questions_drops_bad_and_personal_ones_and_keeps_at_most_three():
+    bad = [
+        q("phone", "What is your phone number?"),  # personal data: never asked
+        q("mail", "Which email should customers use?"),
+        q("addr", "What's the shop's street address?"),
+        q("one", options=[{"value": "a", "label": "A", "description": ""}]),  # fewer than 2 options
+        q("long", "x" * 121),  # over 120 characters
+        q("Bad Id!", "Fine question?"),  # id cleaned to bad_id
+        q("bad_id", "Duplicate id?"),
+    ]
+    good = [q(f"q{i}", f"Question {i}?") for i in range(4)]
+    out = clean_questions([Question.model_validate(x) for x in bad + good])
+    assert [x["id"] for x in out] == ["bad_id", "q0", "q1"]
+
+
+def test_clean_questions_cuts_option_texts():
+    long_options = [
+        {"value": "v" * 80, "label": "L" * 80, "description": "d " * 120},
+        {"value": "b", "label": "B", "description": ""},
+        {"value": "c", "label": "C", "description": ""},
+        {"value": "d", "label": "D", "description": ""},
+        {"value": "e", "label": "E", "description": ""},
+    ]
+    [out] = clean_questions([Question.model_validate(q(options=long_options, recommended="b"))])
+    assert len(out["options"]) == 4
+    first = out["options"][0]
+    assert len(first["value"]) <= 60 and len(first["label"]) <= 60 and len(first["description"]) <= 160
+
+
+def test_resolve_answers():
+    assert resolve_answers(QUESTIONS, "skip") == [
+        {"id": "name", "question": NAME_Q["text"], "answer": "Padaria Sol", "own": False},
+        {"id": "goal", "question": QUESTIONS[1]["text"], "answer": "Visit the shop", "own": False},
+    ]
+    resolved = resolve_answers(QUESTIONS, {"name": "Pão Quente", "goal": "order_ahead"})
+    assert [(r["answer"], r["own"]) for r in resolved] == [("Pão Quente", True), ("Order ahead", False)]
+    for bad in ({"nope": "x"}, {"goal": "my own goal"}, {"name": ""}, {"name": "x" * 201}):
+        with pytest.raises(ValueError):
+            resolve_answers(QUESTIONS, bad)
+
+
+# ---- the flow ------------------------------------------------------------------------------------
+
+def test_vague_request_gets_questions_and_the_stream_ends(env):
+    ask(env)
+    resp, events = env.build("a website for my bakery")
+
+    assert resp.status_code == 200
+    assert types(events) == ["chat", "planning", "questions"]
+    assert events[-1][1] == {"questions": QUESTIONS}
+    assert env.llm.schemas == ["PlanWithQuestions"]  # one Planner call, nothing built
+    assert env.agentack.writes == []
+
+    chat_id = events[0][1]["chat_id"]
+    chat = env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()
+    assert chat["questions"] == QUESTIONS
+    assert chat["messages"][-1]["questions"] == QUESTIONS
+    assert chat["build"] == {"running": False}  # never builds in the background while waiting
+    listing = env.client.get("/v1/chats", headers=AUTH).json()["chats"]
+    assert listing[0]["waiting_for_answers"] is True
+
+
+def test_detailed_request_gets_no_questions(env):
+    env.script_build()  # the Planner's call returns an empty questions list
+    _, events = env.build("a two-page website for Padaria Sol in Lisbon, warm colors, menu and hours")
+    assert "questions" not in types(events)
+    assert types(events)[-1] == "published"
+    assert env.llm.schemas[0] == "PlanWithQuestions"
+
+
+def test_answers_revise_the_plan_once_then_build(env):
+    ask(env)
+    chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
+
+    resp, events = answer(env, chat_id, {"name": "Forno Azul de Lisboa", "goal": "order_ahead"})
+
+    assert resp.status_code == 200
+    assert types(events)[:3] == ["chat", "planning", "plan"]
+    assert types(events)[-1] == "published"
+    assert env.llm.schemas == ["PlanWithQuestions", "MasterPlan", "SiteFiles", "Review"]
+    revise_prompt = env.llm.calls[1].prompt
+    assert "Forno Azul de Lisboa (the person's own words)" in revise_prompt
+    assert "Order ahead" in revise_prompt and "## Your draft plan" in revise_prompt
+    assert "a website for my bakery" in revise_prompt  # the original request
+
+    chat = env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()
+    assert chat["questions"] is None
+    assert chat["messages"][2]["role"] == "user" and chat["messages"][2]["text"].startswith("Answers: ")
+
+
+def test_skip_uses_every_recommended_option(env):
+    ask(env)
+    chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
+    _, events = answer(env, chat_id, "skip")
+    assert types(events)[-1] == "published"
+    prompt = env.llm.calls[1].prompt
+    assert "-> Padaria Sol" in prompt and "-> Visit the shop" in prompt
+
+
+def test_build_allowance_is_untouched_until_building_starts(tmp_path):
+    env = Env(tmp_path, keys={TEST_KEY: "kept"}, agent_free_new_sites_per_day=1)
+    ask(env)
+    chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
+    ask(env)
+    second = env.build("a website for my cafe")[1][0][1]["chat_id"]  # still allowed: nothing built yet
+
+    assert answer(env, chat_id, "skip")[1][-1][0] == "published"  # counts now
+    resp, _ = answer(env, second, "skip", script=False)
+    assert resp.status_code == 429 and error_code(resp) == "rate_limited"
+    # The refused answer leaves the chat waiting, so it can be answered tomorrow.
+    assert env.client.get(f"/v1/chats/{second}", headers=AUTH).json()["questions"] == QUESTIONS
+
+
+def test_a_new_chat_is_refused_before_planning_when_the_allowance_is_gone(tmp_path):
+    env = Env(tmp_path, keys={TEST_KEY: "kept"}, agent_free_new_sites_per_day=1)
+    env.script_build()
+    env.build()
+    resp, _ = env.build("a website for my cafe")
+    assert resp.status_code == 429
+    assert env.llm.schemas == ["PlanWithQuestions", "SiteFiles", "Review"]  # no second Planner call
+
+
+def test_plan_limits_per_account_and_ip(tmp_path):
+    env = Env(tmp_path, agent_plans_per_day=2, agent_plans_per_ip_per_day=3)
+    for _ in range(2):
+        ask(env)
+        assert env.build("a website")[0].status_code == 200
+    resp, _ = env.build("a website")
+    assert resp.status_code == 429 and error_code(resp) == "rate_limited"
+    assert "Retry-After" in resp.headers
+
+    other = {"Authorization": "Bearer other-key"}
+    ask(env)
+    assert env.build("a website", headers=other)[0].status_code == 200  # third plan from this IP
+    resp, _ = env.build("a website", headers=other)
+    assert resp.status_code == 429  # the IP's plan limit, though this account has used only one
+    ask(env)
+    assert env.build("a website", headers=other, ip="198.51.100.9")[0].status_code == 200  # another network
+
+
+def test_the_questions_call_counts_toward_the_global_budget(tmp_path):
+    env = Env(tmp_path, agent_daily_llm_calls=1)
+    ask(env)
+    env.build("a website for my bakery")
+    resp, _ = env.build("another")
+    assert resp.status_code == 503 and error_code(resp) == "busy"
+
+
+def test_answers_for_a_chat_that_is_not_waiting(env):
+    env.script_build()
+    chat_id = env.build()[1][0][1]["chat_id"]
+    resp, _ = answer(env, chat_id, "skip", script=False)
+    assert resp.status_code == 409 and error_code(resp) == "not_waiting"
+
+
+def test_a_chat_is_answered_only_once(env):
+    ask(env)
+    chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
+    assert answer(env, chat_id, "skip")[0].status_code == 200
+    resp, _ = answer(env, chat_id, "skip", script=False)
+    assert resp.status_code == 409 and error_code(resp) == "not_waiting"
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [{"unknown": "x"}, {"goal": "my own goal"}, {"name": "x" * 201}, {"name": ""}, "everything", ["skip"]],
+)
+def test_bad_answers(env, answers):
+    ask(env)
+    chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
+    resp = env.client.post("/v1/build", json={"chat_id": chat_id, "answers": answers}, headers=AUTH)
+    assert resp.status_code == 422 and error_code(resp) == "validation_error"
+    assert env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()["questions"] == QUESTIONS
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"answers": "skip"},  # no chat_id
+        {"message": "hi", "answers": "skip", "chat_id": "x"},  # both
+        {"chat_id": "x"},  # neither
+        {"chat_id": "x", "answers": "skip", "images": [{"name": "a.png", "role": "logo", "data": "AA=="}]},
+    ],
+)
+def test_bad_body_shapes(env, body):
+    resp = env.client.post("/v1/build", json=body, headers=AUTH)
+    assert resp.status_code == 422 and error_code(resp) == "validation_error"
+
+
+def test_a_message_instead_of_answers_drops_the_questions_and_builds(env):
+    ask(env)
+    chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
+    env.llm.add((MasterPlan, plan()), (SiteFiles, site()), (Review, review()))
+    _, events = env.build("it's called Padaria Sol, warm colors", chat_id=chat_id)
+    assert "questions" not in types(events) and types(events)[-1] == "published"
+    assert env.llm.schemas[1] == "MasterPlan"  # a plain Planner call: questions are asked only once
+    prompt = env.llm.calls[1].prompt
+    assert "a website for my bakery" in prompt and "Padaria Sol, warm colors" in prompt
+    assert env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()["questions"] is None
+
+
+def test_follow_ups_never_ask(env):
+    env.script_build()
+    chat_id = env.build()[1][0][1]["chat_id"]
+    env.script_build("blue")
+    _, events = env.build("make it blue", chat_id=chat_id)
+    assert "questions" not in types(events)
+    assert env.llm.schemas[3] == "MasterPlan"  # not PlanWithQuestions
+
+
+def test_refusal_wins_over_questions(env):
+    ask(env, refusal="Can't copy a bank's login page.")
+    _, events = env.build("my bank's login page")
+    assert types(events)[-1] == "refused"
+    assert env.client.get(f"/v1/chats/{events[0][1]['chat_id']}", headers=AUTH).json()["questions"] is None
+
+
+def test_only_one_answer_at_a_time_wins(env):
+    """Two answers racing for the same chat: one builds, the other is not_waiting or build_running."""
+    ask(env)
+    chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
+    gate = threading.Event()
+
+    def slow_plan():
+        gate.wait(5)
+        return plan()
+
+    env.llm.add((MasterPlan, slow_plan), (SiteFiles, site()), (Review, review()))
+    results = []
+    first = threading.Thread(target=lambda: results.append(answer(env, chat_id, "skip", script=False)))
+    first.start()
+    for _ in range(200):
+        if env.app.state.builds.get(chat_id):
+            break
+        threading.Event().wait(0.01)
+    resp, _ = answer(env, chat_id, "skip", script=False)
+    gate.set()
+    first.join(5)
+    assert resp.status_code == 409 and error_code(resp) in ("build_running", "not_waiting")
+    assert results[0][1][-1][0] == "published"

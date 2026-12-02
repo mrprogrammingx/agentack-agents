@@ -1,5 +1,10 @@
 """Minimal client for an OpenAI-compatible Chat Completions API.
 
+`chat(..., on_text=...)` streams the completion (`stream: true`) and hands each piece of text to
+`on_text(delta, new)` as it arrives (`new` is True for the first piece of each attempt, so a caller
+can restart its parsing on a retry). A provider that refuses streaming (HTTP 400) is asked again
+without it, and then `on_text` gets the whole text at once.
+
 Logs only model names, timings, token counts and error codes; never keys, prompts or outputs.
 """
 
@@ -12,6 +17,8 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 log = logging.getLogger(__name__)
+
+OnText = Callable[[str, bool], None]
 
 # What to fall back to when the provider rejects a response_format with HTTP 400.
 _FALLBACK = {"json_schema": "json_object", "json_object": "none"}
@@ -48,10 +55,13 @@ class LLMClient:
             transport=transport,
         )
         self._mode = structured_output
+        self._stream = True  # turned off for good once the provider refuses stream=true
         self._sleep = sleep
         self._backoff = backoff_seconds
 
-    def chat(self, model: str, system: str, messages: list[dict], schema: type[BaseModel]) -> dict:
+    def chat(
+        self, model: str, system: str, messages: list[dict], schema: type[BaseModel], on_text: OnText | None = None
+    ) -> dict:
         """Run one completion and return its output validated against `schema` (as a dict)."""
         schema_json = json_schema_for(schema)
         system = (
@@ -59,7 +69,7 @@ class LLMClient:
             f"No prose, no markdown code fences.\n{json.dumps(schema_json)}"
         )
         convo = [{"role": "system", "content": system}, *messages]
-        content = self._complete(model, convo, schema.__name__, schema_json)
+        content = self._complete(model, convo, schema.__name__, schema_json, on_text)
         try:
             return _parse(content, schema)
         except (ValueError, ValidationError) as exc:
@@ -71,17 +81,22 @@ class LLMClient:
                     f"({_describe(exc)}). Reply again with only the complete, valid JSON object.",
                 }
             ]
-            content = self._complete(model, retry, schema.__name__, schema_json)
+            content = self._complete(model, retry, schema.__name__, schema_json, on_text)
             try:
                 return _parse(content, schema)
             except (ValueError, ValidationError) as exc2:
                 log.error("llm.invalid_output model=%s error=%s", model, type(exc2).__name__)
                 raise LLMError("llm_invalid_output") from None
 
-    def _complete(self, model: str, messages: list[dict], name: str, schema_json: dict) -> str:
+    def _complete(
+        self, model: str, messages: list[dict], name: str, schema_json: dict, on_text: OnText | None = None
+    ) -> str:
         retried = False
         while True:
+            stream = on_text is not None and self._stream
             body: dict = {"model": model, "messages": messages}
+            if stream:
+                body["stream"] = True
             if self._mode == "json_schema":
                 body["response_format"] = {
                     "type": "json_schema",
@@ -93,22 +108,37 @@ class LLMClient:
             started = time.monotonic()
             error: LLMError
             try:
-                resp = self._http.post("chat/completions", json=body)
+                if stream:
+                    status, text = self._stream_call(body, model, on_text, started)
+                else:
+                    resp = self._http.post("chat/completions", json=body)
+                    status, text = resp.status_code, None
             except httpx.TimeoutException:
                 error = LLMError("llm_timeout")
             except httpx.TransportError:
                 error = LLMError("llm_unreachable")
             else:
+                if stream and status < 400:
+                    return text
+                if stream:
+                    resp = self._last_error
                 elapsed = time.monotonic() - started
                 if resp.status_code == 429 or (resp.status_code >= 400 and _is_quota(resp)):
                     log.warning("llm.quota_exhausted model=%s status=%s", model, resp.status_code)
                     raise QuotaExhausted()
+                if resp.status_code == 400 and stream:
+                    log.warning("llm.stream_rejected model=%s", model)
+                    self._stream = False  # ask again without streaming; the text comes all at once
+                    continue
                 if resp.status_code == 400 and self._mode in _FALLBACK:
                     log.warning("llm.response_format_rejected mode=%s model=%s", self._mode, model)
                     self._mode = _FALLBACK[self._mode]
                     continue
                 if resp.status_code < 400:
-                    return _content(resp, model, elapsed)
+                    content = _content(resp, model, elapsed)
+                    if on_text is not None and content:
+                        on_text(content, True)
+                    return content
                 error = LLMError(f"llm_http_{resp.status_code}")
 
             log.warning("llm.error model=%s code=%s retried=%s", model, error.code, int(retried))
@@ -116,6 +146,47 @@ class LLMClient:
                 raise error
             retried = True
             self._sleep(self._backoff)
+
+
+    def _stream_call(self, body: dict, model: str, on_text: OnText, started: float) -> tuple[int, str | None]:
+        """POST with stream=true. (status, text); on an HTTP error, the read response is in _last_error."""
+        with self._http.stream("POST", "chat/completions", json=body) as resp:
+            if resp.status_code >= 400:
+                resp.read()
+                self._last_error = resp
+                return resp.status_code, None
+            if not resp.headers.get("content-type", "").startswith("text/event-stream"):
+                resp.read()  # the provider ignored stream=true and answered in one piece
+                content = _content(resp, model, time.monotonic() - started)
+                if content:
+                    on_text(content, True)
+                return resp.status_code, content
+            parts: list[str] = []
+            usage: dict = {}
+            for line in resp.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(payload)
+                except ValueError:
+                    continue
+                usage = chunk.get("usage") or usage
+                for choice in chunk.get("choices") or []:
+                    delta = (choice.get("delta") or {}).get("content")
+                    if isinstance(delta, str) and delta:
+                        on_text(delta, not parts)
+                        parts.append(delta)
+        log.info(
+            "llm.call model=%s elapsed=%.1fs stream=1 prompt_tokens=%s completion_tokens=%s",
+            model,
+            time.monotonic() - started,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+        )
+        return 200, "".join(parts)
 
 
 def _content(resp: httpx.Response, model: str, elapsed: float) -> str:

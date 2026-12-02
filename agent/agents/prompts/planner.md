@@ -30,3 +30,10 @@ A site about a real topic, a fan page that says it is unofficial, a site for a f
 
 ## Follow-ups
 If the current files of an existing site are included, the user wants to change that site. Plan the whole site as it should be after the change: keep the pages, content and style the user did not ask to change, and list the requested change in `must_include`.
+
+## Questions (only when the task asks for them)
+Some requests are too vague to build well ("a website for my bakery"). When the task says you may ask questions, still write the complete plan (inventing what is missing, as always), and also fill `questions` with at most 3 short questions whose answers would change the site the most. A detailed request gets no questions: leave `questions` empty.
+- Good questions: the business's or person's name (offer 2–3 fitting names, allow their own); the main goal of the site (for example visit the shop, order ahead, book a table or appointment, buy online, get in touch); the style or mood (for example warm and rustic, clean and modern, bold and playful).
+- Each question: an `id` (lowercase letters, digits, `_`, e.g. `name`, `goal`, `style`), a `text` of at most 120 characters, 2 to 4 `options` (`value` is a short lowercase id, `label` a short button text, `description` one line), the `recommended` option's value (the one your plan already uses), and `allow_custom` (true when the person's own words make sense, e.g. a name).
+- Never ask for personal or secret data: no phone numbers, emails, street addresses, passwords, payment, bank or identity details, birthdays. The person can add real details later.
+- Ask in the language the person wrote in.

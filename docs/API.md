@@ -1,0 +1,450 @@
+# agentack-agents API
+
+The contract between this service and AgenTack's `/build` page. The page is built from this file
+only, so everything it can rely on is here. `tests/test_api_doc.py` checks that every event name,
+field, type and limit below matches what the service sends.
+
+Placeholders: `https://build.example.com` is this service, `https://www.example.com` is AgenTack's
+product origin (`AGENT_ALLOWED_ORIGIN`).
+
+## Conventions
+
+- Every route except `GET /healthz` and `GET /preview/...` needs `Authorization: Bearer <credential>`:
+  an AgenTack API key or a build token (`ap_bt_...`). Both are checked with AgenTack's
+  `GET /v1/account`, used for that request only, never stored or logged. Over 512 characters: `401`.
+- Chats belong to the **account**, not the key or token: a new token or a rotated key sees the same
+  chats; another account gets `404` for them.
+- Lengths are in characters (Unicode code points) unless they say bytes. Times are ISO 8601 UTC
+  strings like `2026-12-02T10:15:00+00:00`.
+- Errors are JSON, `{"error": {"code": "...", "message": "..."}}`. `message` is a plain English
+  sentence for logs or a fallback; the page should explain the `code` in its own words.
+- CORS: only `AGENT_ALLOWED_ORIGIN`, for `GET` and `POST`, with the `Authorization` and
+  `Content-Type` request headers; `Retry-After` is exposed; no credentials (cookies).
+- Responses to `GET /v1/chats` and `GET /v1/chats/{chat_id}` carry `Cache-Control: no-store`.
+
+## Routes
+
+| Method and path | Auth | Answer |
+| --- | --- | --- |
+| `GET /healthz` | none | `200 {"status": "ok"}` |
+| `POST /v1/build` | Bearer | `200` Server-Sent Events stream (see "Events"), or an error |
+| `GET /v1/chats` | Bearer | `200` one page of the account's chats |
+| `GET /v1/chats/{chat_id}` | Bearer | `200` one chat with its messages |
+| `GET /preview/{token}/{path}` | the token | a draft file, only inside a frame (see "Draft previews") |
+
+### POST /v1/build
+
+`Content-Type: application/json`. The whole body is at most **8 MiB (8,388,608 bytes)**; bigger is
+`413 payload_too_large` before anything else is read.
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `message` | string | 1 to 4,000 characters. Required unless `answers` is sent; not allowed with `answers`. |
+| `chat_id` | string or null | At most 100 characters. `null` or absent: a new chat. Required with `answers`. |
+| `answers` | object or the string `"skip"` | Only for a chat waiting for answers (see "Questions"). |
+| `images` | array of Image | 0 to 3 images. Only with `message` (a new build or a follow-up). |
+
+Any other field is `422 validation_error`.
+
+**Image** (the person's own photos or logo):
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `name` | string | 1 to 100 characters, e.g. the file name. Used only to name the saved file. |
+| `role` | string | 1 to 80 characters: `"logo"`, `"photo"`, or a short caption ("our shop front"). It becomes the image's alt text. |
+| `data` | string | The file's bytes in standard base64. A `data:image/...;base64,` prefix is accepted and ignored. |
+
+What happens to an image:
+
+1. Its real type is read from its bytes: PNG, JPEG or WebP only (`422 image_invalid` otherwise, also
+   for bad base64 or more than 40 megapixels). The name or a declared type never counts.
+2. It is turned upright (EXIF orientation), then every piece of metadata is removed (EXIF, GPS
+   location, ICC, XMP, comments).
+3. It is resized (longest side at most 1,600 px; a `logo` at most 800 px) and saved as WebP, as small
+   as needed to fit the account's upload limits:
+
+   | Account kind | Per image | All images of the site together |
+   | --- | --- | --- |
+   | `trial` (guest) | 512,000 bytes | 1,500,000 bytes (the site as a whole stays under 2,000,000) |
+   | `kept`, `standard` | 1,048,576 bytes | 3,000,000 bytes (keeps the upload under AgenTack's 5 MiB) |
+
+   If it can't fit (for example a follow-up on a site that is already full): `422 image_too_large`.
+4. It is saved in the site as `images/<safe-name>.webp`. `<safe-name>` is the `name` without its
+   extension, in lowercase letters, digits and hyphens, at most 40 characters (`image-1`, `image-2`,
+   ... when nothing is left); a repeated name gets `-2`, `-3`. In a follow-up, an image with the same
+   path replaces the old one.
+5. The Builder gets each image's path, pixel size, byte size and role (never the image itself) and
+   uses it where it fits, with alt text from the role. Images count toward the site's file and size
+   limits. Image data is never logged and never sent in an event.
+
+The answer is `200` with a stream, or one of the errors below, sent before the stream starts.
+
+### What a message does
+
+| The chat | `message` | What runs |
+| --- | --- | --- |
+| new (`chat_id` null) | any | Planner (may ask questions, see "Questions"), then the build |
+| waiting for answers | any | The questions are dropped; the Planner plans from all of the chat's messages without asking again; then the build |
+| no site yet (an earlier build failed or was refused) | any | Planner (no questions; earlier messages count as part of the request), then the build |
+| has a site | `call it <name>` / `rename it to <name>` | Rename only, no LLM call: `renamed` |
+| has a site | anything else | A follow-up: Planner (never asks), build, and an update of the same site |
+
+### Questions
+
+Only the **first message of a new chat** can get questions, and only when it is vague ("a website for
+my bakery"); a detailed request gets none. Follow-ups never ask. The Planner never asks for personal
+or secret data (no phone numbers, emails, addresses, passwords, payment or identity details).
+
+When there are questions, the stream sends `chat`, `planning`, then `questions`, and **ends**. Nothing
+is built while the chat waits. The person then answers in the same chat:
+
+```json
+{"chat_id": "<chat_id>", "answers": {"name": "Padaria Sol", "goal": "order_ahead", "style": "warm and rustic"}}
+```
+
+or skips them all (every recommended option is used):
+
+```json
+{"chat_id": "<chat_id>", "answers": "skip"}
+```
+
+Rules for `answers`:
+
+- Keys are question `id`s of the questions the chat is waiting for; an unknown id is
+  `422 validation_error`. A question without an answer gets its `recommended` option.
+- A value is 1 to 200 characters: either one of that question's option `value`s, or the person's
+  own text when the question has `allow_custom: true` (otherwise `422 validation_error`).
+- Sending `answers` to a chat that isn't waiting is `409 not_waiting`. Answering uses the
+  questions up: a second `answers` for the same chat is `409 not_waiting`.
+
+Answering starts the build stream (`chat`, `planning`, `plan`, `building`, ...). Unanswered chats are
+deleted with the normal chat retention (30 days without activity by default).
+
+### Limits
+
+All are checked before any LLM call and answered as errors before the stream starts.
+
+- **Build allowance** (per account: new sites and follow-ups, per UTC day, or for the account's life
+  for guests; and builds per IP per day): used only when building starts. Showing questions doesn't
+  use it. A new chat checks it before planning (so nobody answers questions only to be refused) and
+  counts it when building starts. If it ran out in between (another tab), the stream ends with
+  `failed` `rate_limited`.
+- **Plans** (`AGENT_PLANS_PER_DAY`, default 20 per account; `AGENT_PLANS_PER_IP_PER_DAY`, default 30
+  per IP; per UTC day): every first message of a new chat counts one plan, whether or not it asks
+  questions. Over the limit: `429 rate_limited`.
+- **Global**: every LLM call (the questions call included) counts toward the service's daily budget;
+  when it is spent, `503 busy`.
+- A rename-only message makes no LLM call and counts toward nothing.
+
+### GET /v1/chats
+
+Query: `limit` (1 to 50, default 20), `cursor` (the `next_cursor` of the previous page). Answer:
+
+```json
+{
+  "chats": [
+    {
+      "chat_id": "…",
+      "title": "a website for my bakery in Lisbon",
+      "created_at": "2026-12-02T10:15:00+00:00",
+      "updated_at": "2026-12-02T10:19:30+00:00",
+      "site": {"id": "…", "url": "https://padaria-sol.sites.example.com/", "version": 2},
+      "build": {"running": false},
+      "waiting_for_answers": false
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+Most recently active first. `title` is the first message, at most 80 characters. `site` is `null`
+until something is published. `build` is `{"running": true, "stage": "<last event name>"}` while a
+build runs. `next_cursor` is `null` on the last page. A bad `limit` or `cursor` is
+`422 validation_error`.
+
+### GET /v1/chats/{chat_id}
+
+```json
+{
+  "chat_id": "…",
+  "created_at": "…",
+  "updated_at": "…",
+  "messages": [
+    {"role": "user", "text": "a website for my bakery", "at": "…"},
+    {"role": "service", "text": "A few questions before building.", "at": "…", "questions": ["…Question objects…"]},
+    {"role": "user", "text": "Answers: Name: Padaria Sol; Main goal: Order ahead", "at": "…"},
+    {"role": "service", "text": "A warm two-page site…", "at": "…", "made_up": ["…MadeUp objects…"], "suggestions": ["…Suggestion objects…"]},
+    {"role": "service", "text": "Published version 1: https://padaria-sol.sites.example.com/", "at": "…"}
+  ],
+  "site": {"id": "…", "url": "…", "version": 1},
+  "build": {"running": false},
+  "questions": null,
+  "draft": null
+}
+```
+
+- `messages[].role` is `user` or `service`. A service message may also carry `questions` (the
+  questions it asked), or `made_up` and `suggestions` (the honest summary); nothing else.
+- `questions`: the Question objects the chat is waiting for, or `null`.
+- `draft`: `{"url", "round"}` for the latest draft of a build that isn't published yet (a fresh
+  30-minute preview link each time this is read), or `null`.
+- Unknown chat or another account's chat: `404 not_found`.
+
+## Events
+
+`POST /v1/build` answers `Content-Type: text/event-stream` with `Cache-Control: no-cache,
+no-transform` and `X-Accel-Buffering: no`. Each event is `event: <name>` and `data: <one JSON
+object>`, followed by a blank line. A comment line `: ping` comes after every 15 seconds without
+an event; ignore it. Read the stream with `fetch()` (it needs the Authorization header).
+
+The stream ends after `questions`, `published`, `renamed`, `refused` or `failed`. If the connection
+drops, the build still runs to the end and is saved: read the chat with `GET /v1/chats/{chat_id}`.
+
+Typical order of a new build without questions (round 0 is the first build, round 1 and 2 are fix
+rounds):
+
+```
+chat, planning, plan, building, file × n, preview, checking, checks, reviewing, review,
+[fixing, file × n, preview, checking, checks, reviewing, review]  (up to 2 fix rounds),
+summary, preview (the live URL), published
+```
+
+Every event can be the last one sent with `refused` or `failed` instead. A rename sends `chat`,
+`renamed`. Events are real progress only: nothing is invented, and no event ever carries a prompt,
+model reasoning, a key or token, image data or file contents.
+
+Types: `string`, `integer`, `boolean`, `X[]` (a list of X), or an object defined under "Objects".
+"Max length" is the longest a string (or each string of a list) can be; "Max items" is the longest a
+list can be. Every field is always present unless "Required" says no.
+
+### `chat`
+
+The chat this stream belongs to: always the first event. Keep `chat_id` for follow-ups and answers.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `chat_id` | string | 64 | | yes | The chat's id (random, URL-safe). |
+
+### `questions`
+
+The Planner needs answers before building. The stream ends; answer with `answers` (see "Questions").
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `questions` | Question[] | | 3 | yes | 1 to 3 questions. |
+
+### `planning`
+
+The Planner started. No fields.
+
+### `plan`
+
+The plan the site is built from.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `summary` | string | 300 | | yes | What the site is, in a sentence or two. |
+| `pages` | string[] | 60 | 8 | yes | The page titles, home first. |
+| `style` | string | 100 | | yes | The look and tone, in a few words. |
+
+### `building`
+
+The Builder started writing the site (round 0). No fields.
+
+### `file`
+
+The Builder started writing a file: sent once per path per round, as soon as its path appears in
+the Builder's output. The contents are never sent.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `path` | string | 200 | | yes | The file's path in the site, e.g. `index.html`, `menu.html`. |
+| `round` | integer | | | yes | 0 for the first build, 1 or 2 for a fix round. |
+
+### `preview`
+
+A draft is ready to look at (after each build round), or, right before `published`, the live site.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `url` | string | 2048 | | yes | A draft preview URL (see "Draft previews"), or the live site's URL. |
+| `round` | integer | | | yes | The round the draft comes from; for the live site, the round that was published. |
+
+### `checking`
+
+The code checks started (AgenTack's upload rules, links, the sandbox rules). No fields.
+
+### `checks`
+
+The result of the code checks. An empty list means they all passed.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `problems` | string[] | 160 | 5 | yes | Short descriptions of the first problems found. |
+
+### `reviewing`
+
+The Reviewer started. No fields.
+
+### `review`
+
+The Reviewer's result. An empty list means it approved the site.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `issues` | string[] | 160 | 5 | yes | Short descriptions of the most important issues. |
+| `round` | integer | | | yes | The round that was reviewed. |
+
+### `fixing`
+
+A fix round started.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `n_issues` | integer | | | yes | How many problems the round fixes. |
+| `round` | integer | | | yes | 1 or 2. |
+
+### `summary`
+
+The honest summary of what was built, sent right before `published`. It is also saved as a service
+message of the chat.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `text` | string | 400 | | yes | What the site has, in plain words. |
+| `made_up` | MadeUp[] | | 30 | yes | Everything the Builder invented (name, address, hours, prices, people, quotes, ...). Empty only when nothing was. |
+| `suggestions` | Suggestion[] | | 3 | yes | Ready follow-up messages, e.g. "Add real shop details". |
+
+### `published`
+
+The site is live. The stream ends.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `url` | string | 2048 | | yes | The live site, from AgenTack's answer. |
+| `site_id` | string | 200 | | yes | AgenTack's site id. |
+| `version` | integer | | | yes | 1 for a new site, then one more per follow-up. |
+
+### `renamed`
+
+A rename-only message changed the site's address. The stream ends.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `url` | string | 2048 | | yes | The site's new URL. |
+| `site_id` | string | 200 | | yes | AgenTack's site id. |
+| `name` | string | 30 | | yes | The new name. |
+
+### `refused`
+
+The request can't be built (impersonation, collecting credentials, a scam). Nothing is published and
+any draft of this chat is deleted at once. The stream ends.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `reason` | string | 300 | | yes | A short, polite reason for the person. |
+
+### `failed`
+
+The build stopped. The stream ends.
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `code` | string | 64 | | yes | See "Failure codes". |
+| `status` | integer | | | no | AgenTack's HTTP status, when AgenTack refused the upload. |
+
+### Objects
+
+#### `Question`
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `id` | string | 30 | | yes | Lowercase letters, digits and `_`, starting with a letter; unique in the chat. The key in `answers`. |
+| `text` | string | 120 | | yes | The question. |
+| `options` | Option[] | | 4 | yes | 2 to 4 options. |
+| `recommended` | string | 60 | | yes | The `value` of the recommended option (always one of `options`). |
+| `allow_custom` | boolean | | | yes | Whether the person may write their own answer instead. |
+
+#### `Option`
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `value` | string | 60 | | yes | What to send back in `answers`. |
+| `label` | string | 60 | | yes | The button text. |
+| `description` | string | 160 | | yes | One line under the label (may be empty). |
+
+#### `MadeUp`
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `what` | string | 60 | | yes | What kind of detail, e.g. "Opening hours". |
+| `value` | string | 200 | | yes | The invented value as it appears on the site. |
+
+#### `Suggestion`
+
+| Field | Type | Max length | Max items | Required | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `label` | string | 40 | | yes | The button text, e.g. "Add real shop details". |
+| `message` | string | 200 | | yes | The follow-up message to send (the person may edit it first). |
+
+### Failure codes
+
+`failed.code` is one of: `quota_exhausted` (the LLM provider's quota), `llm_timeout`,
+`llm_unreachable`, `llm_invalid_output`, `llm_http_<status>`, `rate_limited` (the build allowance ran
+out between planning and building), `internal_error`, `shutdown` (the service restarted mid-build),
+or AgenTack's own code when it refused the upload (for example `site_limit_reached`, `trial_limit`,
+`validation_error`, `agentack_timeout`, `agentack_unreachable`; then `status` is set).
+
+## Draft previews
+
+After each build round the service keeps that round's files as the chat's **draft** and sends
+`preview` with a URL like:
+
+```
+https://build.example.com/preview/<token>/index.html
+```
+
+- **The token** is an HMAC-SHA256 (with `AGENT_HASH_SECRET`) of the chat id, the round and an expiry
+  time. It is unguessable, valid for **30 minutes**, and only for that chat's draft of that round:
+  after a newer round, or once the draft is deleted, it answers `404`. Treat the URL as a secret for
+  the person: anyone with it can see the draft while it is valid.
+- **Load it only in an iframe** on the `/build` page: `<iframe src="<url>" sandbox="allow-scripts
+  allow-forms allow-popups">`. Relative links inside the draft (`about.html`, `styles.css`,
+  `images/logo.webp`) work in the frame.
+- **Not outside a frame:** a request a browser marks as a page load of its own (`Sec-Fetch-Dest`
+  `document`, or anything other than `iframe` and a page's sub-resources such as `style`, `script`,
+  `image`, `font`) is `403 forbidden`, so a draft can't be shared as free hosting.
+- **Headers:** `Content-Type` from the extension; `Content-Security-Policy: sandbox allow-scripts
+  allow-forms allow-popups; frame-ancestors <AGENT_ALLOWED_ORIGIN>` (`'none'` when that is empty);
+  `X-Robots-Tag: noindex, nofollow`; `Cache-Control: no-store`; `X-Content-Type-Options: nosniff`;
+  `Referrer-Policy: no-referrer`.
+- **Paths:** `{path}` is a file of the draft; an empty path or one ending in `/` means `index.html`
+  in that folder. Only AgenTack's extensions are served (`html css js svg png jpg jpeg webp ico txt
+  json`); anything else is `404`.
+- **Refusals:** when the Planner or the Reviewer refuses, the chat's draft is deleted at once and
+  every token for it stops working.
+- **After publishing**, the draft is deleted and the last `preview` carries the live site's URL
+  instead (open it in a new tab: the live site has its own rules for frames).
+- `GET /v1/chats/{chat_id}` returns a fresh preview link for the current draft as `draft`.
+
+## Errors
+
+Before the stream starts:
+
+| Status | Code | When |
+| --- | --- | --- |
+| 401 | `unauthorized` | No credential, one over 512 characters, or AgenTack says it is invalid or expired (`WWW-Authenticate: Bearer`). |
+| 403 | `guest_builds_off` | A guest (trial) credential while guest builds are off. |
+| 403 | `forbidden` | `GET /preview/...` outside a frame. |
+| 404 | `not_found` | Unknown chat, another account's chat, or a preview token that is invalid, expired, for another round, or deleted. |
+| 409 | `build_running` | This chat already has a build running. |
+| 409 | `not_waiting` | `answers` for a chat that isn't waiting for answers. |
+| 413 | `payload_too_large` | The request body is over 8 MiB. |
+| 422 | `validation_error` | A bad body (fields, lengths, `answers`), or a bad `limit` / `cursor`. |
+| 422 | `image_invalid` | An image that isn't PNG, JPEG or WebP by its bytes, isn't valid base64, or is over 40 megapixels. |
+| 422 | `image_too_large` | The images can't be made small enough for the account's limits. |
+| 429 | `rate_limited` | The account's or IP's build allowance or plan limit; `Retry-After` (seconds) for daily limits. |
+| 502 | `agentack_unavailable` | AgenTack couldn't be reached to check the credential, or returned no account id. |
+| 503 | `busy` | The service runs its maximum number of builds, is restarting, or spent its daily LLM budget (`Retry-After`). |
+
+Inside the stream, problems arrive as `refused` or `failed` (see "Events").

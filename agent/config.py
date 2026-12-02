@@ -23,6 +23,8 @@ POSITIVE_INTS = (
     "agent_standard_follow_ups_per_day",
     "agent_builds_per_ip_per_day",
     "agent_daily_llm_calls",
+    "agent_plans_per_day",
+    "agent_plans_per_ip_per_day",
 )
 
 
@@ -71,6 +73,12 @@ class Settings(BaseSettings):
     agent_builds_per_ip_per_day: int = 10
     agent_daily_llm_calls: int = 200
     agent_reserved_calls: int = 0
+    # First messages of new chats (the Planner may only ask questions): per account and per IP, per day.
+    agent_plans_per_day: int = 20
+    agent_plans_per_ip_per_day: int = 30
+    # This service's public address, for draft preview links (e.g. https://build.example.com).
+    # Empty: the address the request came in on (fine locally, wrong behind a tunnel).
+    agent_public_url: str = ""
 
     def llm_endpoint(self, role: str) -> tuple[str, str]:
         """(base_url, api_key) for one agent: its override if set, else the shared one."""
@@ -125,6 +133,15 @@ class Settings(BaseSettings):
                 f"AGENT_SSE_PING_SECONDS must be a positive number under {CLOUDFLARE_IDLE_SECONDS}"
                 " (Cloudflare closes a connection that is quiet that long)"
             )
+        public = urlparse(self.agent_public_url.strip())
+        if self.agent_public_url.strip() and (
+            public.scheme not in ("http", "https") or not public.hostname or public.query or public.fragment
+            or self.agent_public_url.strip().endswith("/")
+        ):
+            problems.append(
+                "AGENT_PUBLIC_URL must be this service's http(s) address without a trailing slash"
+                " (e.g. https://build.example.com)"
+            )
         if self.agent_allowed_origin.strip() and not _is_origin(self.agent_allowed_origin.strip()):
             problems.append(
                 "AGENT_ALLOWED_ORIGIN must be one origin, scheme://host[:port] with no path or trailing slash,"
@@ -134,7 +151,7 @@ class Settings(BaseSettings):
 
 
 def _is_origin(value: str) -> bool:
-    """A browser Origin header value: CORS compares it exactly, so "https://x.com/" would never match."""
+    """A browser Origin header value: CORS compares it exactly, so "https://www.example.com/" would never match."""
     url = urlparse(value)
     if url.scheme not in ("http", "https") or not url.hostname or url.path or url.query or url.fragment:
         return False

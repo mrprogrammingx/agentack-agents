@@ -5,10 +5,14 @@ AgenTack's /build page; both are checked with GET /v1/account in the same way. T
 for this request only and never stored or logged. Chats and build counters belong to the ACCOUNT:
 they are keyed by an HMAC of the account id that GET /v1/account returns, so a new token or a
 rotated key keeps its chats.
+
+The contract for AgenTack's /build page is docs/API.md: routes, events (agent/events.py), errors and
+the draft preview rules (GET /preview/{token}/{path}, agent/preview.py).
 Logs: stage names, timings, error codes and chat ids only.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import secrets
@@ -19,19 +23,23 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from agent import limits
+from agent import checks, events, limits, preview
 from agent.config import Settings, load_service_settings
+from agent.images import ImageError, ImageNote, prepare_images
 from agent.pipeline import Event, LLMs, Models, make_llms, rename_request, run_pipeline
 from agent.publisher import AgenTackClient, AgenTackError
+from agent.questions import answers_text, resolve_answers
+from agent.schemas import MadeUp, MasterPlan, SiteFile
 from agent.store import Store
 
 log = logging.getLogger(__name__)
@@ -40,6 +48,7 @@ DB_FILE = "agentack-agents.sqlite3"
 RETENTION_EVERY_SECONDS = 3600
 MAX_TOKEN_CHARS = 512
 TITLE_CHARS = 80
+MAX_BODY_BYTES = 8 * 1024 * 1024  # room for 3 images in base64; bigger is 413 payload_too_large
 # SSE through Cloudflare and any proxy: no caching, no compression or other changes (no-transform),
 # no buffering (X-Accel-Buffering). Pings keep the connection under Cloudflare's 100 s idle limit.
 SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
@@ -51,11 +60,60 @@ class ApiError(Exception):
         self.status, self.code, self.message, self.headers = status, code, message, headers or {}
 
 
+class ImageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=100)
+    role: str = Field(min_length=1, max_length=80)
+    data: str = Field(min_length=1)
+
+
 class BuildRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    message: str = Field(min_length=1, max_length=4000)
+    message: str | None = Field(default=None, min_length=1, max_length=4000)
     chat_id: str | None = Field(default=None, max_length=100)
+    answers: dict[str, str] | Literal["skip"] | None = None
+    images: list[ImageIn] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def _one_kind(self):
+        if (self.message is None) == (self.answers is None):
+            raise ValueError("send either message or answers")
+        if self.answers is not None and (not self.chat_id or self.images):
+            raise ValueError("answers need chat_id and take no images")
+        return self
+
+
+class _BodyLimit:
+    """ASGI middleware: a POST body over `limit` bytes ends in 413 payload_too_large.
+
+    The error is raised while the app reads the body, as an HTTPException, so the app's own error
+    handler answers it (with the CORS headers). Content-Length is checked before anything is read.
+    """
+
+    def __init__(self, app, limit: int):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST":
+            return await self.app(scope, receive, send)
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        too_big = declared.isdigit() and int(declared) > self.limit
+        received = 0
+
+        async def limited():
+            nonlocal received
+            if too_big:
+                raise StarletteHTTPException(413)
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.limit:
+                    raise StarletteHTTPException(413)
+            return message
+
+        await self.app(scope, limited, send)
 
 
 class _Builds:
@@ -191,6 +249,7 @@ def create_app(
     app = FastAPI(title="agentack-agents", lifespan=lifespan)
     app.state.store, app.state.builds, app.state.purge = store, builds, purge
     app.state.begin_shutdown, app.state.drain = begin_shutdown, drain
+    app.add_middleware(_BodyLimit, limit=MAX_BODY_BYTES)  # inside CORS, so a 413 carries its headers
     if settings.agent_allowed_origin.strip():
         app.add_middleware(
             CORSMiddleware,
@@ -218,6 +277,8 @@ def create_app(
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException):
+        if exc.status_code == 413:
+            return _error(413, "payload_too_large", f"the request body is over {MAX_BODY_BYTES} bytes")
         code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "error")
         return _error(exc.status_code, code, str(exc.detail).lower())
 
@@ -250,6 +311,12 @@ def create_app(
         build = builds.get(chat_id)
         return {"running": True, "stage": build["stage"]} if build else {"running": False}
 
+    def base_url(request: Request) -> str:
+        return settings.agent_public_url.strip() or str(request.base_url).rstrip("/")
+
+    def preview_url(base: str, chat_id: str, round_: int) -> str:
+        return f"{base}/preview/{preview.make_token(hash_secret, chat_id, round_, clock())}/index.html"
+
     @app.get("/healthz")
     async def healthz():
         return {"status": "ok"}
@@ -277,6 +344,7 @@ def create_app(
                         "updated_at": _iso(row["updated_at"]),
                         "site": site_json(row),
                         "build": build_json(row["chat_id"]),
+                        "waiting_for_answers": bool(row["waiting"]),
                     }
                     for row in rows
                 ],
@@ -289,17 +357,41 @@ def create_app(
     async def get_chat(chat_id: str, request: Request):
         _, account = await authenticate(request)
         chat = await asyncio.to_thread(owned_chat, chat_id, owner_hash(account))
+        draft_round = await asyncio.to_thread(store.draft_round, chat_id)
         return JSONResponse(
             {
                 "chat_id": chat_id,
                 "created_at": _iso(chat["created_at"]),
                 "updated_at": _iso(chat["updated_at"]),
-                "messages": [{"role": m["role"], "text": m["text"], "at": _iso(m["at"])} for m in chat["messages"]],
+                "messages": [_message_json(m) for m in chat["messages"]],
                 "site": site_json(chat),
                 "build": build_json(chat_id),
+                "questions": chat["pending"]["questions"] if chat["pending"] else None,
+                "draft": (
+                    {"url": preview_url(base_url(request), chat_id, draft_round), "round": draft_round}
+                    if draft_round is not None
+                    else None
+                ),
             },
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/preview/{token}/{path:path}")
+    async def get_preview(token: str, path: str, request: Request):
+        """A file of a chat's current draft, only inside a frame (docs/API.md, "Draft previews")."""
+        dest = request.headers.get("sec-fetch-dest")
+        if dest is not None and dest.lower() not in preview.FRAME_DESTS:
+            raise ApiError(403, "forbidden", "a draft preview opens only inside the build page")
+        found = preview.read_token(hash_secret, token, clock())
+        file_path = preview.draft_path(path)
+        if found is None or file_path is None:
+            raise ApiError(404, "not_found", "this preview link is invalid or has expired")
+        chat_id, round_ = found
+        f = await asyncio.to_thread(store.draft_file, chat_id, round_, file_path)
+        if f is None:
+            raise ApiError(404, "not_found", "this preview link is invalid or has expired")
+        content = base64.b64decode(f.content) if f.encoding == "base64" else f.content.encode("utf-8")
+        return Response(content, headers=preview.headers(file_path, settings.agent_allowed_origin))
 
     @app.post("/v1/build")
     async def build(body: BuildRequest, request: Request):
@@ -307,42 +399,117 @@ def create_app(
         kind = limits.normalize_kind(account.get("kind"))
         limits.refuse_guests_if_off(settings, kind)  # before anything else, even a rename
         owner = owner_hash(account)
+        site_limits = checks.limits_for(kind)
+        ip_hash = limits.hmac_hex(ip_salt, _client_ip(request, settings))
 
         chat = await asyncio.to_thread(owned_chat, body.chat_id, owner) if body.chat_id else None
         chat_id = chat["chat_id"] if chat else secrets.token_urlsafe(24)
         site_id = chat["site_id"] if chat else None
-        is_rename = bool(site_id) and rename_request(body.message) is not None
+
+        resolved = None
+        if body.answers is not None:
+            if not chat or not chat["pending"]:
+                raise ApiError(409, "not_waiting", "this chat isn't waiting for answers")
+            try:
+                resolved = resolve_answers(chat["pending"]["questions"], body.answers)
+            except ValueError as exc:
+                raise ApiError(422, "validation_error", f"invalid request: answers ({exc})") from None
+            mode = "answers"
+        elif site_id and not body.images and rename_request(body.message) is not None:
+            mode = "rename"  # no LLM call, so it uses no allowance at all
+        elif chat is None:
+            mode = "ask"  # the first message of a new chat: the Planner may ask questions
+        else:
+            mode = "build"
+
+        images = []
+        if body.images:
+            current = chat["files"] if chat and chat["files"] else []
+            try:
+                images = await asyncio.to_thread(
+                    prepare_images, [i.model_dump() for i in body.images], site_limits, current
+                )
+            except ImageError as exc:
+                raise ApiError(422, exc.code, exc.message) from None
 
         now = clock()
         builds.reserve(chat_id, now)
+        pending = None
         try:
-            if not is_rename:  # a rename makes no LLM call, so it uses no build allowance
+            if mode == "answers":
+                pending = await asyncio.to_thread(store.take_pending, chat_id)  # only one answer wins
+                if pending is None:
+                    raise ApiError(409, "not_waiting", "this chat isn't waiting for answers")
+                try:
+                    await asyncio.to_thread(
+                        limits.admit_build, store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash,
+                        follow_up=False, now=now,
+                    )
+                except BaseException:
+                    await asyncio.to_thread(store.set_pending, chat_id, pending)  # still waiting
+                    raise
+            elif mode == "ask":
+                # Nobody should answer questions only to be refused: check the allowance now, count it later.
                 await asyncio.to_thread(
-                    limits.admit_build,
-                    store,
-                    settings,
-                    kind=kind,
-                    owner_hash=owner,
-                    ip_hash=limits.hmac_hex(ip_salt, _client_ip(request, settings)),
-                    follow_up=bool(site_id),
-                    now=now,
+                    limits.admit_build, store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash,
+                    follow_up=False, now=now, count=False,
                 )
+                await asyncio.to_thread(limits.admit_plan, store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash, now=now)
+            elif mode == "build":
+                await asyncio.to_thread(
+                    limits.admit_build, store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash,
+                    follow_up=bool(site_id), now=now,
+                )
+                if chat["pending"]:  # a message instead of answers: the questions are dropped
+                    pending = await asyncio.to_thread(store.take_pending, chat_id)
             if chat is None:
                 await asyncio.to_thread(store.create_chat, chat_id, owner, now)
-            await asyncio.to_thread(store.add_message, chat_id, "user", body.message, now)
+            if mode == "answers":
+                text = answers_text(resolved, skipped=body.answers == "skip")
+                await asyncio.to_thread(store.add_message, chat_id, "user", text, now)
+            else:
+                extra = {"images": [{"path": n.path, "role": n.role} for _, n in images]} if images else None
+                await asyncio.to_thread(store.add_message, chat_id, "user", body.message, now, extra)
         except BaseException:
             builds.release(chat_id)
             raise
 
-        # Until a site exists, the chat's earlier messages are part of the request ("try again").
-        earlier = [m["text"] for m in chat["messages"] if m["role"] == "user"] if chat and not site_id else []
+        if mode == "answers":
+            request_text = pending["request"]
+        elif mode == "build" and not site_id:
+            # Until a site exists, the chat's earlier messages are part of the request ("try again").
+            earlier = [m["text"] for m in chat["messages"] if m["role"] == "user"]
+            request_text = "\n\n".join([*earlier, body.message])
+        else:
+            request_text = body.message
+        if pending and pending.get("images"):  # images sent with the first message
+            new_paths = {f.path for f, _ in images}
+            images = [img for img in _load_images(pending["images"]) if img[0].path not in new_paths] + images
+
+        def before_build() -> str | None:
+            try:
+                limits.admit_build(
+                    store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash, follow_up=False, now=clock()
+                )
+            except limits.LimitExceeded as exc:
+                return exc.code
+            return None
+
         job = {
             "chat_id": chat_id,
-            "request": "\n\n".join([*earlier, body.message]),
+            "request": request_text,
             "agentack": agentack,
             "site_id": site_id,
             "files": chat["files"] if chat else None,
             "allow_name": kind != limits.TRIAL,
+            "limits": site_limits,
+            "ask": mode == "ask",
+            "draft_plan": MasterPlan.model_validate(pending["plan"]) if mode == "answers" else None,
+            "answers": resolved,
+            "images": images,
+            "made_up": [MadeUp(**m) for m in chat["made_up"]] if chat and site_id else None,
+            "before_build": before_build if mode == "ask" else None,
+            "base_url": base_url(request),
         }
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
@@ -355,7 +522,7 @@ def create_app(
 
         builds.attach(chat_id, emit)
         threading.Thread(target=_run_build, args=(job, emit), daemon=True).start()
-        log.info("build.start chat=%s follow_up=%s rename=%s", chat_id, bool(site_id), is_rename)
+        log.info("build.start chat=%s mode=%s follow_up=%s images=%d", chat_id, mode, bool(site_id), len(images))
 
         async def stream():
             yield _sse("chat", {"chat_id": chat_id})
@@ -384,7 +551,7 @@ def create_app(
         counted = LLMs(*(_Counted(c, on_call) for c in (llms.planner, llms.builder, llms.reviewer)))
         result = "failed"
         try:
-            events = run_pipeline(
+            pipeline_events = run_pipeline(
                 job["request"],
                 llm=counted,
                 agentack=job["agentack"],
@@ -392,35 +559,62 @@ def create_app(
                 site_id=job["site_id"],
                 current_files=job["files"],
                 allow_name=job["allow_name"],
+                limits=job["limits"],
+                ask=job["ask"],
+                draft_plan=job["draft_plan"],
+                answers=job["answers"],
+                images=job["images"],
+                made_up=job["made_up"],
+                before_build=job["before_build"],
             )
-            for event in events:
+            for event in pipeline_events:
+                if event.type == "preview" and "url" not in event.data:
+                    store.set_draft(chat_id, event.data["round"], event.files, clock())
+                    event.data = {"url": preview_url(job["base_url"], chat_id, event.data["round"]), **event.data}
+                if problems := events.validate(event.type, event.data):
+                    log.error("event.contract chat=%s event=%s problems=%d", chat_id, event.type, len(problems))
                 builds.stage(chat_id, event.type)
-                _save(chat_id, event)
+                _save(chat_id, event, job)
                 result = event.type
                 emit(event)
         except Exception as exc:
             log.error("build.crashed chat=%s error=%s", chat_id, type(exc).__name__)
             event = Event("failed", {"code": "internal_error"})
-            _save(chat_id, event)
+            _save(chat_id, event, job)
             emit(event)
         finally:
             builds.release(chat_id)
             log.info("build.end chat=%s result=%s elapsed=%.1fs", chat_id, result, time.monotonic() - started)
             emit(None)
 
-    def _save(chat_id: str, event) -> None:
+    def _save(chat_id: str, event, job: dict | None = None) -> None:
         if not builds.abandoned(chat_id):  # already saved as failed(shutdown)
-            _record(chat_id, event)
+            _record(chat_id, event, job)
 
-    def _record(chat_id: str, event) -> None:
+    def _record(chat_id: str, event, job: dict | None = None) -> None:
         now, d = clock(), event.data
-        if event.type == "published":
+        if event.type == "questions":
+            images = [{"file": f.model_dump(), "note": n.as_dict()} for f, n in (job or {}).get("images", [])]
+            plan = event.internal["plan"]
+            store.set_pending(
+                chat_id,
+                {"plan": plan.model_dump(), "questions": d["questions"], "request": job["request"], "images": images},
+            )
+            store.add_message(chat_id, "service", "A few questions before building.", now, {"questions": d["questions"]})
+        elif event.type == "summary":
+            store.set_made_up(chat_id, d["made_up"])
+            store.add_message(
+                chat_id, "service", d["text"], now, {"made_up": d["made_up"], "suggestions": d["suggestions"]}
+            )
+        elif event.type == "published":
+            store.delete_draft(chat_id)  # the live site replaces the draft; its links stop working
             store.set_site(chat_id, now=now, url=d["url"], site_id=d["site_id"], version=d["version"], files=event.files)
             store.add_message(chat_id, "service", f"Published version {d['version']}: {d['url']}", now)
         elif event.type == "renamed":
             store.set_site(chat_id, now=now, url=d["url"])
             store.add_message(chat_id, "service", f"Renamed: {d['url']}", now)
         elif event.type == "refused":
+            store.delete_draft(chat_id)  # at once: every preview link of this chat stops working
             store.add_message(chat_id, "service", f"Refused: {d['reason']}", now)
         elif event.type == "failed":
             store.add_message(chat_id, "service", f"Failed: {d['code']}", now)
@@ -458,6 +652,19 @@ def _error(status: int, code: str, message: str, headers: dict | None = None) ->
 
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+_MESSAGE_EXTRAS = ("questions", "made_up", "suggestions", "images")
+
+
+def _message_json(m: dict) -> dict:
+    out = {"role": m["role"], "text": m["text"], "at": _iso(m["at"])}
+    out.update({k: m[k] for k in _MESSAGE_EXTRAS if k in m})
+    return out
+
+
+def _load_images(stored: list[dict]) -> list[tuple[SiteFile, ImageNote]]:
+    return [(SiteFile(**i["file"]), ImageNote(**i["note"])) for i in stored]
 
 
 def _title(first_message: str | None) -> str:

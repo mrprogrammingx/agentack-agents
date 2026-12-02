@@ -32,6 +32,39 @@ class MasterPlan(BaseModel):
     content_notes: str = Field(default="", description="Specific facts, names, prices, hours to use")
 
 
+class Option(BaseModel):
+    value: str = Field(description="Short machine value, e.g. order_ahead (max 60 characters)")
+    label: str = Field(description="Button text (max 60 characters)")
+    description: str = Field(default="", description="One line under the label (max 160 characters)")
+
+
+class Question(BaseModel):
+    id: str = Field(description="Lowercase id with letters, digits and _, e.g. goal (max 30 characters)")
+    text: str = Field(description="The question (max 120 characters)")
+    options: list[Option] = Field(description="2 to 4 options")
+    recommended: str = Field(description="The value of the recommended option")
+    allow_custom: bool = Field(default=False, description="True if the person may write their own answer")
+
+
+class PlanWithQuestions(MasterPlan):
+    """The Planner's output for the first message of a new chat: the plan, and maybe questions."""
+
+    questions: list[Question] = Field(
+        default_factory=list,
+        description="Empty for a detailed request; up to 3 questions when the request is vague",
+    )
+
+
+class MadeUp(BaseModel):
+    what: str = Field(description='What kind of detail, e.g. "Opening hours" (max 60 characters)')
+    value: str = Field(description="The invented value as it appears on the site (max 200 characters)")
+
+
+class Suggestion(BaseModel):
+    label: str = Field(description='Button text, e.g. "Add real shop details" (max 40 characters)')
+    message: str = Field(description="A ready follow-up message the person can send (max 200 characters)")
+
+
 class SiteFile(BaseModel):
     path: str
     content: str
@@ -40,6 +73,15 @@ class SiteFile(BaseModel):
 
 class SiteFiles(BaseModel):
     files: list[SiteFile]
+    made_up: list[MadeUp] = Field(
+        default_factory=list,
+        description="Every detail you invented that the person did not give: names, address, hours, phone, "
+        "prices, menu items, people, quotes, photos you describe",
+    )
+    summary: str = Field(default="", description="What the site has, in plain words for the person (max 400 characters)")
+    suggestions: list[Suggestion] = Field(
+        default_factory=list, description="Up to 3 useful follow-up messages, e.g. to replace invented details"
+    )
 
 
 class Issue(BaseModel):

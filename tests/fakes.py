@@ -37,17 +37,27 @@ class FakeLLM:
         with self._lock:
             self.script.extend(entries)
 
-    def chat(self, model, system, messages, schema):
+    # With on_text (a streamed Builder call), the JSON answer is handed out in pieces this long, so
+    # paths arrive split across pieces like a real stream.
+    chunk_chars = 7
+
+    def chat(self, model, system, messages, schema, on_text=None):
         with self._lock:
             self.calls.append(Call(model, schema.__name__, messages[-1]["content"]))
             assert self.script, f"unexpected LLM call for {schema.__name__}"
             expected, response = self.script.pop(0)
-        assert expected is schema, f"expected a {expected.__name__} call, got {schema.__name__}"
+        # A MasterPlan entry also answers the Planner's questions call (PlanWithQuestions is a MasterPlan).
+        assert issubclass(schema, expected), f"expected a {expected.__name__} call, got {schema.__name__}"
         if callable(response):
             response = response()
         if isinstance(response, Exception):
             raise response
-        return schema.model_validate(response).model_dump(by_alias=True)
+        output = schema.model_validate(response).model_dump(by_alias=True)
+        if on_text is not None:
+            text = json.dumps(output)
+            for i in range(0, len(text), self.chunk_chars):
+                on_text(text[i : i + self.chunk_chars], i == 0)
+        return output
 
     @property
     def schemas(self) -> list[str]:
@@ -188,6 +198,17 @@ def site(marker: str = "Fresh bread daily") -> dict:
             {"path": "script.js", "content": "document.documentElement.classList.add('js');", "encoding": "utf8"},
         ]
     }
+
+
+def guest_site(marker: str = "Fresh bread daily") -> dict:
+    """A valid site under AgenTack's guest rules: no scripts, no .js or .svg files."""
+    def no_script(html: str) -> str:
+        return html.replace('<script src="script.js" defer></script>', "")
+
+    files = [f for f in site(marker)["files"] if f["path"] != "script.js"]
+    for f in files:
+        f["content"] = no_script(f["content"])
+    return {"files": files}
 
 
 def plan(**overrides) -> dict:

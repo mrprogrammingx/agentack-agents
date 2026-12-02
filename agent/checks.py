@@ -1,9 +1,14 @@
-"""Code checks (no LLM): a local copy of AgenTack's upload rules plus sandbox and link checks."""
+"""Code checks (no LLM): a local copy of AgenTack's upload rules plus sandbox and link checks.
+
+The upload rules depend on the account's kind (`limits_for`): guest (trial) sites have AgenTack's
+stricter rules (fewer and smaller files, no scripts, SVG or forms).
+"""
 
 import base64
 import binascii
 import posixpath
 import re
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
@@ -15,6 +20,69 @@ MAX_PATH_BYTES = 1024
 MAX_SEGMENT_BYTES = 255
 ALLOWED_EXTENSIONS = {"html", "css", "js", "svg", "png", "jpg", "jpeg", "webp", "ico", "txt", "json"}
 TEXT_EXTENSIONS = {"html", "css", "js", "svg", "txt", "json"}
+TRIAL_EXTENSIONS = {"html", "css", "png", "jpg", "jpeg", "webp", "ico", "txt", "json"}
+
+
+@dataclass(frozen=True)
+class Limits:
+    """AgenTack's upload limits for one kind of account, plus the share the person's images may use."""
+
+    kind: str
+    max_files: int
+    max_file_bytes: int
+    max_site_bytes: int  # all files decoded; for full accounts it keeps the upload under 5 MiB of JSON
+    max_image_bytes: int
+    max_images_bytes: int
+    extensions: frozenset[str]
+    trial_rules: bool  # no <script>, <form>, <iframe>/<object>/<embed>, <meta http-equiv="refresh">
+
+    def describe(self) -> str:
+        """The limits in a few lines, for the Builder."""
+        lines = [
+            f"- At most {self.max_files} files, each under {self.max_file_bytes // 1000} KB, "
+            f"and under {self.max_site_bytes // 1_000_000} MB for the whole site.",
+            f"- Only these extensions: {', '.join(sorted(self.extensions))}.",
+        ]
+        if self.trial_rules:
+            lines.append(
+                "- This is a guest site: no JavaScript at all (no <script>, no .js files), no .svg files, no "
+                "<form>, no <iframe>/<object>/<embed>, no <meta http-equiv=\"refresh\">. Inline <svg> in HTML is fine. "
+                "Menus and accordions use HTML and CSS only (<details>, :target, checkbox hacks)."
+            )
+        return "\n".join(lines)
+
+
+TRIAL_LIMITS = Limits(
+    kind="trial",
+    max_files=20,
+    max_file_bytes=512_000,
+    max_site_bytes=2_000_000,
+    max_image_bytes=512_000,
+    max_images_bytes=1_500_000,
+    extensions=frozenset(TRIAL_EXTENSIONS),
+    trial_rules=True,
+)
+ACCOUNT_LIMITS = Limits(
+    kind="account",
+    max_files=MAX_FILES,
+    max_file_bytes=MAX_FILE_BYTES,
+    max_site_bytes=3_500_000,
+    max_image_bytes=MAX_FILE_BYTES,
+    max_images_bytes=3_000_000,
+    extensions=frozenset(ALLOWED_EXTENSIONS),
+    trial_rules=False,
+)
+
+
+def limits_for(kind: str) -> Limits:
+    """Trial (guest) or account limits; an unknown kind gets the trial ones."""
+    return ACCOUNT_LIMITS if kind in ("kept", "standard") else TRIAL_LIMITS
+
+
+def file_bytes(f: SiteFile) -> int:
+    if f.encoding == "base64":
+        return len(f.content) * 3 // 4 - f.content[-2:].count("=")
+    return len(f.content.encode("utf-8"))
 
 _URL_ATTRS = ("href", "src", "srcset", "action", "formaction", "poster", "data", "xlink:href")
 _NAVIGATION_TAGS = ("a", "area")  # outbound links are navigation, not resource loads
@@ -42,7 +110,7 @@ def extension(path: str) -> str:
     return name.rsplit(".", 1)[-1].lower() if "." in name else ""
 
 
-def check_site(files: list[SiteFile]) -> list[Issue]:
+def check_site(files: list[SiteFile], limits: Limits = ACCOUNT_LIMITS) -> list[Issue]:
     """Return every problem found. An empty list means the files pass all code checks."""
     issues: list[Issue] = []
 
@@ -54,8 +122,11 @@ def check_site(files: list[SiteFile]) -> list[Issue]:
     if not files:
         add("", "the site has no files")
         return issues
-    if len(files) > MAX_FILES:
-        add("", f"the site has {len(files)} files; the maximum is {MAX_FILES}")
+    if len(files) > limits.max_files:
+        add("", f"the site has {len(files)} files; the maximum is {limits.max_files}")
+    total = sum(file_bytes(f) for f in files)
+    if total > limits.max_site_bytes:
+        add("", f"the site is {total} bytes in all; the maximum is {limits.max_site_bytes}")
 
     paths = [f.path for f in files]
     path_set = set(paths)
@@ -65,7 +136,7 @@ def check_site(files: list[SiteFile]) -> list[Issue]:
         add(p, "duplicate file path")
 
     for f in files:
-        problem = path_problem(f.path)
+        problem = path_problem(f.path, limits.extensions)
         if problem:
             add(f.path, problem)
             continue
@@ -78,15 +149,15 @@ def check_site(files: list[SiteFile]) -> list[Issue]:
         except (binascii.Error, ValueError):
             add(f.path, "content is not valid base64")
             continue
-        if len(data) > MAX_FILE_BYTES:
-            add(f.path, f"file is {len(data)} bytes; the maximum is {MAX_FILE_BYTES}")
+        if len(data) > limits.max_file_bytes:
+            add(f.path, f"file is {len(data)} bytes; the maximum is {limits.max_file_bytes}")
         if f.encoding == "utf8" and extension(f.path) in TEXT_EXTENSIONS:
-            for detail in _content_problems(f, path_set):
+            for detail in _content_problems(f, path_set, limits.trial_rules):
                 add(f.path, detail)
     return issues
 
 
-def path_problem(path: str) -> str | None:
+def path_problem(path: str, extensions=ALLOWED_EXTENSIONS) -> str | None:
     if not path:
         return "empty file path"
     if path.startswith("/") or "\\" in path:
@@ -102,12 +173,12 @@ def path_problem(path: str) -> str | None:
             return "hidden (dot) files are not allowed"
         if len(segment.encode("utf-8")) > MAX_SEGMENT_BYTES:
             return f"a path segment is longer than {MAX_SEGMENT_BYTES} bytes"
-    if extension(path) not in ALLOWED_EXTENSIONS:
-        return f"extension not allowed; use one of: {', '.join(sorted(ALLOWED_EXTENSIONS))}"
+    if extension(path) not in extensions:
+        return f"extension not allowed; use one of: {', '.join(sorted(extensions))}"
     return None
 
 
-def _content_problems(f: SiteFile, paths: set[str]) -> list[str]:
+def _content_problems(f: SiteFile, paths: set[str], trial_rules: bool = False) -> list[str]:
     ext = extension(f.path)
     problems: list[str] = []
     if _PLACEHOLDER.search(f.content):
@@ -123,6 +194,9 @@ def _content_problems(f: SiteFile, paths: set[str]) -> list[str]:
             problems.append('uses <script type="module">; use classic <script src> instead')
         if scan.password_input:
             problems.append("contains a password field; sites must not collect credentials")
+        if trial_rules:
+            for tag in sorted(scan.trial_tags):
+                problems.append(f"uses {tag}, which guest sites may not contain")
         for tag, attr, ref in scan.refs:
             problems += _ref_problems(f.path, ref, paths, navigation=tag in _NAVIGATION_TAGS, where=f"<{tag} {attr}>")
         for css in scan.styles:
@@ -188,6 +262,7 @@ class _HTMLScan(HTMLParser):
         self.has_viewport = False
         self.module_script = False
         self.password_input = False
+        self.trial_tags: set[str] = set()  # what AgenTack's guest rules forbid
         self._inside: str | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -203,6 +278,10 @@ class _HTMLScan(HTMLParser):
             self._inside = "style"
         if tag == "input" and a.get("type", "").lower() == "password":
             self.password_input = True
+        if tag in ("script", "form", "iframe", "object", "embed"):
+            self.trial_tags.add(f"<{tag}>")
+        if tag == "meta" and a.get("http-equiv", "").lower() == "refresh":
+            self.trial_tags.add('<meta http-equiv="refresh">')
         if a.get("style"):
             self.styles.append(a["style"])
         for attr in _URL_ATTRS:

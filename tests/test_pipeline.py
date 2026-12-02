@@ -12,8 +12,17 @@ def run(llm, agentack, request="a website for a bakery in Lisbon", **kwargs):
     return list(run_pipeline(request, llm=llm, agentack=agentack.client(), models=MODELS, **kwargs))
 
 
-def types(events):
-    return [e.type for e in events]
+# The Milestone 1-4 events. Milestone 5 added detail events between them; these tests check that the
+# original sequence is unchanged, and test_progress_events checks the full one.
+STAGES = {"planning", "building", "checking", "reviewing", "fixing", "published", "renamed", "refused", "failed"}
+
+
+def types(events, all_events=False):
+    return [e.type for e in events if all_events or e.type in STAGES]
+
+
+def first(events, kind):
+    return next(e for e in events if e.type == kind)
 
 
 def published_index(agentack, site_id="site_1") -> str:
@@ -46,7 +55,7 @@ def test_check_failure_repaired_by_fix_round():
     assert types(events) == [
         "planning", "building", "checking", "fixing", "checking", "reviewing", "published",
     ]
-    assert events[3].data["n_issues"] == 2
+    assert first(events, "fixing").data["n_issues"] == 2
     assert llm.schemas == ["MasterPlan", "SiteFiles", "SiteFiles", "Review"]  # no review of broken attempt
     fix_prompt = llm.calls[2].prompt
     assert "placeholder text" in fix_prompt and "about.html" in fix_prompt
@@ -69,7 +78,7 @@ def test_reviewer_fail_repaired_by_fix_round():
         "planning", "building", "checking", "reviewing",
         "fixing", "checking", "reviewing", "published",
     ]
-    assert events[4].data == {"n_issues": 1, "round": 1}
+    assert first(events, "fixing").data == {"n_issues": 1, "round": 1}
     assert "Opening hours are missing" in llm.calls[3].prompt
     assert "v2" in published_index(agentack)
 

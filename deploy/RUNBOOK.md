@@ -48,6 +48,10 @@ Edit `.env`:
 - `AGENT_ALLOWED_ORIGIN=https://www.example.com`: AgenTack's product origin, where its `/build` page runs
   (scheme and host only: no path, no trailing slash).
 - `AGENT_SSE_PING_SECONDS=15`: keep the default (it must stay under Cloudflare's 100 s idle limit).
+- `AGENT_PUBLIC_URL=https://build.example.com`: this service's public address, used in draft preview links
+  (no trailing slash). Without it the links would carry the tunnel's internal address.
+- `AGENT_PLANS_PER_DAY=20`, `AGENT_PLANS_PER_IP_PER_DAY=30`: how many new chats (the Planner's first call,
+  which may only ask questions) an account and an IP may start per UTC day.
 - Limits, `AGENT_DAILY_LLM_CALLS` and `AGENT_SHUTDOWN_GRACE_SECONDS` as wanted (positive whole numbers).
 
 The service refuses to start, with one line naming the setting, if any of this is missing or invalid.
@@ -260,3 +264,66 @@ Last, sign in on `https://www.example.com/build` and build once from the page.
 
 **Zero Trust** → **Networks** → **Tunnels** → `agentack` → **Public hostnames** → delete the `build` route,
 and delete the DNS record `build.example.com` if it stays. The service keeps running on the server.
+
+## 10. Update to Milestone 5 (questions, live progress, draft previews, summary, photos)
+
+Nothing changes in Cloudflare: draft previews are served by this service on the same build host
+(`/preview/...`), with `Cache-Control: no-store`.
+
+1. Get the code and add the new settings to `.env`:
+
+   ```bash
+   cd /opt/agentack-agents
+   git pull --ff-only
+   ```
+
+   ```bash
+   AGENT_PUBLIC_URL=https://build.example.com
+   AGENT_PLANS_PER_DAY=20
+   AGENT_PLANS_PER_IP_PER_DAY=30
+   ```
+
+2. Rebuild (the image now contains Pillow, for the images) and start:
+
+   ```bash
+   docker compose up -d --build --wait
+   ```
+
+   ```bash
+   docker compose logs agents | grep -E "store.migrated|error"
+   ```
+
+   Expect `store.migrated version=2` once (chats get two columns and a drafts table; nothing is deleted) and no
+   `error:` lines (a bad `AGENT_PUBLIC_URL` stops the start with one line naming it).
+
+3. Check that Pillow can write WebP inside the container:
+
+   ```bash
+   docker compose exec agents python -c "from PIL import features; print(features.check('webp'))"
+   ```
+
+   Expect `True`.
+
+4. Check from outside: a vague request gets questions, and the stream ends there.
+
+   ```bash
+   read -rs KEY
+   curl -N https://build.example.com/v1/build -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"message": "a website for my bakery"}'
+   ```
+
+   Expect `event: chat`, `event: planning`, then `event: questions` (or, if the model found the request
+   clear enough, the build). Answer with the `chat_id` it printed (`skip` uses the recommended choices):
+
+   ```bash
+   curl -N https://build.example.com/v1/build -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"chat_id": "<chat_id>", "answers": "skip"}'
+   unset KEY
+   ```
+
+   Expect `plan`, `building`, `file` lines as files start, `preview`, `checks`, `review`, `summary`, then
+   `published`. Opening a `preview` URL directly in a browser tab must answer `403 forbidden` (drafts
+   open only inside the `/build` page's frame); `curl` (which sends no `Sec-Fetch-Dest`) gets the page.
+
+5. If the page shows nothing for a while during building, the Builder's provider may not stream: the log
+   then has `llm.stream_rejected`, and the `file` events arrive together at the end of each round. Builds
+   still work.
+

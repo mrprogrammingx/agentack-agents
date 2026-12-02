@@ -204,6 +204,6 @@ def test_docs_use_placeholder_domains_only():
     """No real domain in the docs: example.com (and its subdomains), localhost and the Docker names only."""
     hosts = re.compile(r"https?://([A-Za-z0-9.-]+)")
     allowed = re.compile(r"^(?:[\w-]+\.)*example\.(?:com|net)$|^(localhost|127\.0\.0\.1|api|agentack-agents|sites)$")
-    for name in ("README.md", "deploy/RUNBOOK.md", ".env.example", "docker-compose.yml"):
+    for name in ("README.md", "deploy/RUNBOOK.md", ".env.example", "docker-compose.yml", "docs/API.md"):
         for host in hosts.findall((ROOT / name).read_text(encoding="utf-8")):
             assert allowed.match(host), f"{name}: {host}"

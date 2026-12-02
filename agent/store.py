@@ -1,4 +1,8 @@
-"""SQLite storage: chats (owned by an account hash, one site each) and daily usage counters.
+"""SQLite storage: chats (owned by an account hash, one site each), drafts and daily usage counters.
+
+A chat may wait for answers (`pending`: the draft plan, the questions and the person's images) and
+keeps the Builder's list of made-up details for the next follow-up. A draft is the latest build
+round's files of a chat, served as a preview until it is published, refused or replaced.
 
 Never stores an AgenTack key or token, an account id, an IP address or a model prompt. A new
 connection per call keeps it safe to use from the build threads.
@@ -26,13 +30,21 @@ CREATE TABLE IF NOT EXISTS chats (
     created_at   REAL NOT NULL,
     updated_at   REAL NOT NULL,
     messages     TEXT NOT NULL DEFAULT '[]',
-    files        TEXT
+    files        TEXT,
+    pending      TEXT,            -- JSON while waiting for answers: plan, questions, request, images
+    made_up      TEXT             -- JSON: the made-up details of the published site
 );
 CREATE INDEX IF NOT EXISTS chats_updated_at ON chats(updated_at);
 CREATE INDEX IF NOT EXISTS chats_owner_updated ON chats(owner_hash, updated_at DESC, chat_id DESC);
+CREATE TABLE IF NOT EXISTS drafts (
+    chat_id    TEXT PRIMARY KEY,
+    round      INTEGER NOT NULL,
+    files      TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage (
     day     TEXT NOT NULL,   -- UTC date, or 'all' for lifetime counters
-    kind    TEXT NOT NULL,   -- new_site, follow_up, ip, llm_calls
+    kind    TEXT NOT NULL,   -- new_site, follow_up, ip, plan, plan_ip, llm_calls
     subject TEXT NOT NULL,   -- an account hash, an IP hash, or 'global'
     count   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, kind, subject)
@@ -81,7 +93,7 @@ class Store:
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT chat_id, created_at, updated_at, site_id, site_url, site_version,"
-                " json_extract(messages, '$[0].text') AS first_message"
+                " json_extract(messages, '$[0].text') AS first_message, pending IS NOT NULL AS waiting"
                 f" FROM chats WHERE {where} ORDER BY updated_at DESC, chat_id DESC LIMIT ?",
                 (*args, limit + 1),
             ).fetchall()
@@ -97,14 +109,17 @@ class Store:
         chat = dict(row)
         chat["messages"] = json.loads(chat["messages"])
         chat["files"] = [SiteFile(**f) for f in json.loads(chat["files"])] if chat["files"] else None
+        chat["pending"] = json.loads(chat["pending"]) if chat["pending"] else None
+        chat["made_up"] = json.loads(chat["made_up"]) if chat["made_up"] else []
         return chat
 
-    def add_message(self, chat_id: str, role: str, text: str, now: float) -> None:
+    def add_message(self, chat_id: str, role: str, text: str, now: float, extra: dict | None = None) -> None:
+        """Append a message; `extra` adds fields such as questions, made_up or suggestions."""
         with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT messages FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
             if row is None:
                 return
-            messages = json.loads(row["messages"]) + [{"role": role, "text": text, "at": now}]
+            messages = json.loads(row["messages"]) + [{**(extra or {}), "role": role, "text": text, "at": now}]
             conn.execute(
                 "UPDATE chats SET messages = ?, updated_at = ? WHERE chat_id = ?",
                 (json.dumps(messages), now, chat_id),
@@ -134,10 +149,71 @@ class Store:
         with closing(self._connect()) as conn, conn:
             conn.execute(f"UPDATE chats SET {', '.join(sets)} WHERE chat_id = ?", (*args, chat_id))
 
-    def delete_chats_before(self, cutoff: float) -> int:
-        """Delete chats not updated since `cutoff` (retention)."""
+    def set_pending(self, chat_id: str, pending: dict | None) -> None:
         with closing(self._connect()) as conn, conn:
-            return conn.execute("DELETE FROM chats WHERE updated_at < ?", (cutoff,)).rowcount
+            conn.execute(
+                "UPDATE chats SET pending = ? WHERE chat_id = ?",
+                (json.dumps(pending) if pending is not None else None, chat_id),
+            )
+
+    def take_pending(self, chat_id: str) -> dict | None:
+        """The chat's pending questions, cleared in the same transaction: only one caller gets them."""
+        with closing(self._connect()) as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT pending FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+                if row is None or row["pending"] is None:
+                    conn.execute("COMMIT")
+                    return None
+                conn.execute("UPDATE chats SET pending = NULL WHERE chat_id = ?", (chat_id,))
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        return json.loads(row["pending"])
+
+    def set_made_up(self, chat_id: str, made_up: list[dict]) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("UPDATE chats SET made_up = ? WHERE chat_id = ?", (json.dumps(made_up), chat_id))
+
+    def delete_chats_before(self, cutoff: float) -> int:
+        """Delete chats not updated since `cutoff` (retention), with their drafts."""
+        with closing(self._connect()) as conn, conn:
+            count = conn.execute("DELETE FROM chats WHERE updated_at < ?", (cutoff,)).rowcount
+            conn.execute("DELETE FROM drafts WHERE chat_id NOT IN (SELECT chat_id FROM chats)")
+            return count
+
+    # ---- drafts ---------------------------------------------------------------------------
+
+    def set_draft(self, chat_id: str, round_: int, files: list[SiteFile], now: float) -> None:
+        """The chat's draft is now this round's files (replacing an older round's)."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO drafts (chat_id, round, files, created_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (chat_id) DO UPDATE SET round = excluded.round, files = excluded.files,"
+                " created_at = excluded.created_at",
+                (chat_id, round_, json.dumps([f.model_dump() for f in files]), now),
+            )
+
+    def draft_round(self, chat_id: str) -> int | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT round FROM drafts WHERE chat_id = ?", (chat_id,)).fetchone()
+        return int(row["round"]) if row else None
+
+    def draft_file(self, chat_id: str, round_: int, path: str) -> SiteFile | None:
+        """One file of the chat's draft, if the draft is still that round."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT value FROM drafts, json_each(drafts.files)"
+                " WHERE chat_id = ? AND round = ? AND json_extract(value, '$.path') = ?",
+                (chat_id, round_, path),
+            ).fetchone()
+        return SiteFile(**json.loads(row["value"])) if row else None
+
+    def delete_draft(self, chat_id: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM drafts WHERE chat_id = ?", (chat_id,))
 
     # ---- usage counters -------------------------------------------------------------------
 
@@ -164,7 +240,7 @@ class Store:
 
 # ---- schema versions ---------------------------------------------------------------------------
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -174,17 +250,27 @@ def _migrate(conn: sqlite3.Connection) -> None:
     A key hash can't be turned into an account hash without the key itself, and the only chats
     so far are operators' test chats from the internal-only service, so they are deleted, along
     with the per-key build counters (new_site, follow_up). IP and LLM-call counters stay valid.
+
+    1 -> 2: chats gain `pending` and `made_up` (empty for existing chats); the drafts table is
+    created by _SCHEMA. Nothing is deleted.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     columns = {row[1] for row in conn.execute("PRAGMA table_info(chats)")}
-    if version >= 1 or "key_hash" not in columns:
-        return
-    with conn:
-        chats = conn.execute("DELETE FROM chats").rowcount
-        conn.execute("DELETE FROM usage WHERE kind IN ('new_site', 'follow_up')")
-        conn.execute("ALTER TABLE chats RENAME COLUMN key_hash TO owner_hash")
-        conn.execute("PRAGMA user_version = 1")
-    log.info("store.migrated version=1 chats_deleted=%d", chats)
+    if not columns:
+        return  # a new database: _SCHEMA creates everything
+    if version < 1 and "key_hash" in columns:
+        with conn:
+            chats = conn.execute("DELETE FROM chats").rowcount
+            conn.execute("DELETE FROM usage WHERE kind IN ('new_site', 'follow_up')")
+            conn.execute("ALTER TABLE chats RENAME COLUMN key_hash TO owner_hash")
+            conn.execute("PRAGMA user_version = 1")
+        log.info("store.migrated version=1 chats_deleted=%d", chats)
+    if "pending" not in columns:
+        with conn:
+            conn.execute("ALTER TABLE chats ADD COLUMN pending TEXT")
+            conn.execute("ALTER TABLE chats ADD COLUMN made_up TEXT")
+            conn.execute("PRAGMA user_version = 2")
+        log.info("store.migrated version=2")
 
 
 def _encode_cursor(updated_at: float, chat_id: str) -> str:

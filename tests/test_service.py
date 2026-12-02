@@ -17,7 +17,7 @@ from agent.llm import QuotaExhausted
 from agent.pipeline import LLMs
 from agent.schemas import MasterPlan, Review, SiteFiles
 from agent.service import DB_FILE, create_app
-from tests.fakes import OTHER_KEY, TEST_KEY, TEST_TOKEN, FakeAgenTack, FakeLLM, plan, review, site
+from tests.fakes import OTHER_KEY, TEST_KEY, TEST_TOKEN, FakeAgenTack, FakeLLM, guest_site, plan, review, site
 
 AUTH = {"Authorization": f"Bearer {TEST_KEY}"}
 OTHER = {"Authorization": f"Bearer {OTHER_KEY}"}
@@ -58,8 +58,9 @@ class Env:
         self.client = TestClient(self.app)
         self.db_path = tmp_path / DB_FILE
 
-    def script_build(self, marker: str = "Fresh bread daily", **plan_overrides) -> None:
-        self.llm.add((MasterPlan, plan(**plan_overrides)), (SiteFiles, site(marker)), (Review, review()))
+    def script_build(self, marker: str = "Fresh bread daily", guest: bool = False, **plan_overrides) -> None:
+        files = guest_site(marker) if guest else site(marker)
+        self.llm.add((MasterPlan, plan(**plan_overrides)), (SiteFiles, files), (Review, review()))
 
     def build(self, message: str = "a website for a bakery in Lisbon", chat_id=None, headers=AUTH, ip="203.0.113.7"):
         resp = self.client.post(
@@ -105,7 +106,10 @@ def test_full_build_event_order(env):
 
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
-    assert types(events) == ["chat", "planning", "building", "checking", "reviewing", "published"]
+    assert types(events) == [
+        "chat", "planning", "plan", "building", "file", "file", "file", "file", "preview",
+        "checking", "checks", "reviewing", "review", "summary", "preview", "published",
+    ]
     chat_id = events[0][1]["chat_id"]
     assert len(chat_id) >= 30  # random, not guessable
     published = events[-1][1]
@@ -114,7 +118,7 @@ def test_full_build_event_order(env):
     chat = env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()
     assert chat["site"] == {"id": "site_1", "url": published["url"], "version": 1}
     assert chat["build"] == {"running": False}
-    assert [m["role"] for m in chat["messages"]] == ["user", "service"]
+    assert [m["role"] for m in chat["messages"]] == ["user", "service", "service"]
     assert chat["messages"][0]["text"] == "a website for a bakery in Lisbon"
 
 
@@ -169,7 +173,8 @@ def test_follow_up_in_chat_puts_to_same_site(env):
     assert "old" in env.llm.calls[4].prompt  # the builder got the chat's current files
     chat = env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()
     assert chat["site"]["version"] == 2
-    assert [m["role"] for m in chat["messages"]] == ["user", "service", "user", "service"]
+    # Each build: the person's message, the honest summary, then "Published version n".
+    assert [m["role"] for m in chat["messages"]] == ["user", "service", "service", "user", "service", "service"]
 
 
 def test_rename_only_follow_up_patches_without_llm(env):
@@ -245,7 +250,7 @@ def test_guest_builds_off(tmp_path):
 
 def test_guest_caps_when_guest_builds_on(tmp_path):
     env = Env(tmp_path, keys={TEST_KEY: "trial"}, agent_guest_builds=True, agent_guest_new_sites=1, agent_guest_follow_ups=1)
-    env.script_build()
+    env.script_build(guest=True)
     _, events = env.build()
     chat_id = events[0][1]["chat_id"]
     assert "name" not in env.agentack.requests[-1][2]  # trial keys can't choose a name
@@ -254,7 +259,7 @@ def test_guest_caps_when_guest_builds_on(tmp_path):
     assert resp.status_code == 429 and error_code(resp) == "rate_limited"
     assert "Retry-After" not in resp.headers  # a lifetime cap, not a daily one
 
-    env.script_build("blue")
+    env.script_build("blue", guest=True)
     assert env.build("make it blue", chat_id=chat_id)[0].status_code == 200
     resp, _ = env.build("make it red", chat_id=chat_id)
     assert resp.status_code == 429
@@ -296,11 +301,27 @@ def test_daily_follow_up_caps(tmp_path, kind, setting):
 
 
 def test_refused_build_still_counts(tmp_path):
+    """A build counts once building starts, even if the Reviewer then refuses it."""
     env = Env(tmp_path, keys={TEST_KEY: "kept"}, agent_free_new_sites_per_day=1)
-    env.llm.add((MasterPlan, plan(refusal="Can't copy a bank's login page.")))
+    env.llm.add(
+        (MasterPlan, plan()),
+        (SiteFiles, site()),
+        (Review, review(False, [{"category": "safety", "detail": "It copies a bank's login page."}])),
+    )
     _, events = env.build("a copy of my bank's login page")
     assert types(events)[-1] == "refused"
     assert env.build("a bakery")[0].status_code == 429
+
+
+def test_planner_refusal_of_a_new_chat_uses_a_plan_not_a_build(tmp_path):
+    """Nothing was built, so the build allowance is untouched; the plan limit still applies."""
+    env = Env(tmp_path, keys={TEST_KEY: "kept"}, agent_free_new_sites_per_day=1, agent_plans_per_day=2)
+    env.llm.add((MasterPlan, plan(refusal="Can't copy a bank's login page.")))
+    assert types(env.build("a copy of my bank's login page")[1])[-1] == "refused"
+    env.script_build()
+    assert types(env.build("a bakery")[1])[-1] == "published"
+    resp, _ = env.build("another")
+    assert resp.status_code == 429  # now both the new-site allowance and the plans are used up
 
 
 def test_per_ip_cap_across_keys(tmp_path):
@@ -725,7 +746,7 @@ def test_chat_list_newest_first_with_paging(env):
     assert page["chats"][0]["title"] == "site number 4"
     assert page["chats"][0]["site"]["url"].startswith("https://")
     assert page["chats"][0]["build"] == {"running": False}
-    assert set(page["chats"][0]) == {"chat_id", "title", "created_at", "updated_at", "site", "build"}
+    assert set(page["chats"][0]) == {"chat_id", "title", "created_at", "updated_at", "site", "build", "waiting_for_answers"}
 
     seen = [c["chat_id"] for c in page["chats"]]
     cursor = page["next_cursor"]

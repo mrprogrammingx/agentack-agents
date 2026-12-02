@@ -6,7 +6,7 @@ import logging
 import sys
 from pathlib import Path
 
-from agent.checks import ALLOWED_EXTENSIONS, TEXT_EXTENSIONS, extension
+from agent.checks import ALLOWED_EXTENSIONS, TEXT_EXTENSIONS, extension, limits_for
 from agent.config import Settings
 from agent.pipeline import Event, Models, make_llms, rename_request, run_pipeline
 from agent.publisher import AgenTackClient, AgenTackError
@@ -55,8 +55,10 @@ def main(argv: list[str] | None = None) -> int:
         site_id=args.site_id,
         current_files=current,
         allow_name=account.get("kind") != "trial",  # trial keys can't choose a site name
+        limits=limits_for(account.get("kind")),
     ):
-        print(format_event(event), flush=True)
+        if line := format_event(event):
+            print(line, flush=True)
         if event.type == "published":
             exit_code = 0
             if args.out and event.files:
@@ -69,9 +71,21 @@ def main(argv: list[str] | None = None) -> int:
     return exit_code
 
 
-def format_event(event: Event) -> str:
+def format_event(event: Event) -> str | None:
     d = event.data
     match event.type:
+        case "plan":
+            return f"… plan: {d['summary']} ({', '.join(d['pages'])})"
+        case "file":
+            return f"    {d['path']}"
+        case "preview":
+            return None  # drafts are a service feature; the CLI writes files with --out
+        case "checks" | "review":
+            items = d.get("problems", d.get("issues", []))
+            return "\n".join(f"    ! {item}" for item in items) or None
+        case "summary":
+            lines = [f"  {d['text']}"] + [f"  made up: {m['what']}: {m['value']}" for m in d["made_up"]]
+            return "\n".join(lines)
         case "fixing":
             return f"… fixing ({d['n_issues']} issue{'s' if d['n_issues'] != 1 else ''}, round {d['round']})"
         case "published":

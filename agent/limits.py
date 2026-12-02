@@ -54,8 +54,13 @@ def refuse_guests_if_off(settings, kind: str) -> None:
         )
 
 
-def admit_build(store: Store, settings, *, kind: str, owner_hash: str, ip_hash: str, follow_up: bool, now: float) -> None:
-    """Raise LimitExceeded if this build may not start; otherwise count it (even if it later fails)."""
+def admit_build(
+    store: Store, settings, *, kind: str, owner_hash: str, ip_hash: str, follow_up: bool, now: float, count: bool = True
+) -> None:
+    """Raise LimitExceeded if this build may not start; otherwise count it (even if it later fails).
+
+    `count=False` only checks: a new chat checks before planning and counts when building starts.
+    """
     day = utc_day(now)
     action = "follow_up" if follow_up else "new_site"
     with _lock:
@@ -79,17 +84,40 @@ def admit_build(store: Store, settings, *, kind: str, owner_hash: str, ip_hash: 
                 429, "rate_limited", "Too many builds from this network today.", seconds_to_midnight(now)
             )
 
-        budget = settings.agent_daily_llm_calls
-        if kind != STANDARD:
-            budget -= settings.agent_reserved_calls
-        if store.usage(day, "llm_calls", "global") >= budget:
-            raise LimitExceeded(
-                503, "busy", "The AI builder has used its capacity for today. Try again tomorrow.",
-                seconds_to_midnight(now),
-            )
+        _check_budget(store, settings, kind, now)
+        if count:
+            store.increment(key_day, action, owner_hash)
+            store.increment(day, "ip", ip_hash)
 
-        store.increment(key_day, action, owner_hash)
-        store.increment(day, "ip", ip_hash)
+
+def admit_plan(store: Store, settings, *, kind: str, owner_hash: str, ip_hash: str, now: float) -> None:
+    """The first message of a new chat runs the Planner, which may only ask questions and stop.
+
+    That call uses no build allowance, so it has its own daily caps per account and per IP, and it
+    counts toward the global LLM budget like every call. Raise LimitExceeded, or count one plan.
+    """
+    day, retry = utc_day(now), seconds_to_midnight(now)
+    with _lock:
+        if store.usage(day, "plan", owner_hash) >= settings.agent_plans_per_day:
+            raise LimitExceeded(
+                429, "rate_limited", f"You have started {settings.agent_plans_per_day} new AI chats today.", retry
+            )
+        if store.usage(day, "plan_ip", ip_hash) >= settings.agent_plans_per_ip_per_day:
+            raise LimitExceeded(429, "rate_limited", "Too many new AI chats from this network today.", retry)
+        _check_budget(store, settings, kind, now)
+        store.increment(day, "plan", owner_hash)
+        store.increment(day, "plan_ip", ip_hash)
+
+
+def _check_budget(store: Store, settings, kind: str, now: float) -> None:
+    budget = settings.agent_daily_llm_calls
+    if kind != STANDARD:
+        budget -= settings.agent_reserved_calls
+    if store.usage(utc_day(now), "llm_calls", "global") >= budget:
+        raise LimitExceeded(
+            503, "busy", "The AI builder has used its capacity for today. Try again tomorrow.",
+            seconds_to_midnight(now),
+        )
 
 
 def count_llm_call(store: Store, now: float) -> None:

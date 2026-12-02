@@ -12,9 +12,11 @@ Three agents in plain Python. Each agent is one system prompt plus one LLM call,
 against a Pydantic schema.
 
 ```
-user request
-  → Planner:   request → MasterPlan
-  → Builder:   MasterPlan [+ issues] [+ current files] → SiteFiles
+user request [+ up to 3 of the person's images: checked, stripped of metadata, resized, images/*.webp]
+  → Planner:   request → MasterPlan; the first message of a new chat may also get ≤ 3 questions,
+               and then the chat waits; the answers (or "skip") make one more Planner call
+  → Builder:   MasterPlan [+ issues] [+ current files] [+ image notes] → SiteFiles + made_up,
+               summary, suggestions (streamed: each file is reported as it starts)
   → checks:    AgenTack's upload rules, sandbox rules, broken links (no LLM)  ── errors ──▶ Builder
   → Reviewer:  request + MasterPlan + files → Review {pass, issues}            ── fail ───▶ Builder
   → at most 2 fix rounds in total, then the best attempt is published anyway
@@ -33,23 +35,39 @@ A follow-up that only asks for a new name ("call it sweet-lisbon", "rename it to
 - An attempt the Reviewer never saw (because it failed code checks every time) is reviewed once before it can
   be published.
 
-Events: `planning`, `building`, `checking`, `reviewing`, `fixing(n_issues, round)`,
-`published(url, site_id, version)`, `renamed(url)`, `refused(reason)`, `failed(code)`.
+- The Builder lists everything it invented (`made_up`: name, hours, prices, people, quotes, ...), and the
+  Reviewer fails a site whose list is clearly incomplete. The `summary` event shows the list before
+  `published`, with ready follow-up messages ("Add real shop details").
+- Each build round's files are the chat's **draft**, previewable for 30 minutes at a signed link, only
+  inside a frame; a refusal deletes it at once, publishing replaces it with the live URL.
+- Guest (trial) accounts get AgenTack's guest upload rules in the checks and the Builder's prompt: at most
+  20 files, 512 KB per file, 2 MB per site, no JavaScript, SVG files or forms.
+
+Events (all of them, with every field and limit, are in [docs/API.md](docs/API.md)): `chat`, `questions`,
+`planning`, `plan`, `building`, `file`, `preview`, `checking`, `checks`, `reviewing`, `review`, `fixing`,
+`summary`, `published`, `renamed`, `refused`, `failed`.
 
 ## Layout
 
 ```
 agent/
   config.py       settings from env / .env
-  llm.py          OpenAI-compatible Chat Completions client (httpx); QuotaExhausted on 429 or quota errors
-  schemas.py      MasterPlan, SiteFile, SiteFiles, Review, Issue
+  llm.py          OpenAI-compatible Chat Completions client (httpx), streaming with a non-streaming
+                  fallback; QuotaExhausted on 429 or quota errors
+  schemas.py      MasterPlan, PlanWithQuestions, Question, SiteFile, SiteFiles (+ MadeUp, Suggestion), Review, Issue
+  events.py       the public SSE events: names, fields, types, limits (docs/API.md matches it, by test)
+  questions.py    cleaning the Planner's questions, checking answers
+  stream_paths.py file paths from the Builder's partial JSON output
+  images.py       the person's images: type by bytes, metadata stripped, resized to WebP (Pillow)
+  preview.py      signed draft-preview tokens and the headers drafts are served with
   agents/         planner.py, builder.py, reviewer.py and their prompts/*.md
-  checks.py       local copy of AgenTack's upload rules + external-URL and broken-link checks
+  checks.py       local copy of AgenTack's upload rules (per kind) + external-URL and broken-link checks
   publisher.py    AgenTack API client: verify_key, create_site, replace_site, rename_site
   pipeline.py     orchestrator, yields events
   cli.py          command-line entry point
-  service.py      FastAPI service: POST /v1/build (SSE), GET /v1/chats, GET /v1/chats/{id}, GET /healthz
-  store.py        SQLite: chats and usage counters (schema version in PRAGMA user_version)
+  service.py      FastAPI service: POST /v1/build (SSE), GET /v1/chats, GET /v1/chats/{id},
+                  GET /preview/{token}/{path}, GET /healthz
+  store.py        SQLite: chats, drafts and usage counters (schema version in PRAGMA user_version)
   limits.py       per-account, per-IP and global LLM-call limits
 tests/            FakeLLM + FakeAgenTack (httpx MockTransport); no network calls
 ```
@@ -109,6 +127,10 @@ uv run agentack-agents-service        # listens on AGENT_HOST:AGENT_PORT, defaul
 
 It runs without an access log on purpose, because access logs would contain client IPs.
 
+**The full contract (every route, field, event, limit and error) is [docs/API.md](docs/API.md);** AgenTack's
+`/build` page is built from it, and `tests/test_api_doc.py` keeps it in step with the code. The summary below
+covers the main points.
+
 `POST /v1/build` with `Authorization: Bearer <credential>` and `{"message": "...", "chat_id": null}`.
 The credential is either an AgenTack API key or a short-lived browser token (`ap_bt_...`, 60 minutes) that
 AgenTack's `/build` page gets for a signed-in person. Both are handled the same way: checked with AgenTack's
@@ -146,10 +168,15 @@ Errors use AgenTack's shape, `{"error": {"code": "...", "message": "..."}}`:
 | --- | --- | --- |
 | 401 | `unauthorized` | no key or token, or AgenTack says it is invalid or expired |
 | 403 | `guest_builds_off` | a trial key while `AGENT_GUEST_BUILDS=false` |
-| 404 | `not_found` | unknown chat, or a chat owned by another account |
+| 403 | `forbidden` | a draft preview opened outside a frame |
+| 404 | `not_found` | unknown chat, a chat owned by another account, or a bad or expired preview link |
 | 409 | `build_running` | this chat already has a build running |
-| 422 | `validation_error` | bad request body, or a bad `limit` / `cursor` on `GET /v1/chats` |
-| 429 | `rate_limited` | the key's or IP's cap; `Retry-After` until midnight UTC for daily caps |
+| 409 | `not_waiting` | `answers` for a chat that isn't waiting for answers |
+| 413 | `payload_too_large` | a request body over 8 MiB |
+| 422 | `validation_error` | bad request body or answers, or a bad `limit` / `cursor` on `GET /v1/chats` |
+| 422 | `image_invalid` | an image that isn't PNG, JPEG or WebP by its bytes, bad base64, or over 40 megapixels |
+| 422 | `image_too_large` | the images can't be made small enough for the account's limits |
+| 429 | `rate_limited` | the account's or IP's build or plan cap; `Retry-After` until midnight UTC for daily caps |
 | 502 | `agentack_unavailable` | AgenTack could not be reached to check the key, or returned no `account_id` |
 | 503 | `busy` | `AGENT_MAX_CONCURRENT_BUILDS` running, or the daily LLM-call budget is spent (`Retry-After` until midnight UTC) |
 
@@ -214,14 +241,24 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
   URL and version, the person's messages, short summaries of each result ("Published version 2: …",
   "Refused: …"), and the site's current files (needed for follow-ups). Never the AgenTack key or token,
   never the account id itself, never an IP address, never the prompts sent to the models.
-- **Usage counters:** builds per account hash, builds per IP hash (HMAC-SHA256 with `AGENT_IP_HASH_SALT`), and
-  LLM calls per UTC day. Daily counters are deleted after two days. Guest lifetime counters are kept.
+- **Waiting chats:** while a chat waits for answers, its draft plan, the questions, the request and the
+  person's images (already cleaned WebP) are kept with it; answering or sending a message clears them.
+  Unanswered chats go with the normal retention.
+- **Made-up details:** the published site's `made_up` list, so the next follow-up can update it.
+- **Drafts:** the latest build round's files of each chat, until it is published, refused, replaced by a
+  newer round or the chat is deleted. Preview tokens are not stored (they are signed).
+- **Images:** only as cleaned WebP files of the site (no EXIF, no GPS, no other metadata). The original
+  uploads are never stored or logged.
+- **Usage counters:** builds per account hash, builds per IP hash (HMAC-SHA256 with `AGENT_IP_HASH_SALT`),
+  plans (first messages of new chats) per account and per IP hash, and LLM calls per UTC day. Daily counters are deleted after two days. Guest lifetime counters are kept.
 - **Retention:** chats not updated for `AGENT_CHAT_RETENTION_DAYS` (default 30) days are deleted, at startup
   and then every hour.
 - **Schema version 1 (Milestone 4):** opening a Milestone 3 database deletes its chats and per-key build
   counters once, and renames `key_hash` to `owner_hash` (log line `store.migrated version=1
   chats_deleted=N`). A key hash can't be turned into an account hash without the key, and those chats were
   operators' test chats from the internal-only service. IP and LLM-call counters are kept.
+- **Schema version 2 (Milestone 5):** adds `pending` and `made_up` to chats and the `drafts` table (log line
+  `store.migrated version=2`). Nothing is deleted.
 
 The person's messages and the site's files are sent to the configured LLM provider(s). **A free LLM tier may
 let the provider use prompts to improve its products.** So keep guest builds off (`AGENT_GUEST_BUILDS=false`)
@@ -236,4 +273,4 @@ uv run pytest
 ## Logging
 
 Only stage names, timings, token counts, error codes and chat ids are logged. Never API keys, browser tokens,
-key or account hashes, account ids, IPs, prompts, messages or generated files. In the CLI, `-v` turns on INFO logs.
+key or account hashes, account ids, IPs, prompts, messages, answers, images or generated files. In the CLI, `-v` turns on INFO logs.

@@ -1,23 +1,27 @@
 """Orchestrator: Planner -> Builder -> checks -> Reviewer -> (fix rounds) -> publish.
 
-Yields events: planning, building, checking, reviewing, fixing(n_issues, round),
-published(url, site_id, version), renamed(url), refused(reason), failed(code).
-Agents never publish; the URL comes only from AgenTack's response.
+Yields the public events of docs/API.md (questions, planning, plan, building, file, preview,
+checking, checks, reviewing, review, fixing, summary, published, renamed, refused, failed).
+A `preview` without "url" carries the round's files: the service stores them as the chat's draft
+and fills in the URL. Agents never publish; the URL comes only from AgenTack's response.
 """
 
 import logging
+import queue
 import re
+import threading
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from agent import checks
 from agent.agents import builder, planner, reviewer
+from agent.events import clip, clip_list
 from agent.llm import LLMClient, LLMError
 from agent.publisher import AgenTackClient, AgenTackError
-from agent.schemas import Issue, Review, SiteFile
+from agent.schemas import Issue, MadeUp, MasterPlan, Review, SiteFile, SiteFiles
 
 log = logging.getLogger(__name__)
 
@@ -28,14 +32,17 @@ NAME_RE = re.compile(r"[a-z][a-z0-9-]{1,28}[a-z0-9]")
 _NAME_REFUSED_STATUSES = (403, 409, 422)
 # 422s the Builder cannot fix by changing files.
 _UNFIXABLE_422 = {"site_limit_reached", "name_unavailable", "name_not_allowed"}
+_MAX_EVENT_PATH = 200
 
 
 @dataclass
 class Event:
     type: str
     data: dict = field(default_factory=dict)
-    # Final files on `published` (for saving). Not part of the public event payload.
+    # Files on `published` (for saving) and on a draft `preview`. Never part of the public payload.
     files: list[SiteFile] | None = field(default=None, repr=False)
+    # Other data for the service only (the draft plan on `questions`). Never sent.
+    internal: dict = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -58,6 +65,8 @@ class LLMs:
 class _Attempt:
     files: list[SiteFile]
     check_issues: list[Issue]
+    built: SiteFiles
+    round: int
     review: Review | None = None
     rejected: bool = False  # AgenTack refused to publish it
 
@@ -81,20 +90,33 @@ def run_pipeline(
     site_id: str | None = None,
     current_files: list[SiteFile] | None = None,
     allow_name: bool = True,
+    limits: checks.Limits = checks.ACCOUNT_LIMITS,
+    ask: bool = False,
+    draft_plan: MasterPlan | None = None,
+    answers: list[dict] | None = None,
+    images: list | None = None,
+    made_up: list[MadeUp] | None = None,
+    before_build: Callable[[], str | None] | None = None,
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
     `llm` is one client for all agents or an `LLMs`. Pass `site_id` and `current_files` for a
     follow-up (ends in a PUT, or a PATCH for a rename-only message). `allow_name=False` (trial
-    keys) never sends a site name on create.
+    keys) never sends a site name on create. `ask=True` (first message of a new chat) lets the
+    Planner ask questions; `draft_plan` + `answers` continue after them. `images` are
+    (SiteFile, ImageNote) pairs of the person's own images. `before_build` runs once planning is
+    done and before building; a code it returns ends the run with failed(code).
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
     try:
-        if site_id is not None and (name := rename_request(request)):
+        if site_id is not None and not images and (name := rename_request(request)):
             result = agentack.rename_site(site_id, name)
             yield Event("renamed", {"url": result.url, "site_id": result.site_id, "name": name})
             return
-        yield from _run(request, llms, agentack, models, site_id, current_files, allow_name)
+        yield from _run(
+            request, llms, agentack, models, site_id, current_files, allow_name, limits,
+            ask, draft_plan, answers, images or [], made_up, before_build,
+        )
     except LLMError as exc:  # includes QuotaExhausted -> code "quota_exhausted"
         yield Event("failed", {"code": exc.code})
     except AgenTackError as exc:
@@ -117,24 +139,50 @@ def make_llms(settings, transport=None) -> LLMs:
     return LLMs(client("planner"), client("builder"), client("reviewer"))
 
 
-def _run(request, llms: LLMs, agentack, models, site_id, current_files, allow_name) -> Iterator[Event]:
+def _run(
+    request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
+    ask, draft_plan, answers, images, made_up, before_build,
+) -> Iterator[Event]:
     follow_up = site_id is not None
 
     yield Event("planning")
     with _timed("planning"):
-        plan = planner.plan(llms.planner, models.planner, request, current_files)
+        if draft_plan is not None and answers is not None:
+            plan = planner.revise(llms.planner, models.planner, request, draft_plan, answers)
+        elif ask and not follow_up:
+            plan, questions = planner.plan_or_ask(llms.planner, models.planner, request)
+            if questions and not plan.refusal.strip():
+                yield Event("questions", {"questions": questions}, internal={"plan": plan})
+                return
+        else:
+            plan = planner.plan(llms.planner, models.planner, request, current_files)
     if plan.refusal.strip():
-        yield Event("refused", {"reason": plan.refusal.strip()})
+        yield Event("refused", {"reason": clip(plan.refusal, 300)})
         return
+    if before_build is not None and (code := before_build()):
+        yield Event("failed", {"code": code})
+        return
+    yield Event("plan", _plan_event(plan))
     name = site_name(plan.site_name) if allow_name and not follow_up else None
 
-    def do_review(files: list[SiteFile]) -> Review:
+    # Binary files ride along unchanged: the site's current ones, replaced or joined by new images.
+    image_files = [f for f, _ in images]
+    notes = [n for _, n in images]
+    new_paths = {f.path for f in image_files}
+    carry = [f for f in current_files or [] if f.encoding == "base64" and f.path not in new_paths] + image_files
+    carry_paths = {f.path for f in carry}
+    shown = [f for f in current_files or [] if f.path not in new_paths] + image_files if current_files else None
+
+    def do_review(attempt: _Attempt) -> Review:
         with _timed("reviewing"):
-            return reviewer.review(llms.reviewer, models.reviewer, request, plan, files, follow_up)
+            return reviewer.review(
+                llms.reviewer, models.reviewer, request, plan, attempt.files, follow_up,
+                made_up=attempt.built.made_up, images=notes,
+            )
 
     attempts: list[_Attempt] = []
     issues: list[Issue] = []
-    base = current_files
+    base = shown
     rounds = 0
     while True:
         if rounds == 0:
@@ -142,18 +190,27 @@ def _run(request, llms: LLMs, agentack, models, site_id, current_files, allow_na
         else:
             yield Event("fixing", {"n_issues": len(issues), "round": rounds})
         with _timed("building"):
-            files = builder.build(llms.builder, models.builder, plan, request, issues, base)
-        files = _keep_binaries(files, base)
+            built = yield from _build_streaming(
+                lambda on_file: builder.build(
+                    llms.builder, models.builder, plan, request, issues, base,
+                    limits=limits, images=notes, made_up=made_up, on_file=on_file,
+                ),
+                rounds,
+            )
+        files = [f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry
+        yield Event("preview", {"round": rounds}, files=files)
 
         yield Event("checking")
-        attempt = _Attempt(files, checks.check_site(files))
+        attempt = _Attempt(files, checks.check_site(files, limits), built, rounds)
         attempts.append(attempt)
+        yield Event("checks", {"problems": clip_list(map(_issue_text, attempt.check_issues), 160, 5)})
         if not attempt.check_issues:
             yield Event("reviewing")
-            attempt.review = do_review(files)
+            attempt.review = do_review(attempt)
             if reason := _safety_reason(attempt.review):
-                yield Event("refused", {"reason": reason})
+                yield Event("refused", {"reason": clip(reason, 300)})
                 return
+            yield Event("review", _review_event(attempt))
 
         if attempt.ok:
             chosen = attempt
@@ -170,10 +227,11 @@ def _run(request, llms: LLMs, agentack, models, site_id, current_files, allow_na
             if chosen.review is None:
                 # Never publish anything the Reviewer has not seen (safety gate).
                 yield Event("reviewing")
-                chosen.review = do_review(chosen.files)
+                chosen.review = do_review(chosen)
                 if reason := _safety_reason(chosen.review):
-                    yield Event("refused", {"reason": reason})
+                    yield Event("refused", {"reason": clip(reason, 300)})
                     return
+                yield Event("review", _review_event(chosen))
 
         try:
             with _timed("publishing"):
@@ -200,12 +258,82 @@ def _run(request, llms: LLMs, agentack, models, site_id, current_files, allow_na
                 continue
             raise
 
+        yield Event("summary", summary_event(chosen.built, plan, chosen.files))
+        yield Event("preview", {"url": result.url, "round": chosen.round})
         yield Event(
             "published",
             {"url": result.url, "site_id": result.site_id, "version": result.version},
             files=chosen.files,
         )
         return
+
+
+def _build_streaming(call: Callable, round_: int):
+    """Run the Builder in a helper thread and yield a `file` event for each path it starts.
+
+    A generator can't yield from inside the Builder's callback, so the callback puts paths on a
+    queue and this generator yields them while the call runs. Returns the call's result.
+    """
+    items: queue.Queue = queue.Queue()
+    done = object()
+    outcome: dict = {}
+
+    def target() -> None:
+        try:
+            outcome["result"] = call(lambda path: items.put(path))
+        except BaseException as exc:  # re-raised in the pipeline's thread
+            outcome["error"] = exc
+        finally:
+            items.put(done)
+
+    threading.Thread(target=target, daemon=True).start()
+    while (item := items.get()) is not done:
+        if 0 < len(item) <= _MAX_EVENT_PATH and not item.startswith("images/"):
+            yield Event("file", {"path": item, "round": round_})
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
+
+
+def _plan_event(plan: MasterPlan) -> dict:
+    pages = clip_list([p.title or p.path for p in plan.pages], 60, 8)
+    style = plan.tone or ", ".join(plan.color_palette[:2])
+    return {"summary": clip(plan.summary or plan.site_name, 300), "pages": pages, "style": clip(style, 100)}
+
+
+def _issue_text(issue: Issue) -> str:
+    return f"{issue.path}: {issue.detail}" if issue.path else issue.detail
+
+
+def _review_event(attempt: _Attempt) -> dict:
+    return {"issues": clip_list(map(_issue_text, attempt.review.issues), 160, 5), "round": attempt.round}
+
+
+def summary_event(built: SiteFiles, plan: MasterPlan, files: list[SiteFile]) -> dict:
+    """The honest summary: the Builder's words and made_up list, cut to the contract's limits."""
+    made_up = []
+    for m in built.made_up:
+        what, value = clip(m.what, 60), clip(m.value, 200)
+        if what and value:
+            made_up.append({"what": what, "value": value})
+    made_up = made_up[:30]
+    text = clip(built.summary, 400)
+    if not text:
+        pages = [f.path for f in files if f.path.endswith(".html")]
+        text = clip(f"{plan.site_name or 'Your site'}: {len(pages)} page{'s' if len(pages) != 1 else ''}.", 400)
+        if made_up:
+            text = clip(text + " Some details are made up; replace them with real ones.", 400)
+    suggestions = []
+    for s in built.suggestions:
+        label, message = clip(s.label, 40), clip(s.message, 200)
+        if label and message:
+            suggestions.append({"label": label, "message": message})
+    if made_up and not suggestions:
+        kinds = list(dict.fromkeys(m["what"] for m in made_up))[:5]
+        suggestions.append(
+            {"label": "Add real details", "message": clip("Here are my real details: " + ", ".join(kinds) + ": ", 200)}
+        )
+    return {"text": text, "made_up": made_up, "suggestions": suggestions[:3]}
 
 
 _RENAME_PATTERNS = [
@@ -260,14 +388,6 @@ def _safety_reason(review: Review) -> str | None:
 
 def _vague_fail() -> Issue:
     return Issue(category="other", detail="The reviewer did not approve the site. Re-check it against the request.")
-
-
-def _keep_binaries(files: list[SiteFile], base: list[SiteFile] | None) -> list[SiteFile]:
-    """Binary files of the current site are not shown to the Builder; carry them over unchanged."""
-    if not base:
-        return files
-    paths = {f.path for f in files}
-    return files + [f for f in base if f.encoding == "base64" and f.path not in paths]
 
 
 @contextmanager

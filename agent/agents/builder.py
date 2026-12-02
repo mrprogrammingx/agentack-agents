@@ -1,8 +1,15 @@
-"""Agent 2: MasterPlan [+ issues] [+ current files] -> SiteFiles."""
+"""Agent 2: MasterPlan [+ issues] [+ current files] [+ images] -> SiteFiles (+ made_up, summary).
 
+With `on_file`, the completion is streamed and `on_file(path)` is called once per path as soon as
+the path appears in the output (never the contents).
+"""
+
+from collections.abc import Callable
 from pathlib import Path
 
-from agent.schemas import Issue, MasterPlan, SiteFile, SiteFiles
+from agent.checks import Limits
+from agent.schemas import Issue, MadeUp, MasterPlan, SiteFile, SiteFiles
+from agent.stream_paths import FilePaths
 
 PROMPT = (Path(__file__).parent / "prompts" / "builder.md").read_text(encoding="utf-8")
 MAX_ISSUES = 30
@@ -15,13 +22,24 @@ def build(
     request: str,
     issues: list[Issue] | None = None,
     current_files: list[SiteFile] | None = None,
-) -> list[SiteFile]:
+    *,
+    limits: Limits | None = None,
+    images: list | None = None,
+    made_up: list[MadeUp] | None = None,
+    on_file: Callable[[str], None] | None = None,
+) -> SiteFiles:
     parts = [
         f"## User request\n{request}",
         f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal'})}",
     ]
+    if limits is not None:
+        parts.append("## Account limits\n" + limits.describe())
+    if images:
+        parts.append("## The person's images\n" + "\n".join(note.line() for note in images))
     if current_files:
         parts.append("## Current files\n" + format_files(current_files))
+    if made_up:
+        parts.append("## Made up so far (previous list)\n" + "\n".join(f"- {m.what}: {m.value}" for m in made_up))
     if issues:
         lines = [f"- [{i.category}] {i.path or '(site)'}: {i.detail}" for i in issues[:MAX_ISSUES]]
         parts.append("## Issues to fix\n" + "\n".join(lines))
@@ -31,8 +49,28 @@ def build(
     else:
         task = "Build the site described by the plan and return all of its files."
     parts.append(f"## Task\n{task}")
-    data = llm.chat(model, PROMPT, [{"role": "user", "content": "\n\n".join(parts)}], SiteFiles)
-    return SiteFiles.model_validate(data).files
+
+    on_text = None
+    if on_file is not None:
+        seen: set[str] = set()
+
+        def found(path: str) -> None:
+            if path not in seen:
+                seen.add(path)
+                on_file(path)
+
+        watcher = FilePaths(found)
+
+        def on_text(delta: str, new: bool) -> None:
+            if new:
+                watcher.reset()  # a retried completion starts over; paths already reported stay reported
+            watcher.feed(delta)
+
+    messages = [{"role": "user", "content": "\n\n".join(parts)}]
+    data = llm.chat(model, PROMPT, messages, SiteFiles, on_text=on_text) if on_text else llm.chat(
+        model, PROMPT, messages, SiteFiles
+    )
+    return SiteFiles.model_validate(data)
 
 
 def format_files(files: list[SiteFile]) -> str:

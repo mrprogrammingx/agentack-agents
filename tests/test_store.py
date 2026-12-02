@@ -67,7 +67,7 @@ def test_m3_database_is_migrated_by_dropping_test_chats(tmp_path):
 
     assert store.get_chat("old-chat") is None  # key-owned test chats are gone
     assert "owner_hash" in columns(path) and "key_hash" not in columns(path)
-    assert user_version(path) == SCHEMA_VERSION == 1
+    assert user_version(path) == SCHEMA_VERSION == 2
     # Per-key build counters went with them; IP and LLM-call counters are still valid and kept.
     assert store.usage("2026-12-01", "new_site", "keyhash") == 0
     assert store.usage("all", "follow_up", "keyhash") == 0
