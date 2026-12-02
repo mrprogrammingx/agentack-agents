@@ -10,7 +10,7 @@ FILES = [SiteFile(**f) for f in site()["files"]]
 
 def test_verify_key_ok_and_invalid():
     fake = FakeAgenTack()
-    assert fake.client().verify_key()["id"] == "acct_1"
+    assert fake.client().verify_key()["kind"] == "standard"
 
     bad = AgenTackClient(BASE_URL, "wrong", transport=httpx.MockTransport(fake.handler))
     with pytest.raises(AgenTackError) as exc:
@@ -61,3 +61,15 @@ def test_non_json_error_and_network_failure():
     with pytest.raises(AgenTackError) as exc:
         client.verify_key()
     assert exc.value.code == "agentack_unreachable"
+
+
+def test_create_with_name_and_rename():
+    fake = FakeAgenTack()
+    client = fake.client()
+    created = client.create_site(FILES, name="padaria-sol")
+    assert created.url == "https://padaria-sol.sites.example.com/"
+    assert fake.requests[-1][2]["name"] == "padaria-sol"
+
+    renamed = client.rename_site(created.site_id, "sweet-lisbon")
+    assert (renamed.site_id, renamed.url) == (created.site_id, "https://sweet-lisbon.sites.example.com/")
+    assert fake.requests[-1][:3] == ("PATCH", f"/v1/sites/{created.site_id}", {"name": "sweet-lisbon"})

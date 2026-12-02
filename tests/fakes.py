@@ -1,6 +1,7 @@
 """Test doubles: a scripted LLM and an in-memory AgenTack behind httpx.MockTransport. No network."""
 
 import json
+import threading
 from dataclasses import dataclass
 
 import httpx
@@ -10,6 +11,7 @@ from agent.publisher import AgenTackClient
 from agent.schemas import MasterPlan, Review, SiteFiles
 
 TEST_KEY = "test-key"
+OTHER_KEY = "other-key"
 BASE_URL = "http://agentack.example.com"
 
 
@@ -21,17 +23,26 @@ class Call:
 
 
 class FakeLLM:
-    """Returns scripted responses in order. Each entry is (schema, dict | Exception)."""
+    """Returns scripted responses in order. Each entry is (schema, dict | Exception | callable).
+    A callable is called first (it may block, e.g. on a threading.Event) and returns the dict."""
 
-    def __init__(self, script: list[tuple[type[BaseModel], object]]):
-        self.script = list(script)
+    def __init__(self, script: list[tuple[type[BaseModel], object]] | None = None):
+        self.script = list(script or [])
         self.calls: list[Call] = []
+        self._lock = threading.Lock()
+
+    def add(self, *entries: tuple[type[BaseModel], object]) -> None:
+        with self._lock:
+            self.script.extend(entries)
 
     def chat(self, model, system, messages, schema):
-        self.calls.append(Call(model, schema.__name__, messages[-1]["content"]))
-        assert self.script, f"unexpected LLM call for {schema.__name__}"
-        expected, response = self.script.pop(0)
+        with self._lock:
+            self.calls.append(Call(model, schema.__name__, messages[-1]["content"]))
+            assert self.script, f"unexpected LLM call for {schema.__name__}"
+            expected, response = self.script.pop(0)
         assert expected is schema, f"expected a {expected.__name__} call, got {schema.__name__}"
+        if callable(response):
+            response = response()
         if isinstance(response, Exception):
             raise response
         return schema.model_validate(response).model_dump(by_alias=True)
@@ -42,67 +53,97 @@ class FakeLLM:
 
 
 class FakeAgenTack:
-    def __init__(self):
+    def __init__(self, keys: dict[str, str] | None = None):
+        self.keys = keys or {TEST_KEY: "standard", OTHER_KEY: "standard"}  # key -> kind
+        self.taken_names: set[str] = set()
         self.sites: dict[str, dict] = {}
         self.requests: list[tuple[str, str, dict | None]] = []
         self._errors: list[tuple[int, str, str]] = []
+        self._lock = threading.Lock()
 
     def fail_next(self, status: int, code: str, message: str = "") -> None:
         self._errors.append((status, code, message))
 
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handler)
+
     def client(self) -> AgenTackClient:
-        return AgenTackClient(BASE_URL, TEST_KEY, transport=httpx.MockTransport(self.handler))
+        return AgenTackClient(BASE_URL, TEST_KEY, transport=self.transport())
 
     @property
     def writes(self) -> list[tuple[str, str]]:
         return [(m, p) for m, p, _ in self.requests if m in ("POST", "PUT")]
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        with self._lock:
+            return self._handle(request)
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
         self.requests.append((request.method, request.url.path, body))
-        if request.headers.get("authorization") != f"Bearer {TEST_KEY}":
+        scheme, _, key = request.headers.get("authorization", "").partition(" ")
+        kind = self.keys.get(key) if scheme == "Bearer" else None
+        if kind is None:
             return _error(401, "unauthorized", "invalid API key")
         if self._errors:
             return _error(*self._errors.pop(0))
 
         path = request.url.path
         if request.method == "GET" and path == "/v1/account":
-            return httpx.Response(200, json={"id": "acct_1", "plan": "standard"})
+            return httpx.Response(200, json={"kind": kind, "sites": {"used": 0, "limit": 10}})
         if request.method == "POST" and path == "/v1/sites":
-            if problem := _validate(body):
+            if problem := _validate(body, allow_name=True):
                 return _error(422, "validation_error", problem)
+            name = body.get("name")
+            if name and kind == "trial":
+                return _error(403, "name_not_allowed", "trial keys can't choose a site name")
+            if name and name in self.taken_names:
+                return _error(409, "name_unavailable", "That site name is not available.")
             site_id = f"site_{len(self.sites) + 1}"
-            self.sites[site_id] = {"files": body["files"], "version": 1}
+            slug = name or site_id
+            self.taken_names.add(slug)
+            self.sites[site_id] = {"files": body["files"], "version": 1, "slug": slug}
             return httpx.Response(201, json=self._site_json(site_id))
         if path.startswith("/v1/sites/"):
             site_id = path.rsplit("/", 1)[-1]
             if site_id not in self.sites:
                 return _error(404, "not_found", "site not found")
+            site = self.sites[site_id]
             if request.method == "PUT":
                 if problem := _validate(body):
                     return _error(422, "validation_error", problem)
-                self.sites[site_id] = {"files": body["files"], "version": self.sites[site_id]["version"] + 1}
-                return httpx.Response(200, json={"version": self.sites[site_id]["version"], "url": _url(site_id)})
+                site.update(files=body["files"], version=site["version"] + 1)
+                return httpx.Response(200, json=self._site_json(site_id))
+            if request.method == "PATCH":
+                if not isinstance(body, dict) or set(body) != {"name"}:
+                    return _error(422, "validation_error", "body must be exactly {name}")
+                if body["name"] in self.taken_names:
+                    return _error(409, "name_unavailable", "That site name is not available.")
+                self.taken_names.add(body["name"])
+                site["slug"] = body["name"]
+                return httpx.Response(200, json=self._site_json(site_id))
             if request.method == "GET":
                 return httpx.Response(200, json=self._site_json(site_id))
         return _error(404, "not_found", "no such route")
 
     def _site_json(self, site_id: str) -> dict:
-        return {"id": site_id, "slug": site_id, "url": _url(site_id), "version": self.sites[site_id]["version"]}
+        site = self.sites[site_id]
+        return {"id": site_id, "slug": site["slug"], "url": url_for(site["slug"]), "version": site["version"]}
 
 
-def _url(site_id: str) -> str:
-    return f"https://{site_id}.sites.example.com/"
+def url_for(slug: str) -> str:
+    return f"https://{slug}.sites.example.com/"
 
 
 def _error(status: int, code: str, message: str = "") -> httpx.Response:
     return httpx.Response(status, json={"error": {"code": code, "message": message}})
 
 
-def _validate(body) -> str | None:
-    """A strict subset of AgenTack's schema: exact keys, index.html required."""
-    if not isinstance(body, dict) or set(body) != {"files"}:
-        return "body must be exactly {files}"
+def _validate(body, allow_name: bool = False) -> str | None:
+    """A strict subset of AgenTack's schema: exact keys, index.html required. PUT refuses "name"."""
+    allowed = {"files", "name"} if allow_name else {"files"}
+    if not isinstance(body, dict) or "files" not in body or not set(body) <= allowed:
+        return "unknown or missing fields"
     for f in body["files"]:
         if set(f) != {"path", "content", "encoding"}:
             return "unknown or missing file fields"

@@ -8,8 +8,7 @@ from pathlib import Path
 
 from agent.checks import ALLOWED_EXTENSIONS, TEXT_EXTENSIONS, extension
 from agent.config import Settings
-from agent.llm import LLMClient
-from agent.pipeline import Event, Models, run_pipeline
+from agent.pipeline import Event, Models, make_llms, rename_request, run_pipeline
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.schemas import SiteFile
 
@@ -22,8 +21,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="also write the published files to this folder")
     parser.add_argument("-v", "--verbose", action="store_true", help="log stage timings and token counts")
     args = parser.parse_args(argv)
-    if args.site_id and not args.from_dir:
-        parser.error("--site-id needs --from with the site's current files")
+    if args.site_id and not args.from_dir and not rename_request(args.request):
+        parser.error("--site-id needs --from with the site's current files (except for a rename)")
 
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
@@ -33,29 +32,29 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger("httpx").setLevel(logging.WARNING)
 
     settings = Settings()
-    if missing := settings.missing():
+    if missing := settings.missing_cli():
         print(f"error: missing settings: {', '.join(missing)} (see .env.example)", file=sys.stderr)
         return 2
 
     current = read_site_dir(args.from_dir) if args.from_dir else None
     agentack = AgenTackClient(settings.agentack_api_base_url, settings.agentack_api_key.get_secret_value())
     try:
-        agentack.verify_key()
+        account = agentack.verify_key()
     except AgenTackError as exc:
         print(f"error: AgenTack key check failed ({exc.code})", file=sys.stderr)
         return 1
 
-    llm = LLMClient(
-        settings.llm_base_url,
-        settings.llm_api_key.get_secret_value(),
-        timeout=settings.llm_timeout_seconds,
-        structured_output=settings.llm_structured_output,
-    )
     models = Models(settings.llm_model_planner, settings.llm_model_builder, settings.llm_model_reviewer)
 
     exit_code = 1
     for event in run_pipeline(
-        args.request, llm=llm, agentack=agentack, models=models, site_id=args.site_id, current_files=current
+        args.request,
+        llm=make_llms(settings),
+        agentack=agentack,
+        models=models,
+        site_id=args.site_id,
+        current_files=current,
+        allow_name=account.get("kind") != "trial",  # trial keys can't choose a site name
     ):
         print(format_event(event), flush=True)
         if event.type == "published":
@@ -63,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.out and event.files:
                 write_site_dir(args.out, event.files)
                 print(f"  files written to {args.out}")
+        elif event.type == "renamed":
+            exit_code = 0
         elif event.type == "refused":
             exit_code = 3
     return exit_code
@@ -75,6 +76,8 @@ def format_event(event: Event) -> str:
             return f"… fixing ({d['n_issues']} issue{'s' if d['n_issues'] != 1 else ''}, round {d['round']})"
         case "published":
             return f"✓ published: {d['url']}\n  site_id: {d['site_id']}  version: {d.get('version')}"
+        case "renamed":
+            return f"✓ renamed: {d['url']}"
         case "refused":
             return f"✗ refused: {d['reason']}"
         case "failed":

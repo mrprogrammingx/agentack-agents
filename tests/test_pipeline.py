@@ -27,9 +27,10 @@ def test_happy_path():
     events = run(llm, agentack)
 
     assert types(events) == ["planning", "building", "checking", "reviewing", "published"]
-    assert events[-1].data["url"] == "https://site_1.sites.example.com/"  # from the API, not an agent
+    assert events[-1].data["url"] == "https://padaria-sol.sites.example.com/"  # from the API, not an agent
     assert events[-1].data["site_id"] == "site_1"
     assert agentack.writes == [("POST", "/v1/sites")]
+    assert agentack.requests[-1][2]["name"] == "padaria-sol"  # from the plan's site_name
     assert [c.model for c in llm.calls] == ["m-plan", "m-build", "m-review"]
 
 
@@ -149,7 +150,7 @@ def test_agentack_422_fed_back_into_fix_round():
     agentack = FakeAgenTack()
     agentack.fail_next(422, "too_many_files", "at most 100 files")
 
-    events = run(llm, agentack)
+    events = run(llm, agentack, allow_name=False)  # names have their own retry; see below
 
     assert types(events) == [
         "planning", "building", "checking", "reviewing",
@@ -169,7 +170,7 @@ def test_agentack_422_after_cap_fails_cleanly():
     for _ in range(MAX_FIX_ROUNDS + 1):
         agentack.fail_next(422, "validation_error", "bad")
 
-    events = run(llm, agentack)
+    events = run(llm, agentack, allow_name=False)
 
     assert events[-1].type == "failed"
     assert events[-1].data["code"] == "validation_error"
@@ -200,7 +201,7 @@ def test_quota_exhausted():
 
 def test_follow_up_uses_put_on_same_site():
     agentack = FakeAgenTack()
-    agentack.sites["site_1"] = {"files": site("old")["files"], "version": 1}
+    agentack.sites["site_1"] = {"files": site("old")["files"], "version": 1, "slug": "padaria-sol"}
     logo = SiteFile(path="logo.png", content=base64.b64encode(b"\x89PNG").decode(), encoding="base64")
     current = [SiteFile(**f) for f in site("old")["files"]] + [logo]
     llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site("now blue")), (Review, review())])
@@ -210,10 +211,112 @@ def test_follow_up_uses_put_on_same_site():
     assert events[-1].type == "published"
     assert events[-1].data["site_id"] == "site_1"
     assert events[-1].data["version"] == 2
+    assert events[-1].data["url"] == "https://padaria-sol.sites.example.com/"  # same address
     assert agentack.writes == [("PUT", "/v1/sites/site_1")]
+    assert "name" not in agentack.requests[-1][2]  # PUT refuses "name"
     assert "old" in llm.calls[0].prompt  # planner saw the current index.html
     assert "old" in llm.calls[1].prompt and "logo.png (binary" in llm.calls[1].prompt
     assert "change to an existing site" in llm.calls[2].prompt
     uploaded = {f["path"] for f in agentack.sites["site_1"]["files"]}
     assert "logo.png" in uploaded  # binary carried over, since PUT replaces all files
     assert "now blue" in published_index(agentack)
+
+
+# ---- Milestone 2: site names and renames ------------------------------------------------------
+
+from agent.pipeline import rename_request, site_name  # noqa: E402
+
+
+def test_refused_name_publishes_again_once_without_name():
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (Review, review())])
+    agentack = FakeAgenTack()
+    agentack.taken_names.add("padaria-sol")
+
+    events = run(llm, agentack)
+
+    assert events[-1].type == "published"
+    assert events[-1].data["url"] == "https://site_1.sites.example.com/"  # the server picked the name
+    posts = [body for method, _, body in agentack.requests if method == "POST"]
+    assert [p.get("name") for p in posts] == ["padaria-sol", None]
+    assert "fixing" not in types(events)
+
+
+def test_name_is_never_retried_in_later_fix_rounds():
+    llm = FakeLLM([
+        (MasterPlan, plan()),
+        (SiteFiles, site("v1")), (Review, review()),
+        (SiteFiles, site("v2")), (Review, review()),
+    ])
+    agentack = FakeAgenTack()
+    agentack.fail_next(409, "name_unavailable", "taken")  # with the name
+    agentack.fail_next(422, "path_invalid", "bad path")  # without the name: a files problem
+
+    events = run(llm, agentack)
+
+    assert events[-1].type == "published"
+    posts = [body for method, _, body in agentack.requests if method == "POST"]
+    assert [p.get("name") for p in posts] == ["padaria-sol", None, None]
+
+
+def test_trial_keys_never_send_a_name():
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (Review, review())])
+    agentack = FakeAgenTack()
+
+    events = run(llm, agentack, allow_name=False)
+
+    assert events[-1].type == "published"
+    assert "name" not in agentack.requests[-1][2]
+
+
+def test_site_limit_is_not_sent_to_a_fix_round():
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (Review, review())])
+    agentack = FakeAgenTack()
+    agentack.fail_next(422, "site_limit_reached", "this key already owns 10 sites")
+
+    events = run(llm, agentack)
+
+    assert events[-1].data == {"code": "site_limit_reached", "status": 422}
+    assert len(agentack.writes) == 1
+
+
+def test_rename_only_follow_up_patches_without_llm():
+    agentack = FakeAgenTack()
+    agentack.sites["site_1"] = {"files": site()["files"], "version": 3, "slug": "padaria-sol"}
+    llm = FakeLLM([])
+
+    events = run(llm, agentack, request="call it sweet-lisbon", site_id="site_1", current_files=None)
+
+    assert types(events) == ["renamed"]
+    assert events[0].data["url"] == "https://sweet-lisbon.sites.example.com/"
+    assert agentack.writes == []
+    assert [m for m, _, _ in agentack.requests] == ["PATCH"]
+    assert llm.calls == []
+
+
+def test_rename_refused_fails_cleanly():
+    agentack = FakeAgenTack()
+    agentack.sites["site_1"] = {"files": site()["files"], "version": 1, "slug": "a-site"}
+    agentack.taken_names.add("sweet-lisbon")
+
+    events = run(FakeLLM([]), agentack, request="rename it to sweet-lisbon", site_id="site_1")
+
+    assert events[-1].data == {"code": "name_unavailable", "status": 409}
+
+
+def test_rename_request_detection():
+    assert rename_request("call it sweet-lisbon") == "sweet-lisbon"
+    assert rename_request("Please rename the site to Sweet-Lisbon.") == "sweet-lisbon"
+    assert rename_request('name it "Sweet Lisbon"') == "sweet-lisbon"
+    assert rename_request("change the name to padaria-sol") == "padaria-sol"
+    assert rename_request("call it a blue bakery site") is None
+    assert rename_request("make it blue") is None
+    assert rename_request("call it sweet-lisbon and add a contact page") is None
+    assert rename_request("call it x") is None  # too short for AgenTack
+
+
+def test_site_name_slugs():
+    assert site_name("Padaria Sol") == "padaria-sol"
+    assert site_name("Café Ñandú & Co.") == "cafe-nandu-co"
+    assert site_name("123 Bakery") == "bakery"
+    assert site_name("") is None
+    assert len(site_name("a very long name for a bakery in the heart of lisbon")) <= 30

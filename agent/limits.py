@@ -1,0 +1,90 @@
+"""Who may start a build, answered before any LLM call. All numbers come from Settings.
+
+Counters: per key (new sites, follow-ups), per IP hash, and a global count of LLM calls.
+Guests (trial keys) have lifetime caps; free (kept) and full (standard) accounts have daily caps.
+"""
+
+import hashlib
+import hmac
+import threading
+from datetime import UTC, datetime, timedelta
+
+from agent.store import Store
+
+TRIAL, KEPT, STANDARD = "trial", "kept", "standard"
+_lock = threading.Lock()  # check-then-count must be atomic within this process
+
+
+class LimitExceeded(Exception):
+    def __init__(self, status: int, code: str, message: str, retry_after: int | None = None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.retry_after = retry_after
+
+
+def hmac_hex(secret: str, value: str) -> str:
+    return hmac.new(secret.encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+def utc_day(now: float) -> str:
+    return datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
+
+
+def seconds_to_midnight(now: float) -> int:
+    moment = datetime.fromtimestamp(now, UTC)
+    midnight = (moment + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, int((midnight - moment).total_seconds()))
+
+
+def normalize_kind(kind: object) -> str:
+    """Unknown kinds get the most restrictive treatment."""
+    return kind if kind in (TRIAL, KEPT, STANDARD) else TRIAL
+
+
+def admit_build(store: Store, settings, *, kind: str, key_hash: str, ip_hash: str, follow_up: bool, now: float) -> None:
+    """Raise LimitExceeded if this build may not start; otherwise count it (even if it later fails)."""
+    day = utc_day(now)
+    action = "follow_up" if follow_up else "new_site"
+    with _lock:
+        if kind == TRIAL:
+            if not settings.agent_guest_builds:
+                raise LimitExceeded(
+                    403,
+                    "guest_builds_off",
+                    "Building sites with AI needs an account. Sign in to AgenTack and use your account's key.",
+                )
+            cap = settings.agent_guest_follow_ups if follow_up else settings.agent_guest_new_sites
+            key_day, retry = "all", None  # guest caps are per key, not per day
+        elif kind == KEPT:
+            cap = settings.agent_free_follow_ups_per_day if follow_up else settings.agent_free_new_sites_per_day
+            key_day, retry = day, seconds_to_midnight(now)
+        else:
+            cap = settings.agent_standard_follow_ups_per_day if follow_up else settings.agent_standard_new_sites_per_day
+            key_day, retry = day, seconds_to_midnight(now)
+        what = "follow-ups" if follow_up else "new sites"
+        if store.usage(key_day, action, key_hash) >= cap:
+            period = "for this key" if kind == TRIAL else "today"
+            raise LimitExceeded(429, "rate_limited", f"You have used all {cap} AI {what} {period}.", retry)
+
+        if store.usage(day, "ip", ip_hash) >= settings.agent_builds_per_ip_per_day:
+            raise LimitExceeded(
+                429, "rate_limited", "Too many builds from this network today.", seconds_to_midnight(now)
+            )
+
+        budget = settings.agent_daily_llm_calls
+        if kind != STANDARD:
+            budget -= settings.agent_reserved_calls
+        if store.usage(day, "llm_calls", "global") >= budget:
+            raise LimitExceeded(
+                503, "busy", "The AI builder has used its capacity for today. Try again tomorrow.",
+                seconds_to_midnight(now),
+            )
+
+        store.increment(key_day, action, key_hash)
+        store.increment(day, "ip", ip_hash)
+
+
+def count_llm_call(store: Store, now: float) -> None:
+    store.increment(utc_day(now), "llm_calls", "global")

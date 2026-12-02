@@ -43,12 +43,20 @@ class AgenTackClient:
     def verify_key(self) -> dict:
         return self._request("GET", "/v1/account")
 
-    def create_site(self, files: list[SiteFile]) -> PublishResult:
-        data = self._request("POST", "/v1/sites", json=_body(files))
+    def create_site(self, files: list[SiteFile], name: str | None = None) -> PublishResult:
+        body = _body(files)
+        if name:
+            body["name"] = name
+        data = self._request("POST", "/v1/sites", json=body)
         return _result(data, site_id=None)
 
     def replace_site(self, site_id: str, files: list[SiteFile]) -> PublishResult:
+        # PUT refuses "name"; renaming is PATCH only.
         data = self._request("PUT", f"/v1/sites/{quote(site_id, safe='')}", json=_body(files))
+        return _result(data, site_id=site_id)
+
+    def rename_site(self, site_id: str, name: str) -> PublishResult:
+        data = self._request("PATCH", f"/v1/sites/{quote(site_id, safe='')}", json={"name": name})
         return _result(data, site_id=site_id)
 
     def _request(self, method: str, path: str, json: dict | None = None) -> dict:
