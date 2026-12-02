@@ -303,3 +303,47 @@ def test_only_one_answer_at_a_time_wins(env):
     first.join(5)
     assert resp.status_code == 409 and error_code(resp) in ("build_running", "not_waiting")
     assert results[0][1][-1][0] == "published"
+
+
+# ---- AGENT_ASK_QUESTIONS=false: builds straight away, as before Milestone 5 ----------------------
+
+def test_ask_questions_is_on_by_default():
+    from agent.config import Settings
+
+    assert Settings(_env_file=None).agent_ask_questions is True
+
+
+def test_questions_off_builds_straight_away(tmp_path):
+    env = Env(tmp_path, agent_ask_questions=False)
+    env.script_build()
+    resp, events = env.build("a website for my bakery")  # vague, but nothing is asked
+
+    assert resp.status_code == 200
+    assert "questions" not in types(events) and types(events)[-1] == "published"
+    assert types(events)[:3] == ["chat", "planning", "plan"]
+    assert env.llm.schemas == ["MasterPlan", "SiteFiles", "Review"]  # no PlanWithQuestions call
+    assert "You may ask questions" not in env.llm.calls[0].prompt
+    chat = env.client.get(f"/v1/chats/{events[0][1]['chat_id']}", headers=AUTH).json()
+    assert chat["questions"] is None
+
+
+def test_questions_off_counts_the_build_up_front_and_no_plans(tmp_path):
+    from agent.limits import hmac_hex, utc_day
+
+    env = Env(tmp_path, keys={TEST_KEY: "kept"}, agent_ask_questions=False,
+              agent_free_new_sites_per_day=1, agent_plans_per_day=1)
+    env.llm.add((MasterPlan, plan(refusal="No fake bank pages.")))
+    assert types(env.build("a bank login page")[1])[-1] == "refused"  # counted on arrival, as before M5
+    resp, _ = env.build("a bakery")
+    assert resp.status_code == 429 and error_code(resp) == "rate_limited"
+    owner = hmac_hex("test-hash-secret", f"account:acct-{TEST_KEY}")
+    assert env.app.state.store.usage(utc_day(env.clock()), "plan", owner) == 0  # plan limits don't apply
+
+
+def test_questions_off_still_lets_a_waiting_chat_be_answered(tmp_path):
+    env = Env(tmp_path)
+    ask(env)
+    chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
+    off = Env(tmp_path, agent_ask_questions=False)  # the operator turned questions off; same database
+    _, events = answer(off, chat_id, "skip")
+    assert types(events)[-1] == "published"

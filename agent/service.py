@@ -417,7 +417,7 @@ def create_app(
             mode = "answers"
         elif site_id and not body.images and rename_request(body.message) is not None:
             mode = "rename"  # no LLM call, so it uses no allowance at all
-        elif chat is None:
+        elif chat is None and settings.agent_ask_questions:
             mode = "ask"  # the first message of a new chat: the Planner may ask questions
         else:
             mode = "build"
@@ -460,7 +460,7 @@ def create_app(
                     limits.admit_build, store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash,
                     follow_up=bool(site_id), now=now,
                 )
-                if chat["pending"]:  # a message instead of answers: the questions are dropped
+                if chat and chat["pending"]:  # a message instead of answers: the questions are dropped
                     pending = await asyncio.to_thread(store.take_pending, chat_id)
             if chat is None:
                 await asyncio.to_thread(store.create_chat, chat_id, owner, now)
@@ -478,7 +478,7 @@ def create_app(
             request_text = pending["request"]
         elif mode == "build" and not site_id:
             # Until a site exists, the chat's earlier messages are part of the request ("try again").
-            earlier = [m["text"] for m in chat["messages"] if m["role"] == "user"]
+            earlier = [m["text"] for m in chat["messages"] if m["role"] == "user"] if chat else []
             request_text = "\n\n".join([*earlier, body.message])
         else:
             request_text = body.message

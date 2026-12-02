@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     agent_builds_per_ip_per_day: int = 10
     agent_daily_llm_calls: int = 200
     agent_reserved_calls: int = 0
+    # False: the Planner never asks questions; a new chat builds straight away (as before Milestone 5).
+    agent_ask_questions: bool = True
     # First messages of new chats (the Planner may only ask questions): per account and per IP, per day.
     agent_plans_per_day: int = 20
     agent_plans_per_ip_per_day: int = 30

@@ -83,7 +83,7 @@ The answer is `200` with a stream, or one of the errors below, sent before the s
 
 | The chat | `message` | What runs |
 | --- | --- | --- |
-| new (`chat_id` null) | any | Planner (may ask questions, see "Questions"), then the build |
+| new (`chat_id` null) | any | Planner (may ask questions, see "Questions", unless the operator turned them off), then the build |
 | waiting for answers | any | The questions are dropped; the Planner plans from all of the chat's messages without asking again; then the build |
 | no site yet (an earlier build failed or was refused) | any | Planner (no questions; earlier messages count as part of the request), then the build |
 | has a site | `call it <name>` / `rename it to <name>` | Rename only, no LLM call: `renamed` |
@@ -92,7 +92,13 @@ The answer is `200` with a stream, or one of the errors below, sent before the s
 ### Questions
 
 Only the **first message of a new chat** can get questions, and only when it is vague ("a website for
-my bakery"); a detailed request gets none. Follow-ups never ask. The Planner never asks for personal
+my bakery"); a detailed request gets none. Follow-ups never ask.
+
+The service operator can turn questions off (`AGENT_ASK_QUESTIONS=false`). Then no stream ever sends
+`questions`: every new chat goes straight from `planning` to `plan` and the build, the build allowance
+is counted when the request arrives, and the plan limits below don't apply. A chat that was already
+waiting when questions were turned off can still be answered. The page should handle both: show
+questions when they come, and never wait for them. The Planner never asks for personal
 or secret data (no phone numbers, emails, addresses, passwords, payment or identity details).
 
 When there are questions, the stream sends `chat`, `planning`, then `questions`, and **ends**. Nothing
@@ -131,7 +137,8 @@ All are checked before any LLM call and answered as errors before the stream sta
   `failed` `rate_limited`.
 - **Plans** (`AGENT_PLANS_PER_DAY`, default 20 per account; `AGENT_PLANS_PER_IP_PER_DAY`, default 30
   per IP; per UTC day): every first message of a new chat counts one plan, whether or not it asks
-  questions. Over the limit: `429 rate_limited`.
+  questions. Over the limit: `429 rate_limited`. With questions turned off, plans aren't counted: the
+  build allowance covers every Planner call.
 - **Global**: every LLM call (the questions call included) counts toward the service's daily budget;
   when it is spent, `503 busy`.
 - A rename-only message makes no LLM call and counts toward nothing.

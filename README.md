@@ -15,6 +15,7 @@ against a Pydantic schema.
 user request [+ up to 3 of the person's images: checked, stripped of metadata, resized, images/*.webp]
   → Planner:   request → MasterPlan; the first message of a new chat may also get ≤ 3 questions,
                and then the chat waits; the answers (or "skip") make one more Planner call
+               (AGENT_ASK_QUESTIONS=false: never asks; new chats build straight away)
   → Builder:   MasterPlan [+ issues] [+ current files] [+ image notes] → SiteFiles + made_up,
                summary, suggestions (streamed: each file is reported as it starts)
   → checks:    AgenTack's upload rules, sandbox rules, broken links (no LLM)  ── errors ──▶ Builder
@@ -42,6 +43,11 @@ A follow-up that only asks for a new name ("call it sweet-lisbon", "rename it to
   inside a frame; a refusal deletes it at once, publishing replaces it with the live URL.
 - Guest (trial) accounts get AgenTack's guest upload rules in the checks and the Builder's prompt: at most
   20 files, 512 KB per file, 2 MB per site, no JavaScript, SVG files or forms.
+
+- `AGENT_ASK_QUESTIONS` (default `true`): `false` turns questions off. The Planner is then called without
+  the questions part of its task and a new chat builds straight away, exactly as before Milestone 5: the
+  build allowance is counted when the request arrives and the plan limits don't apply. Chats already
+  waiting for answers can still be answered.
 
 Events (all of them, with every field and limit, are in [docs/API.md](docs/API.md)): `chat`, `questions`,
 `planning`, `plan`, `building`, `file`, `preview`, `checking`, `checks`, `reviewing`, `review`, `fixing`,
