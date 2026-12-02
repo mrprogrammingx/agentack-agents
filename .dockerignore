@@ -1,0 +1,14 @@
+# Never in the build context: secrets, data, generated sites, VCS, local environments, caches.
+.env
+.env.*
+data/
+out/
+.git
+.gitignore
+.venv
+.pytest_cache
+**/__pycache__
+**/*.pyc
+tests/
+deploy/
+docker-compose.yml

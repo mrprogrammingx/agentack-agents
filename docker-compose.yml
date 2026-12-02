@@ -1,0 +1,50 @@
+# agentack-agents next to AgenTack (Milestone 3). INTERNAL ONLY until Milestone 4: the port is
+# published on 127.0.0.1 for the operator's curl checks, and there is no tunnel route.
+# Everything is configured by .env; no secret is written in this file.
+name: agentack-agents
+
+services:
+  agents:
+    build: .
+    image: agentack-agents:local
+    init: true # tini as PID 1: forwards SIGTERM to uvicorn and reaps zombies.
+    restart: unless-stopped
+    env_file: .env # All settings and secrets come from .env, never from this file.
+    environment: # Fixed by the container layout, so a CLI-oriented .env can't break them.
+      AGENT_DATA_DIR: /data
+      AGENT_HOST: 0.0.0.0
+      AGENT_PORT: "8100"
+    ports:
+      - "127.0.0.1:${AGENT_PORT:-8100}:8100" # Loopback only: not reachable from outside the server.
+    volumes:
+      - agent_data:/data # The SQLite database lives only here.
+    networks: [agentack] # AgenTack's network: reaches its API at http://api:8000.
+    read_only: true # Immutable root filesystem; only /data and the /tmp tmpfs are writable.
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${AGENT_MEM_LIMIT:-512m}
+    memswap_limit: ${AGENT_MEM_LIMIT:-512m} # Equal to mem_limit: no swap on top of it.
+    cpus: ${AGENT_CPUS:-1.0}
+    pids_limit: 256 # uvicorn, its threadpool and one thread per running build.
+    # Matches AGENT_SHUTDOWN_GRACE_SECONDS: running builds may finish before Docker kills the process.
+    stop_grace_period: ${AGENT_SHUTDOWN_GRACE_SECONDS:-300}s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: # Bounded logs: 3 files of 10 MB.
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  agentack:
+    external: true
+    name: ${AGENT_DOCKER_NETWORK:?set AGENT_DOCKER_NETWORK in .env (see docker network ls)}
+
+volumes:
+  agent_data:

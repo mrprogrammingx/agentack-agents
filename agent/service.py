@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -25,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agent import limits
-from agent.config import Settings
+from agent.config import Settings, load_service_settings
 from agent.pipeline import Event, LLMs, Models, make_llms, rename_request, run_pipeline
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.store import Store
@@ -50,15 +51,23 @@ class BuildRequest(BaseModel):
 
 
 class _Builds:
-    """Builds running in this process: one per chat, at most `limit` in total."""
+    """Builds running in this process: one per chat, at most `limit` in total.
+
+    During shutdown it takes no new builds ("draining") and waits for running ones.
+    """
 
     def __init__(self, limit: int):
         self.limit = limit
         self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
         self._running: dict[str, dict] = {}
+        self._abandoned: set[str] = set()
+        self.draining = False
 
     def reserve(self, chat_id: str, now: float) -> None:
         with self._lock:
+            if self.draining:
+                raise ApiError(503, "busy", "The AI builder is restarting. Try again in a minute.", {"Retry-After": "60"})
             if chat_id in self._running:
                 raise ApiError(409, "build_running", "A build is already running in this chat; wait for it to finish.")
             if len(self._running) >= self.limit:
@@ -70,14 +79,36 @@ class _Builds:
             if chat_id in self._running:
                 self._running[chat_id]["stage"] = stage
 
+    def attach(self, chat_id: str, emit) -> None:
+        with self._lock:
+            if chat_id in self._running:
+                self._running[chat_id]["emit"] = emit
+
     def release(self, chat_id: str) -> None:
         with self._lock:
             self._running.pop(chat_id, None)
+            self._idle.notify_all()
+
+    def begin_drain(self) -> None:
+        with self._lock:
+            self.draining = True
+
+    def wait_idle(self, timeout: float) -> list[tuple[str, object]]:
+        """Wait for running builds; return (chat_id, emit) of those still running, now abandoned."""
+        with self._lock:
+            self._idle.wait_for(lambda: not self._running, timeout=max(0.0, timeout))
+            left = [(chat_id, state.get("emit")) for chat_id, state in self._running.items()]
+            self._abandoned.update(chat_id for chat_id, _ in left)
+            return left
+
+    def abandoned(self, chat_id: str) -> bool:
+        with self._lock:
+            return chat_id in self._abandoned
 
     def get(self, chat_id: str) -> dict | None:
         with self._lock:
             state = self._running.get(chat_id)
-            return dict(state) if state else None
+            return {k: v for k, v in state.items() if k != "emit"} if state else None
 
 
 class _Counted:
@@ -105,6 +136,28 @@ def create_app(
     builds = _Builds(settings.agent_max_concurrent_builds)
     hash_secret = settings.agent_hash_secret.get_secret_value()
     ip_salt = settings.agent_ip_hash_salt.get_secret_value()
+    shutdown: dict[str, float] = {}
+
+    def begin_shutdown() -> None:
+        """First step of a graceful stop (on SIGTERM): no new builds from now on."""
+        if "deadline" in shutdown:
+            return
+        grace = settings.agent_shutdown_grace_seconds
+        # Keep a few seconds of the grace period to save the builds that are cut short.
+        shutdown["deadline"] = time.monotonic() + grace - min(10.0, grace / 5)
+        builds.begin_drain()
+        log.info("shutdown.draining")
+
+    def drain() -> None:
+        """Wait for running builds until the deadline; save the rest as failed(shutdown)."""
+        begin_shutdown()
+        for chat_id, emit in builds.wait_idle(shutdown["deadline"] - time.monotonic()):
+            event = Event("failed", {"code": "shutdown"})
+            _record(chat_id, event)
+            log.warning("build.cut_short chat=%s", chat_id)
+            if emit:
+                emit(event)
+                emit(None)
 
     def purge() -> None:
         now = clock()
@@ -125,9 +178,11 @@ def create_app(
         task = asyncio.create_task(retention_loop())
         yield
         task.cancel()
+        await asyncio.to_thread(drain)
 
     app = FastAPI(title="agentack-agents", lifespan=lifespan)
     app.state.store, app.state.builds, app.state.purge = store, builds, purge
+    app.state.begin_shutdown, app.state.drain = begin_shutdown, drain
     if settings.agent_allowed_origin.strip():
         app.add_middleware(
             CORSMiddleware,
@@ -241,6 +296,7 @@ def create_app(
             except RuntimeError:  # loop closed (shutdown); the result is still saved
                 pass
 
+        builds.attach(chat_id, emit)
         threading.Thread(target=_run_build, args=(job, emit), daemon=True).start()
         log.info("build.start chat=%s follow_up=%s rename=%s", chat_id, bool(site_id), is_rename)
 
@@ -296,6 +352,10 @@ def create_app(
             emit(None)
 
     def _save(chat_id: str, event) -> None:
+        if not builds.abandoned(chat_id):  # already saved as failed(shutdown)
+            _record(chat_id, event)
+
+    def _record(chat_id: str, event) -> None:
         now, d = clock(), event.data
         if event.type == "published":
             store.set_site(chat_id, now=now, url=d["url"], site_id=d["site_id"], version=d["version"], files=event.files)
@@ -348,19 +408,39 @@ def _iso(ts: float) -> str:
 
 
 def serve() -> None:
-    """`agentack-agents-service`: run the service with uvicorn (no access log: it would hold IPs)."""
+    """`agentack-agents-service`: one uvicorn worker, logs to stdout, no access log (it would hold IPs).
+
+    Refuses to start, one line per setting, when the settings are unsafe or incomplete.
+    """
     import uvicorn
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, stream=sys.stdout, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    settings = Settings()
-    if missing := settings.missing_service():
-        print(f"error: missing settings: {', '.join(missing)} (see .env.example)", file=sys.stderr)
+    settings, problems = load_service_settings()
+    if problems:
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
         sys.exit(2)
-    uvicorn.run(
-        create_app(settings),
+    try:
+        app = create_app(settings)
+    except (RuntimeError, OSError, sqlite3.Error) as exc:
+        print(f"error: AGENT_DATA_DIR: cannot open the database ({exc})", file=sys.stderr)
+        sys.exit(2)
+
+    class GracefulServer(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            app.state.begin_shutdown()  # 503 busy for new builds while running ones finish
+            super().handle_exit(sig, frame)
+
+    config = uvicorn.Config(
+        app,
         host=settings.agent_host,
         port=settings.agent_port,
+        workers=1,
         access_log=False,
         log_config=None,
+        timeout_graceful_shutdown=settings.agent_shutdown_grace_seconds,
     )
+    GracefulServer(config).run()

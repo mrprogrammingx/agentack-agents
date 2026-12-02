@@ -39,7 +39,10 @@ class Store:
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
+            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            if str(mode).lower() != "wal":
+                # WAL lets the build threads write while requests read; refuse to run without it.
+                raise RuntimeError(f"SQLite WAL mode is not available for the database (journal_mode={mode})")
             conn.executescript(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:

@@ -492,3 +492,62 @@ def test_cors_allows_only_the_configured_origin(tmp_path):
 
 def test_healthz(env):
     assert env.client.get("/healthz").json() == {"status": "ok"}
+
+
+# ---- graceful stop -----------------------------------------------------------------------------
+
+def _run_in_thread(env, gate: threading.Event, results: list, **build_kwargs):
+    def gated_site():
+        gate.wait(10)
+        return site("gated")
+
+    env.llm.add((MasterPlan, plan()), (SiteFiles, gated_site), (Review, review()))
+    thread = threading.Thread(target=lambda: results.append(env.build(message="go", **build_kwargs)))
+    thread.start()
+    _wait_for(lambda: env.app.state.builds._running)
+    return thread
+
+
+def test_graceful_stop_lets_running_build_finish_and_refuses_new_ones(env):
+    gate, results = threading.Event(), []
+    thread = _run_in_thread(env, gate, results)
+
+    env.app.state.begin_shutdown()
+    resp, _ = env.build(headers=OTHER)
+    assert resp.status_code == 503 and error_code(resp) == "busy"
+    assert resp.headers["Retry-After"] == "60"
+
+    threading.Timer(0.2, gate.set).start()
+    env.app.state.drain()  # returns once the running build is done
+    thread.join(5)
+
+    events = results[0][1]
+    assert types(events)[-1] == "published"
+    chat = env.client.get(f"/v1/chats/{events[0][1]['chat_id']}", headers=AUTH).json()
+    assert chat["site"]["version"] == 1
+    assert chat["messages"][-1]["text"].startswith("Published")
+
+
+def test_build_cut_short_by_shutdown_is_saved_as_failed(tmp_path):
+    env = Env(tmp_path, agent_shutdown_grace_seconds=1)
+    gate, results = threading.Event(), []
+    thread = _run_in_thread(env, gate, results)
+
+    env.app.state.drain()  # the build is still waiting on the gate when the grace runs out
+    thread.join(5)
+    events = results[0][1]
+    assert events[-1] == ("failed", {"code": "shutdown"})
+    chat_id = events[0][1]["chat_id"]
+
+    gate.set()  # the abandoned thread finishes, but must not overwrite the saved result
+    _wait_for(lambda: not env.app.state.builds._running)
+    chat = env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()
+    assert chat["messages"][-1]["text"] == "Failed: shutdown"
+    assert chat["site"] is None
+
+
+def test_lifespan_drains_on_shutdown(tmp_path):
+    env = Env(tmp_path)
+    with TestClient(env.app) as client:
+        assert client.get("/healthz").status_code == 200
+    assert env.app.state.builds.draining is True

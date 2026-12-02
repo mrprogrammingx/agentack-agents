@@ -142,6 +142,33 @@ because it has already used LLM calls. A rename-only message makes no LLM call a
 Key kinds come from `GET /v1/account`: `trial` (guest; caps per key, for the key's life), `kept` (free account;
 daily caps) and `standard` (full account; daily caps). An unknown kind is treated as `trial`.
 
+## Deploy (Docker, next to AgenTack)
+
+**Internal only until Milestone 4:** the container publishes its port on `127.0.0.1` only (`AGENT_PORT`,
+default 8100). There is no public address and no tunnel route.
+
+- `Dockerfile`: multi-stage with uv and Python 3.12 slim, `uv sync --frozen --no-dev`, a non-root user
+  (uid 10001), a `HEALTHCHECK` on `/healthz` with Python's urllib. No secret is ever in the image.
+- `docker-compose.yml`: one service and one uvicorn worker (the concurrency cap and `build_running` live in
+  memory). It uses `env_file: .env`, and the SQLite database lives in the named volume `agent_data` (WAL mode,
+  checked at startup). It runs with a read-only root filesystem, a `/tmp` tmpfs, all capabilities dropped,
+  and memory and CPU limits (`AGENT_MEM_LIMIT`, `AGENT_CPUS`). It joins AgenTack's existing network
+  (`AGENT_DOCKER_NETWORK`, external) and calls the API at `http://api:8000` (`AGENTACK_API_BASE_URL`).
+- Graceful stop: on SIGTERM new builds get `503 busy`, and running builds may finish for up to
+  `AGENT_SHUTDOWN_GRACE_SECONDS` (default 300; compose's `stop_grace_period` matches). A build still running
+  after that is saved to its chat as `failed(shutdown)`.
+- The service refuses to start, one line per setting, if a hash secret is missing or shorter than 32
+  characters, an LLM key or model is missing, `AGENTACK_API_BASE_URL` is not an http(s) URL, or a limit is
+  not a positive whole number.
+
+```bash
+docker compose up -d --build --wait
+curl -s 127.0.0.1:8100/healthz
+```
+
+The step-by-step server setup (deploy key, `.env`, network, checks, updates, logs, backup, stop) is in
+[deploy/RUNBOOK.md](deploy/RUNBOOK.md).
+
 ## Data
 
 Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:

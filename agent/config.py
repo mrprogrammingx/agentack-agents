@@ -1,11 +1,28 @@
 """Settings from environment variables (and an optional local .env file)."""
 
 from typing import Literal
+from urllib.parse import urlparse
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROLES = ("planner", "builder", "reviewer")
+MIN_SECRET_CHARS = 32
+# Settings that must be positive whole numbers for the service to start.
+POSITIVE_INTS = (
+    "agent_port",
+    "agent_max_concurrent_builds",
+    "agent_chat_retention_days",
+    "agent_shutdown_grace_seconds",
+    "agent_guest_new_sites",
+    "agent_guest_follow_ups",
+    "agent_free_new_sites_per_day",
+    "agent_free_follow_ups_per_day",
+    "agent_standard_new_sites_per_day",
+    "agent_standard_follow_ups_per_day",
+    "agent_builds_per_ip_per_day",
+    "agent_daily_llm_calls",
+)
 
 
 class Settings(BaseSettings):
@@ -40,6 +57,8 @@ class Settings(BaseSettings):
     agent_max_concurrent_builds: int = 3
     agent_chat_retention_days: int = 30
     agent_sse_ping_seconds: float = 15.0
+    # On SIGTERM: stop taking builds, let running ones finish for up to this long.
+    agent_shutdown_grace_seconds: int = 300
 
     agent_guest_builds: bool = False
     agent_guest_new_sites: int = 1
@@ -75,9 +94,45 @@ class Settings(BaseSettings):
         key = [] if self.agentack_api_key.get_secret_value().strip() else ["AGENTACK_API_KEY"]
         return key + self.missing_llm()
 
-    def missing_service(self) -> list[str]:
-        secrets = {
-            "AGENT_HASH_SECRET": self.agent_hash_secret.get_secret_value(),
-            "AGENT_IP_HASH_SALT": self.agent_ip_hash_salt.get_secret_value(),
-        }
-        return [name for name, value in secrets.items() if not value.strip()] + self.missing_llm()
+    def service_problems(self) -> list[str]:
+        """Why the service must not start, one line per setting; empty when all is well."""
+        problems = []
+        for name in ("AGENT_HASH_SECRET", "AGENT_IP_HASH_SALT"):
+            value = getattr(self, name.lower()).get_secret_value().strip()
+            if len(value) < MIN_SECRET_CHARS:
+                state = "is missing" if not value else f"is shorter than {MIN_SECRET_CHARS} characters"
+                problems.append(f"{name} {state}; make one with: openssl rand -hex 32")
+        url = urlparse(self.agentack_api_base_url.strip())
+        if url.scheme not in ("http", "https") or not url.netloc:
+            problems.append("AGENTACK_API_BASE_URL must be an http(s) URL, e.g. http://api:8000")
+        for role in ROLES:
+            base_url, api_key = self.llm_endpoint(role)
+            upper = role.upper()
+            if not api_key.strip():
+                problems.append(f"LLM_API_KEY is missing and LLM_{upper}_API_KEY is not set")
+            if urlparse(base_url.strip()).scheme not in ("http", "https"):
+                problems.append(f"LLM_BASE_URL is missing or not an http(s) URL, and LLM_{upper}_BASE_URL is not set")
+            if not getattr(self, f"llm_model_{role}").strip():
+                problems.append(f"LLM_MODEL_{upper} is missing")
+        for field in POSITIVE_INTS:
+            if getattr(self, field) < 1:
+                problems.append(f"{field.upper()} must be a positive whole number")
+        if self.agent_daily_llm_calls >= 1 and not 0 <= self.agent_reserved_calls < self.agent_daily_llm_calls:
+            problems.append("AGENT_RESERVED_CALLS must be a whole number from 0 to AGENT_DAILY_LLM_CALLS - 1")
+        if self.agent_sse_ping_seconds <= 0:
+            problems.append("AGENT_SSE_PING_SECONDS must be a positive number")
+        return list(dict.fromkeys(problems))
+
+
+def load_service_settings(**kwargs) -> tuple[Settings | None, list[str]]:
+    """Settings for the service, or the problems that stop it from starting (one line each)."""
+    try:
+        settings = Settings(**kwargs)
+    except ValidationError as exc:
+        problems = []
+        for error in exc.errors(include_input=False):
+            name = str(error["loc"][0]).upper() if error["loc"] else "settings"
+            kind = "a positive whole number" if error["type"].startswith("int") else "valid"
+            problems.append(f"{name} must be {kind} ({error['msg']})")
+        return None, problems
+    return settings, settings.service_problems()
