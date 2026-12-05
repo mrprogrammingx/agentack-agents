@@ -42,7 +42,9 @@ def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]
             f"## Your draft plan\n{draft.model_dump_json(indent=2)}",
             "## The person's answers to your questions\n" + "\n".join(lines),
             "## Task\nUpdate the draft plan so it follows every answer (names, goal, style) and return the "
-            "complete plan. Keep the rest of the draft unless an answer changes it. Do not ask anything.",
+            "complete plan. Keep the rest of the draft unless an answer changes it. Details the person wrote "
+            "(WhatsApp or phone number, address, opening hours, prices) are facts: put them in `content_notes` exactly "
+            "as written, so the site shows them and uses them for its buttons. Do not ask anything.",
         ]
     )
     data = llm.chat(model, PROMPT, [{"role": "user", "content": content}], MasterPlan)
