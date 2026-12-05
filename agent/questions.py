@@ -2,7 +2,9 @@
 
 The Planner's questions are model output. `clean_questions` makes them fit the contract (ids,
 lengths, 2 to 4 options, a recommended option that exists) and drops any question about personal
-or secret data. `resolve_answers` checks a person's answers against the questions.
+or secret data. Then one fixed question of our own is added last: the business details to show on
+the site (WhatsApp, phone, address, hours), which only the person can give. `resolve_answers` checks
+a person's answers against the questions.
 """
 
 import re
@@ -10,7 +12,19 @@ import re
 from agent.events import QUESTION_ID, clip
 from agent.schemas import Question
 
-MAX_QUESTIONS = 3
+MAX_QUESTIONS = 3  # the contract's maximum, ours included
+MAX_PLANNER_QUESTIONS = MAX_QUESTIONS - 1
+# Ours, always last: public business details the site may show. Written here, never by the model.
+DETAILS = {
+    "id": "details",
+    "text": "Anything to show on your site? WhatsApp or phone, address, opening hours… (shown publicly)",
+    "options": [
+        {"value": "none", "label": "Nothing to add", "description": "The site leaves these details out."},
+        {"value": "later", "label": "I'll add them later", "description": "Send them in this chat any time."},
+    ],
+    "recommended": "none",
+    "allow_custom": True,
+}
 MAX_ANSWER_CHARS = 200
 # Never ask for these, even if the model does (docs/API.md, "Questions").
 _PERSONAL = re.compile(
@@ -55,8 +69,10 @@ def clean_questions(questions: list[Question]) -> list[dict]:
                 "allow_custom": bool(q.allow_custom),
             }
         )
-        if len(out) == MAX_QUESTIONS:
+        if len(out) == MAX_PLANNER_QUESTIONS:
             break
+    if out:
+        out.append({**DETAILS, "options": [dict(o) for o in DETAILS["options"]]})
     return out
 
 

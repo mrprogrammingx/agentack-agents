@@ -101,6 +101,12 @@ waiting when questions were turned off can still be answered. The page should ha
 questions when they come, and never wait for them. The Planner never asks for personal
 or secret data (no phone numbers, emails, addresses, passwords, payment or identity details).
 
+When there are questions, the last one is always the service's own, with `id` `details`: the business
+details the person wants **shown publicly on the site** (WhatsApp or phone, address, opening hours), with
+the options `none` ("Nothing to add", recommended) and `later`, and `allow_custom: true` for their own
+text (up to 200 characters). What they write there is used on the site as given. The Planner asks at
+most 2 questions of its own, so a stream still sends at most 3.
+
 When there are questions, the stream sends `chat`, `planning`, then `questions`, and **ends**. Nothing
 is built while the chat waits. The person then answers in the same chat:
 

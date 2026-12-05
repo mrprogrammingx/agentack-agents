@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from agent.questions import clean_questions, resolve_answers
+from agent.questions import DETAILS, clean_questions, resolve_answers
 from agent.schemas import MasterPlan, Question, Review, SiteFiles
 from tests.fakes import TEST_KEY, plan, review, site
 from tests.test_service import AUTH, Env, error_code, types
@@ -34,7 +34,8 @@ NAME_Q = q(
     "padaria_sol",
     allow_custom=True,
 )
-QUESTIONS = [NAME_Q, q()]
+QUESTIONS = [NAME_Q, q()]  # what the Planner writes
+ASKED = [*QUESTIONS, DETAILS]  # what the person is asked: ours comes last
 
 
 def ask(env, questions=QUESTIONS, **plan_overrides):
@@ -60,10 +61,10 @@ def env(tmp_path):
 
 def test_clean_questions_keeps_good_ones_and_fixes_the_recommendation():
     out = clean_questions([Question.model_validate(q(recommended="nonsense"))])
-    assert out == [{**q(), "recommended": "visit"}]  # an unknown recommendation becomes the first option
+    assert out == [{**q(), "recommended": "visit"}, DETAILS]  # an unknown recommendation becomes the first option
 
 
-def test_clean_questions_drops_bad_and_personal_ones_and_keeps_at_most_three():
+def test_clean_questions_drops_bad_and_personal_ones_keeps_two_and_adds_details():
     bad = [
         q("phone", "What is your phone number?"),  # personal data: never asked
         q("mail", "Which email should customers use?"),
@@ -75,7 +76,7 @@ def test_clean_questions_drops_bad_and_personal_ones_and_keeps_at_most_three():
     ]
     good = [q(f"q{i}", f"Question {i}?") for i in range(4)]
     out = clean_questions([Question.model_validate(x) for x in bad + good])
-    assert [x["id"] for x in out] == ["bad_id", "q0", "q1"]
+    assert [x["id"] for x in out] == ["bad_id", "q0", "details"]
 
 
 def test_clean_questions_cuts_option_texts():
@@ -86,7 +87,7 @@ def test_clean_questions_cuts_option_texts():
         {"value": "d", "label": "D", "description": ""},
         {"value": "e", "label": "E", "description": ""},
     ]
-    [out] = clean_questions([Question.model_validate(q(options=long_options, recommended="b"))])
+    out, _details = clean_questions([Question.model_validate(q(options=long_options, recommended="b"))])
     assert len(out["options"]) == 4
     first = out["options"][0]
     assert len(first["value"]) <= 60 and len(first["label"]) <= 60 and len(first["description"]) <= 160
@@ -112,14 +113,14 @@ def test_vague_request_gets_questions_and_the_stream_ends(env):
 
     assert resp.status_code == 200
     assert types(events) == ["chat", "planning", "questions"]
-    assert events[-1][1] == {"questions": QUESTIONS}
+    assert events[-1][1] == {"questions": ASKED}
     assert env.llm.schemas == ["PlanWithQuestions"]  # one Planner call, nothing built
     assert env.agentack.writes == []
 
     chat_id = events[0][1]["chat_id"]
     chat = env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()
-    assert chat["questions"] == QUESTIONS
-    assert chat["messages"][-1]["questions"] == QUESTIONS
+    assert chat["questions"] == ASKED
+    assert chat["messages"][-1]["questions"] == ASKED
     assert chat["build"] == {"running": False}  # never builds in the background while waiting
     listing = env.client.get("/v1/chats", headers=AUTH).json()["chats"]
     assert listing[0]["waiting_for_answers"] is True
@@ -173,7 +174,7 @@ def test_build_allowance_is_untouched_until_building_starts(tmp_path):
     resp, _ = answer(env, second, "skip", script=False)
     assert resp.status_code == 429 and error_code(resp) == "rate_limited"
     # The refused answer leaves the chat waiting, so it can be answered tomorrow.
-    assert env.client.get(f"/v1/chats/{second}", headers=AUTH).json()["questions"] == QUESTIONS
+    assert env.client.get(f"/v1/chats/{second}", headers=AUTH).json()["questions"] == ASKED
 
 
 def test_a_new_chat_is_refused_before_planning_when_the_allowance_is_gone(tmp_path):
@@ -235,7 +236,7 @@ def test_bad_answers(env, answers):
     chat_id = env.build("a website for my bakery")[1][0][1]["chat_id"]
     resp = env.client.post("/v1/build", json={"chat_id": chat_id, "answers": answers}, headers=AUTH)
     assert resp.status_code == 422 and error_code(resp) == "validation_error"
-    assert env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()["questions"] == QUESTIONS
+    assert env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()["questions"] == ASKED
 
 
 @pytest.mark.parametrize(

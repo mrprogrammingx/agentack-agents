@@ -193,6 +193,8 @@ def _run(
     }
     uploaded = {f.path for f in carry}
     allowed_urls = frozenset(re.findall(r"https://[^\s\"'<>)]+", request))
+    # What the person wrote, answers included: the facts a new site may state (numbers, addresses).
+    given = "\n".join([request, *(a["answer"] for a in answers or [] if a.get("own"))])
     shown = [f for f in current_files or [] if f.path not in new_paths] + image_files if current_files else None
 
     def do_review(attempt: _Attempt) -> Review:
@@ -231,7 +233,7 @@ def _run(
         found = checks.check_site(files, limits, allowed_urls)
         found += [
             i for i in quality.check_quality(
-                files, logos=logos, uploaded=uploaded, request=None if follow_up else request
+                files, logos=logos, uploaded=uploaded, request=None if follow_up else given
             ) if i not in found
         ]
         attempt = _Attempt(files, found, built, rounds)
