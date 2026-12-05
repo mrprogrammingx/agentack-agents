@@ -73,6 +73,8 @@ def check_quality(
         scan = _Scan()
         scan.feed(f.content)
         scan.close()
+        for kind in sorted(set(scan.empty_contact)):
+            add(f.path, f'has a "{kind}:" link with no address, a button that does nothing; remove it (the person gave none)')
         for src in scan.empty_imgs:
             add(f.path, f'an <img> has no picture ({src or "no src"}); use a real picture or remove the slot')
         for what in scan.empty_boxes:
@@ -114,6 +116,7 @@ class _Scan(HTMLParser):
         self.font_link = False
         self.stylesheets: list[str] = []
         self.hrefs: list[str] = []  # mailto: and tel: targets
+        self.empty_contact: list[str] = []  # mailto:/tel: links with no address: dead buttons
         self.styles: list[str] = []
         self.text = ""
         self._stack: list[dict] = []  # open elements: {"tag", "label", "filled"}
@@ -133,7 +136,10 @@ class _Scan(HTMLParser):
             elif href:
                 self.stylesheets.append(href)
         if tag == "a" and a.get("href", "").lower().startswith(("mailto:", "tel:")):
-            self.hrefs.append(a["href"].split(":", 1)[1].split("?", 1)[0])
+            target = a["href"].split(":", 1)[1].split("?", 1)[0].strip()
+            self.hrefs.append(target)
+            if not target:
+                self.empty_contact.append(a["href"].split(":", 1)[0].lower())
         if tag == "img":
             src = a.get("src", "")
             if not src or src == "#" or src.lower().startswith("data:,"):

@@ -124,3 +124,9 @@ def test_google_fonts_snippet_with_preconnect_passes():
 def test_notes_to_the_owner_are_placeholders():
     found = checks.check_site([SiteFile(path="index.html", content=html("<p>Note for store owner: Add your exact street address.</p>"), encoding="utf8")])
     assert any("placeholder" in i.detail for i in found)
+
+
+def test_contact_links_without_an_address_are_dead_buttons():
+    found = run('<a class="button" href="mailto:">Email us</a> <a href="tel:">Call us</a>')
+    assert any('"mailto:"' in d for d in found) and any('"tel:"' in d for d in found)
+    assert run('<a href="mailto:hi@sol.example">Email</a>') == []
