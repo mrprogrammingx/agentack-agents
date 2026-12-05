@@ -22,7 +22,9 @@ _PICTURE_WORD = re.compile(r"(?:^|[-_\s])(img|image|photo|picture|pic|thumb|thum
 _LOGO_WORD = re.compile(r"logo", re.I)
 _PLACEHOLDER_TEXT = re.compile(r"\b(?:image|photo|picture)\s+(?:placeholder|coming soon|here)\b", re.I)
 _COPYRIGHT_YEAR = re.compile(r"(?:©|&copy;|\(c\)|copyright)\s*(?:\d{4}\s*[-–]\s*)?(\d{4})", re.I)
-_PHONE = re.compile(r"(?<![\w.])\+?\(?\d[\d\s().-]{6,}\d(?![\w.])")
+# A phone number: digits with single separators between them. A space, dot or dash only counts when a
+# digit follows, so "+374 77114223. 03:00" stops at the full stop instead of swallowing the hours.
+_PHONE = re.compile(r"(?<![\w.])\+?\(?\d(?:\d|[()]|[ .\-/](?=[\d(]))+\d(?![\w])")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PRICE = re.compile(r"(?:[$€£¥]\s?\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s?(?:€|EUR|USD|GBP)\b)")
 # Messaging links that open the app with nobody to write to.
