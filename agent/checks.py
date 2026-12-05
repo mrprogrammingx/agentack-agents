@@ -108,7 +108,9 @@ _FORBIDDEN_JS = [
 _PLACEHOLDER = re.compile(
     r"lorem ipsum|dolor sit amet|\[(?:your|insert|add|company|business)\b[^\]\n]{0,40}\]"
     r"|\b(?:note for (?:the )?(?:store |shop |site )?owner|add your (?:exact |real |own )?"
-    r"(?:street |shop )?(?:address|phone|email|hours|opening hours|prices?|details))\b",
+    r"(?:street |shop )?(?:address|phone|email|hours|opening hours|prices?|details))\b"
+    r"|\b(?:number|address|email|phone|link)\b[^.<]{0,30}\bnot (?:yet )?(?:been )?"
+    r"(?:configured|set up|added|provided)\b",
     re.I,
 )
 _CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)""", re.I)
