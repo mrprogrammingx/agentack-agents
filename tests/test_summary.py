@@ -1,7 +1,7 @@
 """The honest summary (Milestone 5, feature 4): made_up, summary, suggestions. No network."""
 
 from agent.events import validate
-from agent.pipeline import Models, run_pipeline
+from agent.pipeline import OWN_PHOTOS, Models, run_pipeline, summary_event
 from agent.schemas import MadeUp, MasterPlan, Review, SiteFiles
 from tests.fakes import FakeAgenTack, FakeLLM, plan, review, site
 from tests.test_service import AUTH, Env, types
@@ -33,7 +33,10 @@ def test_summary_comes_right_before_published_and_keeps_the_builders_words():
     assert summary == {
         "text": "A two-page site for Padaria Sol. The name, hours and phone are made up.",
         "made_up": MADE_UP,
-        "suggestions": [{"label": "Add real shop details", "message": "Here are my real details: name, hours, phone."}],
+        "suggestions": [
+            {"label": "Add real shop details", "message": "Here are my real details: name, hours, phone."},
+            OWN_PHOTOS,
+        ],
     }
     assert validate("summary", summary) == []
 
@@ -57,14 +60,21 @@ def test_empty_summary_and_no_suggestions_get_honest_defaults():
     summary = next(e.data for e in events if e.type == "summary")
     assert summary["text"] == "Padaria Sol: 2 pages. Some details are made up; replace them with real ones."
     assert summary["suggestions"] == [
-        {"label": "Add real details", "message": "Here are my real details: Business name, Opening hours, Phone:"}
+        {"label": "Add real details", "message": "Here are my real details: Business name, Opening hours, Phone:"},
+        OWN_PHOTOS,
     ]
 
 
 def test_nothing_made_up_means_no_made_up_suggestion():
     events = run(FakeLLM([(MasterPlan, plan()), (SiteFiles, honest_site(made_up=[])), (Review, review())]))
     summary = next(e.data for e in events if e.type == "summary")
-    assert summary["made_up"] == [] and summary["suggestions"] == []
+    assert summary["made_up"] == [] and summary["suggestions"] == [OWN_PHOTOS]
+
+
+def test_own_photos_mean_no_photo_suggestion_and_follow_ups_get_none():
+    built = SiteFiles.model_validate(honest_site(made_up=[]))
+    assert summary_event(built, MasterPlan(), [], ask_photos=False)["suggestions"] == []
+    assert summary_event(built, MasterPlan(), [], ask_photos=True)["suggestions"] == [OWN_PHOTOS]
 
 
 def test_the_reviewer_sees_the_list_and_can_fail_an_incomplete_one():

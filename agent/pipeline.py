@@ -12,11 +12,12 @@ import re
 import threading
 import time
 import unicodedata
+from pathlib import Path
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from agent import checks
+from agent import autofix, checks, quality
 from agent.agents import builder, planner, reviewer
 from agent.events import clip, clip_list
 from agent.llm import LLMClient, LLMError
@@ -97,6 +98,7 @@ def run_pipeline(
     images: list | None = None,
     made_up: list[MadeUp] | None = None,
     before_build: Callable[[], str | None] | None = None,
+    stock=None,
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -105,7 +107,8 @@ def run_pipeline(
     keys) never sends a site name on create. `ask=True` (first message of a new chat) lets the
     Planner ask questions; `draft_plan` + `answers` continue after them. `images` are
     (SiteFile, ImageNote) pairs of the person's own images. `before_build` runs once planning is
-    done and before building; a code it returns ends the run with failed(code).
+    done and before building; a code it returns ends the run with failed(code). `stock` (a
+    `stock.Stock`) adds stock photos to a new site whose person sent no images.
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
     try:
@@ -115,7 +118,7 @@ def run_pipeline(
             return
         yield from _run(
             request, llms, agentack, models, site_id, current_files, allow_name, limits,
-            ask, draft_plan, answers, images or [], made_up, before_build,
+            ask, draft_plan, answers, images or [], made_up, before_build, stock,
         )
     except LLMError as exc:  # includes QuotaExhausted -> code "quota_exhausted"
         yield Event("failed", {"code": exc.code})
@@ -141,7 +144,7 @@ def make_llms(settings, transport=None) -> LLMs:
 
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
-    ask, draft_plan, answers, images, made_up, before_build,
+    ask, draft_plan, answers, images, made_up, before_build, stock=None,
 ) -> Iterator[Event]:
     follow_up = site_id is not None
 
@@ -164,13 +167,26 @@ def _run(
         return
     yield Event("plan", _plan_event(plan))
     name = site_name(plan.site_name) if allow_name and not follow_up else None
+    own_photos = any(n.role.strip().lower() != "logo" for _, n in images)
+    if stock is not None and not follow_up and not own_photos and plan.photo_queries:
+        with _timed("stock"):
+            images = [*images, *stock.photos(plan.photo_queries, limits, [f for f, _ in images])]
 
     # Binary files ride along unchanged: the site's current ones, replaced or joined by new images.
     image_files = [f for f, _ in images]
     notes = [n for _, n in images]
     new_paths = {f.path for f in image_files}
     carry = [f for f in current_files or [] if f.encoding == "base64" and f.path not in new_paths] + image_files
+    # The starter design system: every new site gets it; an existing site keeps it up to date if it has it.
+    if not follow_up or any(f.path == autofix.BASE_CSS for f in current_files or []):
+        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css()]
     carry_paths = {f.path for f in carry}
+    # Only the person's own uploads may be a logo; only https addresses they gave may load as pictures.
+    logos = quality.logo_paths(notes) | {
+        f.path for f in current_files or [] if f.encoding == "base64" and quality.is_logo_path(f.path)
+    }
+    uploaded = {f.path for f in carry}
+    allowed_urls = frozenset(re.findall(r"https://[^\s\"'<>)]+", request))
     shown = [f for f in current_files or [] if f.path not in new_paths] + image_files if current_files else None
 
     def do_review(attempt: _Attempt) -> Review:
@@ -198,10 +214,19 @@ def _run(
                 rounds,
             )
         files = [f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry
+        files, fixed = autofix.autofix(files, site_name=plan.site_name, logos=logos, uploaded=uploaded)
+        if fixed:
+            log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
         yield Event("preview", {"round": rounds}, files=files)
 
         yield Event("checking")
-        attempt = _Attempt(files, checks.check_site(files, limits), built, rounds)
+        found = checks.check_site(files, limits, allowed_urls)
+        found += [
+            i for i in quality.check_quality(
+                files, logos=logos, uploaded=uploaded, request=None if follow_up else request
+            ) if i not in found
+        ]
+        attempt = _Attempt(files, found, built, rounds)
         attempts.append(attempt)
         yield Event("checks", {"problems": clip_list(map(_issue_text, attempt.check_issues), 160, 5)})
         if not attempt.check_issues:
@@ -258,7 +283,7 @@ def _run(
                 continue
             raise
 
-        yield Event("summary", summary_event(chosen.built, plan, chosen.files))
+        yield Event("summary", summary_event(chosen.built, plan, chosen.files, ask_photos=not follow_up and not own_photos))
         yield Event("preview", {"url": result.url, "round": chosen.round})
         yield Event(
             "published",
@@ -266,6 +291,13 @@ def _run(
             files=chosen.files,
         )
         return
+
+
+def base_css() -> SiteFile:
+    return SiteFile(path=autofix.BASE_CSS, content=_BASE_CSS, encoding="utf8")
+
+
+_BASE_CSS = (Path(__file__).parent / "design" / "base.css").read_text(encoding="utf-8")
 
 
 def _build_streaming(call: Callable, round_: int):
@@ -309,7 +341,13 @@ def _review_event(attempt: _Attempt) -> dict:
     return {"issues": clip_list(map(_issue_text, attempt.review.issues), 160, 5), "round": attempt.round}
 
 
-def summary_event(built: SiteFiles, plan: MasterPlan, files: list[SiteFile]) -> dict:
+OWN_PHOTOS = {
+    "label": "Use my own photos",
+    "message": "I've attached my own photos and logo: please use them on the site.",
+}
+
+
+def summary_event(built: SiteFiles, plan: MasterPlan, files: list[SiteFile], *, ask_photos: bool = False) -> dict:
     """The honest summary: the Builder's words and made_up list, cut to the contract's limits."""
     made_up = []
     for m in built.made_up:
@@ -333,6 +371,9 @@ def summary_event(built: SiteFiles, plan: MasterPlan, files: list[SiteFile]) -> 
         suggestions.append(
             {"label": "Add real details", "message": clip("Here are my real details: " + ", ".join(kinds) + ": ", 200)}
         )
+    if ask_photos and OWN_PHOTOS["label"] not in {s["label"] for s in suggestions}:
+        # Real photos make the biggest difference: ask for them right after the most useful follow-up.
+        suggestions.insert(min(1, len(suggestions)), dict(OWN_PHOTOS))
     return {"text": text, "made_up": made_up, "suggestions": suggestions[:3]}
 
 

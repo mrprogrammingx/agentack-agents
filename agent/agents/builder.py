@@ -5,6 +5,7 @@ the path appears in the output (never the contents).
 """
 
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 from agent.checks import Limits
@@ -31,6 +32,7 @@ def build(
     parts = [
         f"## User request\n{request}",
         f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal'})}",
+        today_line(),
     ]
     if limits is not None:
         parts.append("## Account limits\n" + limits.describe())
@@ -82,3 +84,9 @@ def format_files(files: list[SiteFile]) -> str:
         else:
             out.append(f"=== {f.path} ===\n{f.content}")
     return "\n\n".join(out)
+
+
+def today_line(today: date | None = None) -> str:
+    """Today's date, so the copyright line never guesses the year."""
+    today = today or date.today()
+    return f"## Today\n{today.isoformat()} (the current year is {today.year})"

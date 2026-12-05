@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     # This service's public address, for draft preview links (e.g. https://build.example.com).
     # Empty: the address the request came in on (fine locally, wrong behind a tunnel).
     agent_public_url: str = ""
+    # Stock photos for new sites whose person sent none: Pixabay first, else Pexels. Both empty = none.
+    pixabay_api_key: SecretStr = SecretStr("")
+    pexels_api_key: SecretStr = SecretStr("")
 
     def llm_endpoint(self, role: str) -> tuple[str, str]:
         """(base_url, api_key) for one agent: its override if set, else the shared one."""

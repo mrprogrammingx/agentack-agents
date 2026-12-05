@@ -10,7 +10,7 @@ import hashlib
 import hmac
 import re
 
-from agent.checks import ALLOWED_EXTENSIONS, extension
+from agent.checks import PAID_EXTENSIONS, extension
 
 TOKEN_SECONDS = 30 * 60
 _TOKEN = re.compile(r"(?P<chat>[A-Za-z0-9_-]{1,100})\.(?P<round>\d{1,2})\.(?P<exp>\d{1,12})\.(?P<sig>[A-Za-z0-9_-]{43})")
@@ -24,11 +24,19 @@ CONTENT_TYPES = {
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
     "webp": "image/webp",
+    "gif": "image/gif",
+    "avif": "image/avif",
     "ico": "image/x-icon",
+    "woff2": "font/woff2",
+    "woff": "font/woff",
+    "ttf": "font/ttf",
+    "otf": "font/otf",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
     "txt": "text/plain; charset=utf-8",
     "json": "application/json",
 }
-assert set(CONTENT_TYPES) == ALLOWED_EXTENSIONS
+assert set(CONTENT_TYPES) == PAID_EXTENSIONS
 
 # Sec-Fetch-Dest values a draft may be fetched with: the frame itself and what a page inside it loads.
 # Anything else a browser sends ("document": opened in a tab of its own, "embed", "object", "frame",
@@ -60,7 +68,7 @@ def draft_path(path: str) -> str | None:
         path += "index.html"
     if any(segment in ("", ".", "..") or segment.startswith(".") for segment in path.split("/")):
         return None
-    return path if extension(path) in ALLOWED_EXTENSIONS else None
+    return path if extension(path) in PAID_EXTENSIONS else None
 
 
 def headers(path: str, allowed_origin: str) -> dict[str, str]:

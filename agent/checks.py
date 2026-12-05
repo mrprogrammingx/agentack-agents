@@ -8,7 +8,7 @@ import base64
 import binascii
 import posixpath
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
@@ -18,9 +18,15 @@ MAX_FILES = 100
 MAX_FILE_BYTES = 1024 * 1024
 MAX_PATH_BYTES = 1024
 MAX_SEGMENT_BYTES = 255
-ALLOWED_EXTENSIONS = {"html", "css", "js", "svg", "png", "jpg", "jpeg", "webp", "ico", "txt", "json"}
+# AgenTack's upload rules: fonts, GIF and AVIF on every site; short videos on paid (standard) sites only.
+MEDIA_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif", "avif", "ico", "woff2", "woff", "ttf", "otf"}
+VIDEO_EXTENSIONS = {"mp4", "webm"}
+ALLOWED_EXTENSIONS = {"html", "css", "js", "svg", "txt", "json"} | MEDIA_EXTENSIONS
+PAID_EXTENSIONS = ALLOWED_EXTENSIONS | VIDEO_EXTENSIONS
 TEXT_EXTENSIONS = {"html", "css", "js", "svg", "txt", "json"}
-TRIAL_EXTENSIONS = {"html", "css", "png", "jpg", "jpeg", "webp", "ico", "txt", "json"}
+TRIAL_EXTENSIONS = {"html", "css", "txt", "json"} | MEDIA_EXTENSIONS
+# Web-font stylesheets a page may load over https (<link rel="stylesheet"> or CSS @import).
+FONT_HOSTS = ("fonts.googleapis.com", "fonts.bunny.net")
 
 
 @dataclass(frozen=True)
@@ -72,11 +78,12 @@ ACCOUNT_LIMITS = Limits(
     extensions=frozenset(ALLOWED_EXTENSIONS),
     trial_rules=False,
 )
+PAID_LIMITS = replace(ACCOUNT_LIMITS, kind="paid", extensions=frozenset(PAID_EXTENSIONS))
 
 
 def limits_for(kind: str) -> Limits:
-    """Trial (guest) or account limits; an unknown kind gets the trial ones."""
-    return ACCOUNT_LIMITS if kind in ("kept", "standard") else TRIAL_LIMITS
+    """Trial (guest), free (kept) or paid (standard) limits; an unknown kind gets the trial ones."""
+    return {"kept": ACCOUNT_LIMITS, "standard": PAID_LIMITS}.get(kind, TRIAL_LIMITS)
 
 
 def file_bytes(f: SiteFile) -> int:
@@ -99,7 +106,10 @@ _FORBIDDEN_JS = [
     (re.compile(r"\bimport\s*\("), "uses dynamic import(); use classic scripts"),
 ]
 _PLACEHOLDER = re.compile(
-    r"lorem ipsum|dolor sit amet|\[(?:your|insert|add|company|business)\b[^\]\n]{0,40}\]", re.I
+    r"lorem ipsum|dolor sit amet|\[(?:your|insert|add|company|business)\b[^\]\n]{0,40}\]"
+    r"|\b(?:note for (?:the )?(?:store |shop |site )?owner|add your (?:exact |real |own )?"
+    r"(?:street |shop )?(?:address|phone|email|hours|opening hours|prices?|details))\b",
+    re.I,
 )
 _CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)""", re.I)
 _CSS_IMPORT = re.compile(r"""@import\s+(['"])(.*?)\1""", re.I)
@@ -110,8 +120,13 @@ def extension(path: str) -> str:
     return name.rsplit(".", 1)[-1].lower() if "." in name else ""
 
 
-def check_site(files: list[SiteFile], limits: Limits = ACCOUNT_LIMITS) -> list[Issue]:
-    """Return every problem found. An empty list means the files pass all code checks."""
+def check_site(
+    files: list[SiteFile], limits: Limits = ACCOUNT_LIMITS, allowed_urls: frozenset[str] = frozenset()
+) -> list[Issue]:
+    """Return every problem found. An empty list means the files pass all code checks.
+
+    `allowed_urls` are https addresses the person gave (pictures they may use); they may load.
+    """
     issues: list[Issue] = []
 
     def add(path: str, detail: str) -> None:
@@ -152,7 +167,7 @@ def check_site(files: list[SiteFile], limits: Limits = ACCOUNT_LIMITS) -> list[I
         if len(data) > limits.max_file_bytes:
             add(f.path, f"file is {len(data)} bytes; the maximum is {limits.max_file_bytes}")
         if f.encoding == "utf8" and extension(f.path) in TEXT_EXTENSIONS:
-            for detail in _content_problems(f, path_set, limits.trial_rules):
+            for detail in _content_problems(f, path_set, limits.trial_rules, allowed_urls):
                 add(f.path, detail)
     return issues
 
@@ -178,11 +193,16 @@ def path_problem(path: str, extensions=ALLOWED_EXTENSIONS) -> str | None:
     return None
 
 
-def _content_problems(f: SiteFile, paths: set[str], trial_rules: bool = False) -> list[str]:
+def _content_problems(
+    f: SiteFile, paths: set[str], trial_rules: bool = False, allowed_urls: frozenset[str] = frozenset()
+) -> list[str]:
     ext = extension(f.path)
     problems: list[str] = []
     if _PLACEHOLDER.search(f.content):
-        problems.append("contains placeholder text (lorem ipsum or [Your ...]); write real content")
+        problems.append(
+            'contains placeholder text (lorem ipsum, [Your ...] or a note like "Add your address"); '
+            "remove it: leave out what the person did not give"
+        )
 
     if ext == "html":
         scan = _HTMLScan()
@@ -198,13 +218,16 @@ def _content_problems(f: SiteFile, paths: set[str], trial_rules: bool = False) -
             for tag in sorted(scan.trial_tags):
                 problems.append(f"uses {tag}, which guest sites may not contain")
         for tag, attr, ref in scan.refs:
-            problems += _ref_problems(f.path, ref, paths, navigation=tag in _NAVIGATION_TAGS, where=f"<{tag} {attr}>")
+            problems += _ref_problems(
+                f.path, ref, paths, navigation=tag in _NAVIGATION_TAGS, where=f"<{tag} {attr}>",
+                stylesheet=(tag, attr) == ("link", "href"), allowed_urls=allowed_urls,
+            )
         for css in scan.styles:
-            problems += _css_problems(f.path, css, paths)
+            problems += _css_problems(f.path, css, paths, allowed_urls)
         for script in scan.scripts:
             problems += _js_problems(script)
     elif ext == "css":
-        problems += _css_problems(f.path, f.content, paths)
+        problems += _css_problems(f.path, f.content, paths, allowed_urls)
     elif ext == "js":
         problems += _js_problems(f.content)
     return problems
@@ -214,24 +237,41 @@ def _js_problems(code: str) -> list[str]:
     return [message for pattern, message in _FORBIDDEN_JS if pattern.search(code)]
 
 
-def _css_problems(base: str, css: str, paths: set[str]) -> list[str]:
-    refs = [m.group(2).strip() for m in _CSS_URL.finditer(css)]
-    refs += [m.group(2).strip() for m in _CSS_IMPORT.finditer(css)]
+def _css_problems(base: str, css: str, paths: set[str], allowed_urls: frozenset[str] = frozenset()) -> list[str]:
+    refs = [(m.group(2).strip(), False) for m in _CSS_URL.finditer(css)]
+    refs += [(m.group(2).strip(), True) for m in _CSS_IMPORT.finditer(css)]
     problems: list[str] = []
-    for ref in refs:
+    for ref, is_import in refs:
         if ref:
-            problems += _ref_problems(base, ref, paths, navigation=False, where="CSS url()")
+            problems += _ref_problems(
+                base, ref, paths, navigation=False, where="CSS @import" if is_import else "CSS url()",
+                stylesheet=True, allowed_urls=allowed_urls,
+            )
     return problems
 
 
-def _ref_problems(base: str, ref: str, paths: set[str], *, navigation: bool, where: str) -> list[str]:
+def _is_font_css(low: str) -> bool:
+    # The host itself too: Google Fonts' own snippet starts with <link rel="preconnect" href="https://fonts.googleapis.com">.
+    return any(
+        low == f"https://{host}" or low.startswith(f"https://{host}/")
+        for host in (*FONT_HOSTS, "fonts.gstatic.com")
+    )
+
+
+def _ref_problems(
+    base: str, ref: str, paths: set[str], *, navigation: bool, where: str,
+    stylesheet: bool = False, allowed_urls: frozenset[str] = frozenset(),
+) -> list[str]:
     low = ref.lower()
     if low.startswith(("#", "data:", "mailto:", "tel:", "sms:", "javascript:", "about:", "blob:")):
         return []
     if low.startswith(("http://", "https://", "//")):
-        if navigation:
+        if navigation or (stylesheet and _is_font_css(low)) or ref in allowed_urls:
             return []
-        return [f'{where} loads "{ref}" from the network; everything must be in the site (inline SVG or CSS)']
+        return [
+            f'{where} loads "{ref}" from the network; only web-font stylesheets from '
+            f'{" or ".join(FONT_HOSTS)} and pictures the person linked may load over https'
+        ]
     if re.match(r"^[a-z][a-z0-9+.-]*:", low):
         return []
     if low.startswith("/"):

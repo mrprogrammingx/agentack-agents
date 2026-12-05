@@ -157,7 +157,10 @@ def test_full_sequence_with_a_fix_round():
         ("preview", 2),
     ]
     checks = [e.data for e in events if e.type == "checks"]
-    assert checks[0]["problems"] == ["index.html: contains placeholder text (lorem ipsum or [Your ...]); write real content"]
+    assert checks[0]["problems"] == [
+        'index.html: contains placeholder text (lorem ipsum, [Your ...] or a note like "Add your address"); '
+        "remove it: leave out what the person did not give"
+    ]
     assert checks[1] == checks[2] == {"problems": []}
     reviews = [e.data for e in events if e.type == "review"]
     assert reviews == [{"issues": ["index.html: Hours are missing"], "round": 1}, {"issues": [], "round": 2}]

@@ -23,13 +23,17 @@ class MasterPlan(BaseModel):
     language: str = Field(default="en", description="Language of the site content, e.g. en, pt")
     tone: str = ""
     color_palette: list[str] = Field(default_factory=list, description='e.g. "background #fdf8f3"')
-    typography: str = Field(default="", description="System font stacks only; no web fonts")
+    typography: str = Field(default="", description="Two web fonts (Google Fonts or Bunny Fonts): one for headings, one for text")
     pages: list[PagePlan] = Field(default_factory=list)
-    shared_files: list[str] = Field(default_factory=list, description="e.g. styles.css, script.js, logo.svg")
+    shared_files: list[str] = Field(default_factory=list, description="e.g. styles.css, script.js (never a logo file)")
     must_include: list[str] = Field(
         default_factory=list, description="Concrete things the user asked for that the site must contain"
     )
-    content_notes: str = Field(default="", description="Specific facts, names, prices, hours to use")
+    content_notes: str = Field(default="", description="Facts the person gave; what is missing, never invented")
+    photo_queries: list[str] = Field(
+        default_factory=list,
+        description="Up to 3 short English stock-photo searches for a new site without the person's own photos",
+    )
 
 
 class Option(BaseModel):
