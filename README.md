@@ -68,6 +68,7 @@ agent/
   preview.py      signed draft-preview tokens and the headers drafts are served with
   agents/         planner.py, builder.py, reviewer.py and their prompts/*.md
   checks.py       local copy of AgenTack's upload rules (per kind) + external-URL and broken-link checks
+  quality.py      final check before publishing: empty picture slots, logos not uploaded, wrong year, no web font
   publisher.py    AgenTack API client: verify_key, create_site, replace_site, rename_site
   pipeline.py     orchestrator, yields events
   cli.py          command-line entry point
@@ -95,6 +96,7 @@ cp .env.example .env   # then fill in the values
 | `LLM_MODEL_PLANNER`, `LLM_MODEL_BUILDER`, `LLM_MODEL_REVIEWER` | model name for each agent |
 | `LLM_TIMEOUT_SECONDS` | per-request timeout, default 180 |
 | `LLM_STRUCTURED_OUTPUT` | `json_schema` (default), `json_object` or `none`; `json_schema` falls back automatically if the provider rejects it |
+| `PIXABAY_API_KEY`, `PEXELS_API_KEY` | optional; stock photos for new sites whose person sent no photos of their own (Pixabay first). Empty = none |
 
 Switching LLM providers is a config change only: point `LLM_BASE_URL`, `LLM_API_KEY` and the model names at any
 OpenAI-compatible endpoint (for example Gemini's OpenAI-compatible endpoint, from Google's documentation).
@@ -254,7 +256,8 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
 - **Drafts:** the latest build round's files of each chat, until it is published, refused, replaced by a
   newer round or the chat is deleted. Preview tokens are not stored (they are signed).
 - **Images:** only as cleaned WebP files of the site (no EXIF, no GPS, no other metadata). The original
-  uploads are never stored or logged.
+  uploads are never stored or logged. Stock photos: only the Planner's short search words go to Pixabay or Pexels
+  (never the request or anything about the person); the photos are cleaned and saved in the site the same way.
 - **Usage counters:** builds per account hash, builds per IP hash (HMAC-SHA256 with `AGENT_IP_HASH_SALT`),
   plans (first messages of new chats) per account and per IP hash, and LLM calls per UTC day. Daily counters are deleted after two days. Guest lifetime counters are kept.
 - **Retention:** chats not updated for `AGENT_CHAT_RETENTION_DAYS` (default 30) days are deleted, at startup

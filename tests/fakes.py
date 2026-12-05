@@ -178,11 +178,15 @@ def _validate(body, allow_name: bool = False) -> str | None:
 
 # ---- canned agent outputs --------------------------------------------------------------------
 
+FONTS = "https://fonts.googleapis.com/css2?family=Fraunces:wght@700&family=Inter:wght@400&display=swap"
+
+
 def page(title: str, body: str, links: str = '<a href="index.html">Home</a> <a href="about.html">About</a>') -> str:
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{title}</title><link rel="stylesheet" href="styles.css"></head>'
+        f'<title>{title}</title><link rel="stylesheet" href="{FONTS}">'
+        '<link rel="stylesheet" href="styles.css"></head>'
         f"<body><header><nav>{links}</nav></header><main><h1>{title}</h1>{body}</main>"
         '<script src="script.js" defer></script></body></html>'
     )
@@ -194,7 +198,7 @@ def site(marker: str = "Fresh bread daily") -> dict:
         "files": [
             {"path": "index.html", "content": page("Padaria Sol", f"<p>{marker}</p>"), "encoding": "utf8"},
             {"path": "about.html", "content": page("About us", "<p>Since 1987.</p>"), "encoding": "utf8"},
-            {"path": "styles.css", "content": "body{font-family:system-ui;margin:0}", "encoding": "utf8"},
+            {"path": "styles.css", "content": "body{font-family:Inter,system-ui;margin:0}", "encoding": "utf8"},
             {"path": "script.js", "content": "document.documentElement.classList.add('js');", "encoding": "utf8"},
         ]
     }

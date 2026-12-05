@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from agent.agents.builder import format_files
+from agent.agents.builder import format_files, today_line
 from agent.schemas import MadeUp, MasterPlan, Review, SiteFile
 
 PROMPT = (Path(__file__).parent / "prompts" / "reviewer.md").read_text(encoding="utf-8")
@@ -23,6 +23,7 @@ def review(
     parts = [
         f"## User request ({kind})\n{request}",
         f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal'})}",
+        today_line(),
         f"## Site files\n{format_files(files)}",
         "## What the Builder says it made up\n"
         + ("\n".join(f"- {m.what}: {m.value}" for m in made_up) if made_up else "(nothing)"),

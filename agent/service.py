@@ -36,6 +36,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from agent import checks, events, limits, preview
 from agent.config import Settings, load_service_settings
 from agent.images import ImageError, ImageNote, prepare_images
+from agent.stock import from_settings as stock_from_settings
 from agent.pipeline import Event, LLMs, Models, make_llms, rename_request, run_pipeline
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.questions import answers_text, resolve_answers
@@ -199,6 +200,7 @@ def create_app(
     store = Store(Path(settings.agent_data_dir) / DB_FILE)
     llms = llms or make_llms(settings)
     models = Models(settings.llm_model_planner, settings.llm_model_builder, settings.llm_model_reviewer)
+    stock = stock_from_settings(settings)
     builds = _Builds(settings.agent_max_concurrent_builds)
     hash_secret = settings.agent_hash_secret.get_secret_value()
     ip_salt = settings.agent_ip_hash_salt.get_secret_value()
@@ -566,6 +568,7 @@ def create_app(
                 images=job["images"],
                 made_up=job["made_up"],
                 before_build=job["before_build"],
+                stock=stock,
             )
             for event in pipeline_events:
                 if event.type == "preview" and "url" not in event.data:

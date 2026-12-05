@@ -6,8 +6,9 @@ import logging
 import sys
 from pathlib import Path
 
-from agent.checks import ALLOWED_EXTENSIONS, TEXT_EXTENSIONS, extension, limits_for
+from agent.checks import PAID_EXTENSIONS, TEXT_EXTENSIONS, extension, limits_for
 from agent.config import Settings
+from agent.stock import from_settings as stock_from_settings
 from agent.pipeline import Event, Models, make_llms, rename_request, run_pipeline
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.schemas import SiteFile
@@ -56,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         current_files=current,
         allow_name=account.get("kind") != "trial",  # trial keys can't choose a site name
         limits=limits_for(account.get("kind")),
+        stock=stock_from_settings(settings),
     ):
         if line := format_event(event):
             print(line, flush=True)
@@ -107,7 +109,7 @@ def read_site_dir(root: Path) -> list[SiteFile]:
         if not path.is_file() or any(part.startswith(".") for part in rel.split("/")):
             continue
         ext = extension(rel)
-        if ext not in ALLOWED_EXTENSIONS:
+        if ext not in PAID_EXTENSIONS:
             continue
         if ext in TEXT_EXTENSIONS:
             files.append(SiteFile(path=rel, content=path.read_text(encoding="utf-8")))

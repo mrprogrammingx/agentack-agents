@@ -1,0 +1,223 @@
+"""The final check before publishing (no LLM): things that make a site look unfinished or wrong.
+
+- empty boxes where a picture should be (an <img> without a source, an empty "photo" box);
+- a logo the person did not upload (any logo file, <img> or inline SVG marked as a logo);
+- a copyright year other than the current one;
+- a page without a real typeface (a web-font stylesheet, or @font-face with the site's own font files);
+- on a new site, a phone number, email address or price that is not in the person's request (made up).
+
+Problems come back as Issues (category "quality") that go to the Builder in a fix round, like the code checks.
+"""
+
+import re
+from datetime import date
+from html.parser import HTMLParser
+
+from agent.checks import FONT_HOSTS, extension, resolve
+from agent.schemas import Issue, SiteFile
+
+FONT_FILE_EXTENSIONS = {"woff2", "woff", "ttf", "otf"}
+_PICTURE_WORD = re.compile(r"(?:^|[-_\s])(img|image|photo|picture|pic|thumb|thumbnail|placeholder|media)(?:$|[-_\s])", re.I)
+_LOGO_WORD = re.compile(r"logo", re.I)
+_PLACEHOLDER_TEXT = re.compile(r"\b(?:image|photo|picture)\s+(?:placeholder|coming soon|here)\b", re.I)
+_COPYRIGHT_YEAR = re.compile(r"(?:©|&copy;|\(c\)|copyright)\s*(?:\d{4}\s*[-–]\s*)?(\d{4})", re.I)
+_PHONE = re.compile(r"(?<![\w.])\+?\(?\d[\d\s().-]{6,}\d(?![\w.])")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PRICE = re.compile(r"(?:[$€£¥]\s?\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s?(?:€|EUR|USD|GBP)\b)")
+_FONT_FACE = re.compile(r"@font-face\s*{[^}]*}", re.I | re.S)
+_IMPORT_FONT = re.compile(r"@import\s+(?:url\()?\s*['\"]?https://(?:%s)/" % "|".join(map(re.escape, FONT_HOSTS)), re.I)
+# Elements that may hold nothing and still be fine.
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+_CONTENT_TAGS = {"img", "picture", "video", "canvas", "iframe", "object"}
+_SHAPES = {"path", "circle", "ellipse", "rect", "polygon", "polyline", "line", "image", "text"}
+# A picture slot holding an SVG with this few shapes shows a blob, not a picture (icons are smaller).
+MIN_ILLUSTRATION_SHAPES = 6
+ICON_MAX_SIDE = 64
+
+
+def logo_paths(images: list) -> set[str]:
+    """Paths of the images the person uploaded as their logo (ImageNote objects)."""
+    return {n.path for n in images or [] if n.role.strip().lower() == "logo"}
+
+
+def is_logo_path(path: str) -> bool:
+    """An uploaded file kept from an earlier build whose name says it is a logo."""
+    return bool(_LOGO_WORD.search(path.rsplit("/", 1)[-1]))
+
+
+def check_quality(
+    files: list[SiteFile], *, logos: set[str] = frozenset(), uploaded: set[str] = frozenset(),
+    today: date | None = None, request: str | None = None,
+) -> list[Issue]:
+    """`logos`: paths the person uploaded as their logo; `uploaded`: all their uploaded image paths.
+    `request`: everything the person wrote, for a new site; facts the site states must come from it.
+    """
+    year = (today or date.today()).year
+    issues: list[Issue] = []
+
+    def add(path: str, detail: str) -> None:
+        issue = Issue(category="quality", path=path, detail=detail)
+        if issue not in issues:
+            issues.append(issue)
+
+    css = {f.path: f.content for f in files if f.encoding == "utf8" and extension(f.path) == "css"}
+    paths = {f.path for f in files}
+    has_font_files = any(extension(p) in FONT_FILE_EXTENSIONS for p in paths)
+
+    for f in files:
+        name = f.path.rsplit("/", 1)[-1]
+        if _LOGO_WORD.search(name) and f.path not in logos and f.path not in uploaded:
+            add(f.path, "a logo file the person did not upload; remove it and set the site's name in type instead")
+        if f.encoding != "utf8" or extension(f.path) != "html":
+            continue
+        scan = _Scan()
+        scan.feed(f.content)
+        scan.close()
+        for src in scan.empty_imgs:
+            add(f.path, f'an <img> has no picture ({src or "no src"}); use a real picture or remove the slot')
+        for what in scan.empty_boxes:
+            add(f.path, f"{what} is an empty box where a picture should be; put a real picture or icon in it, or remove it")
+        if _PLACEHOLDER_TEXT.search(scan.text):
+            add(f.path, 'says "image placeholder" or similar; use a real picture or remove the slot')
+        for ref in scan.logo_imgs:
+            target = resolve(f.path, ref)
+            if target not in logos:
+                add(f.path, f'shows "{ref}" as a logo, but the person uploaded no such logo; set the name in type')
+        if scan.logo_svgs:
+            add(f.path, "draws a logo with inline SVG; show only the person's own uploaded logo, or the name in type")
+        for found in {int(m.group(1)) for m in _COPYRIGHT_YEAR.finditer(scan.text)}:
+            if found != year:
+                add(f.path, f"the copyright line says {found}; use {year} or leave the year out")
+        if request is not None:
+            for kind, found in _made_up_facts(scan.text + " " + " ".join(scan.hrefs), request):
+                add(f.path, f'shows the {kind} "{found}", which the person did not give; remove it (do not invent it)')
+        linked_css = [css.get(resolve(f.path, ref) or "", "") for ref in scan.stylesheets]
+        all_css = "\n".join([*scan.styles, *linked_css])
+        web_font = scan.font_link or _IMPORT_FONT.search(all_css)
+        own_font = has_font_files and _FONT_FACE.search(all_css)
+        if not (web_font or own_font):
+            add(
+                f.path,
+                "uses no real typeface; add a <link> to Google Fonts or Bunny Fonts (one font for headings, "
+                "one for text) and use them in the CSS",
+            )
+    return issues
+
+
+class _Scan(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.empty_imgs: list[str] = []
+        self.empty_boxes: list[str] = []
+        self.logo_imgs: list[str] = []
+        self.logo_svgs = False
+        self.font_link = False
+        self.stylesheets: list[str] = []
+        self.hrefs: list[str] = []  # mailto: and tel: targets
+        self.styles: list[str] = []
+        self.text = ""
+        self._stack: list[dict] = []  # open elements: {"tag", "label", "filled"}
+        self._in_style = False
+        self._skip = 0  # inside <script>/<style>/<svg>: no text counted
+        self._svg: dict | None = None  # the outermost open <svg>: its size and shape count
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        a = {k.lower(): (v or "").strip() for k, v in attrs}
+        if a.get("style"):
+            self.styles.append(a["style"])
+        marks = " ".join([a.get("class", ""), a.get("id", "")])
+        if tag == "link" and "stylesheet" in a.get("rel", "").lower():
+            href = a.get("href", "")
+            if any(href.lower().startswith(f"https://{h}/") for h in FONT_HOSTS):
+                self.font_link = True
+            elif href:
+                self.stylesheets.append(href)
+        if tag == "a" and a.get("href", "").lower().startswith(("mailto:", "tel:")):
+            self.hrefs.append(a["href"].split(":", 1)[1].split("?", 1)[0])
+        if tag == "img":
+            src = a.get("src", "")
+            if not src or src == "#" or src.lower().startswith("data:,"):
+                self.empty_imgs.append(src)
+            if _LOGO_WORD.search(" ".join([src, a.get("alt", ""), marks])):
+                self.logo_imgs.append(src)
+        if tag == "svg" and _LOGO_WORD.search(" ".join([marks, a.get("aria-label", "")])):
+            self.logo_svgs = True
+        if tag == "svg" and self._svg is None:
+            self._svg = {"shapes": 0, "icon": _is_icon(a), "depth": len(self._stack)}
+        elif self._svg is not None and tag in _SHAPES:
+            self._svg["shapes"] += 1
+        if tag in _CONTENT_TAGS:
+            for el in self._stack:
+                el["filled"] = True
+        if tag == "style":
+            self._in_style = True
+        if tag in ("script", "style", "svg"):
+            self._skip += 1
+        if tag not in _VOID:
+            label = f'<{tag} class="{a.get("class", "")}">' if _PICTURE_WORD.search(marks) else ""
+            # A box whose picture is a CSS background (inline style) is not empty.
+            filled = "url(" in a.get("style", "").lower()
+            self._stack.append({"tag": tag, "label": label, "filled": filled})
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "style":
+            self._in_style = False
+        if tag in ("script", "style", "svg") and self._skip:
+            self._skip -= 1
+        if tag == "svg" and self._svg is not None and len(self._stack) - 1 == self._svg["depth"]:
+            svg, self._svg = self._svg, None
+            if svg["icon"] or svg["shapes"] >= MIN_ILLUSTRATION_SHAPES:
+                for el in self._stack:
+                    el["filled"] = True
+        while self._stack:
+            el = self._stack.pop()
+            if el["label"] and not el["filled"]:
+                self.empty_boxes.append(el["label"])
+            if el["filled"] and el["tag"] != "svg":
+                for parent in self._stack:
+                    parent["filled"] = True
+            if el["tag"] == tag:
+                break
+
+    def handle_data(self, data: str) -> None:
+        if self._in_style:
+            self.styles.append(data)
+            return
+        if self._skip:
+            return
+        self.text += data + " "
+        if data.strip():
+            for el in self._stack:
+                el["filled"] = True
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"\D", "", text)
+
+
+def _made_up_facts(text: str, request: str) -> list[tuple[str, str]]:
+    """Phone numbers, emails and prices on the page that the request does not contain."""
+    out: list[tuple[str, str]] = []
+    request_low, request_digits = request.lower(), _digits(request)
+    for m in _EMAIL.finditer(text):
+        if m.group(0).lower() not in request_low:
+            out.append(("email address", m.group(0)))
+    for m in _PHONE.finditer(text):
+        digits = _digits(m.group(0))
+        # 7+ digits and not a year range like 2020-2026; the request may format it differently or
+        # leave out the country code (the last 10 digits are compared).
+        if len(digits) >= 7 and not re.fullmatch(r"(19|20)\d{2}(19|20)\d{2}", digits) and digits[-10:] not in request_digits:
+            out.append(("phone number", m.group(0).strip()))
+    for m in _PRICE.finditer(text):
+        if _digits(m.group(0)) not in request_digits:
+            out.append(("price", m.group(0).strip()))
+    return list(dict.fromkeys(out))
+
+
+def _is_icon(a: dict) -> bool:
+    """A small SVG (width or height at most ICON_MAX_SIDE px) is an icon, not a stand-in picture."""
+    for key in ("width", "height"):
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)(?:px)?", a.get(key, ""))
+        if m and float(m.group(1)) <= ICON_MAX_SIDE:
+            return True
+    return False

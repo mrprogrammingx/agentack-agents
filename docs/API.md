@@ -426,8 +426,8 @@ https://build.example.com/preview/<token>/index.html
   `X-Robots-Tag: noindex, nofollow`; `Cache-Control: no-store`; `X-Content-Type-Options: nosniff`;
   `Referrer-Policy: no-referrer`.
 - **Paths:** `{path}` is a file of the draft; an empty path or one ending in `/` means `index.html`
-  in that folder. Only AgenTack's extensions are served (`html css js svg png jpg jpeg webp ico txt
-  json`); anything else is `404`.
+  in that folder. Only AgenTack's extensions are served (`html css js svg png jpg jpeg webp gif avif
+  ico woff2 woff ttf otf mp4 webm txt json`); anything else is `404`.
 - **Refusals:** when the Planner or the Reviewer refuses, the chat's draft is deleted at once and
   every token for it stops working.
 - **After publishing**, the draft is deleted and the last `preview` carries the live site's URL

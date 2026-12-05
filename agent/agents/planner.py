@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from agent.agents.builder import today_line
 from agent.questions import clean_questions
 from agent.schemas import MasterPlan, PlanWithQuestions, SiteFile
 
@@ -34,6 +35,7 @@ def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]
     content = "\n\n".join(
         [
             f"## User request\n{request}",
+            today_line(),
             f"## Your draft plan\n{draft.model_dump_json(indent=2)}",
             "## The person's answers to your questions\n" + "\n".join(lines),
             "## Task\nUpdate the draft plan so it follows every answer (names, goal, style) and return the "
@@ -45,7 +47,7 @@ def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]
 
 
 def _request_parts(request: str, current_files: list[SiteFile] | None) -> str:
-    parts = [f"## User request\n{request}"]
+    parts = [f"## User request\n{request}", today_line()]
     if current_files:
         listing = "\n".join(f"- {f.path}" for f in current_files)
         parts.append(f"## Existing site: current files\n{listing}")
