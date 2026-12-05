@@ -130,3 +130,11 @@ def test_contact_links_without_an_address_are_dead_buttons():
     found = run('<a class="button" href="mailto:">Email us</a> <a href="tel:">Call us</a>')
     assert any('"mailto:"' in d for d in found) and any('"tel:"' in d for d in found)
     assert run('<a href="mailto:hi@sol.example">Email</a>') == []
+
+
+def test_a_given_number_followed_by_a_full_stop_and_hours_is_not_made_up():
+    request = "Flower shop in Yerevan. WhatsApp +374 77114223, open 9:00-20:00"
+    for body in ("<p>WhatsApp +374 77114223. 09:00–20:00</p>", "<p>Call +374 77114223.</p>",
+                 '<a href="https://wa.me/37477114223">+374 77 114 223</a>', "<p>(+374) 77-114-223</p>"):
+        assert facts(body, request) == [], body
+    assert any("phone number" in d for d in facts("<p>Call +374 77 999 000.</p>", request))
