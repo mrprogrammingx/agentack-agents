@@ -14,6 +14,7 @@ from datetime import date
 from html.parser import HTMLParser
 
 from agent.checks import FONT_HOSTS, extension, resolve
+from agent.design.icons import ICONS
 from agent.schemas import Issue, SiteFile
 
 FONT_FILE_EXTENSIONS = {"woff2", "woff", "ttf", "otf"}
@@ -24,6 +25,12 @@ _COPYRIGHT_YEAR = re.compile(r"(?:©|&copy;|\(c\)|copyright)\s*(?:\d{4}\s*[-–]
 _PHONE = re.compile(r"(?<![\w.])\+?\(?\d[\d\s().-]{6,}\d(?![\w.])")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PRICE = re.compile(r"(?:[$€£¥]\s?\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s?(?:€|EUR|USD|GBP)\b)")
+# Messaging links that open the app with nobody to write to.
+_DEAD_MESSAGING = re.compile(
+    r"^https?://(?:wa\.me/?(?:\?.*)?$|(?:api|web)\.whatsapp\.com/?(?:send/?)?(?:\?(?!.*phone=\d).*)?$"
+    r"|(?:www\.)?whatsapp\.com/?$|t\.me/?$|m\.me/?$)",
+    re.I,
+)
 _FONT_FACE = re.compile(r"@font-face\s*{[^}]*}", re.I | re.S)
 _IMPORT_FONT = re.compile(r"@import\s+(?:url\()?\s*['\"]?https://(?:%s)/" % "|".join(map(re.escape, FONT_HOSTS)), re.I)
 # Elements that may hold nothing and still be fine.
@@ -75,6 +82,14 @@ def check_quality(
         scan.close()
         for kind in sorted(set(scan.empty_contact)):
             add(f.path, f'has a "{kind}:" link with no address, a button that does nothing; remove it (the person gave none)')
+        for href in sorted(set(scan.dead_messaging)):
+            add(f.path, f'links to "{href}" with no number, which opens the app with nobody to write to; '
+                "remove it (the person gave no number)")
+        missing = sorted({name for name in scan.icons if name not in ICONS})
+        if missing:
+            shown = ", ".join(n or "(no name: drawn by hand)" for n in missing)
+            add(f.path, f"icons not from the icon set: {shown}; use <span class=\"icon\" data-icon=\"NAME\"></span> "
+                f"with one of: {', '.join(sorted(ICONS))}")
         for src in scan.empty_imgs:
             add(f.path, f'an <img> has no picture ({src or "no src"}); use a real picture or remove the slot')
         for what in scan.empty_boxes:
@@ -117,6 +132,8 @@ class _Scan(HTMLParser):
         self.stylesheets: list[str] = []
         self.hrefs: list[str] = []  # mailto: and tel: targets
         self.empty_contact: list[str] = []  # mailto:/tel: links with no address: dead buttons
+        self.dead_messaging: list[str] = []  # WhatsApp/Telegram links with no number or name
+        self.icons: list[str] = []  # data-icon names of .icon elements ("" = the model drew its own)
         self.styles: list[str] = []
         self.text = ""
         self._stack: list[dict] = []  # open elements: {"tag", "label", "filled"}
@@ -140,6 +157,10 @@ class _Scan(HTMLParser):
             self.hrefs.append(target)
             if not target:
                 self.empty_contact.append(a["href"].split(":", 1)[0].lower())
+        if tag == "a" and _DEAD_MESSAGING.match(a.get("href", "")):
+            self.dead_messaging.append(a["href"])
+        if tag in ("span", "div", "i") and "icon" in a.get("class", "").split():
+            self.icons.append(a.get("data-icon", "").strip().lower())
         if tag == "img":
             src = a.get("src", "")
             if not src or src == "#" or src.lower().startswith("data:,"):

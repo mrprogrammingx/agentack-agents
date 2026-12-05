@@ -3,7 +3,8 @@
 - a copyright year that isn't this year becomes this year;
 - a logo the person did not upload: the file is removed, an <img> showing it becomes the name in type;
 - a page without a web font gets a Google Fonts <link> for the fonts its CSS already names
-  (the base.css defaults if it names none).
+  (the base.css defaults if it names none);
+- <span class="icon" data-icon="NAME"> gets that icon from our set (agent/design/icons.py).
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
@@ -12,6 +13,7 @@ from datetime import date
 from urllib.parse import quote_plus
 
 from agent.checks import FONT_HOSTS, extension, resolve
+from agent.design.icons import svg as icon_svg
 from agent.quality import _LOGO_WORD
 from agent.schemas import SiteFile
 
@@ -27,6 +29,10 @@ _IMG = re.compile(r"<img\b[^>]*>", re.I)
 _ATTR = re.compile(r"""\b(src|alt|class|id)\s*=\s*(["'])(.*?)\2""", re.I | re.S)
 _FONT_VAR = re.compile(r"--font-(?:heading|body)\s*:\s*([^;}{]+)", re.I)
 _FONT_FAMILY = re.compile(r"font-family\s*:\s*([^;}{]+)", re.I)
+# An element carrying data-icon="NAME", with whatever the model put inside it (no nested span/div/i).
+_ICON_EL = re.compile(
+    r"""<(span|div|i)\b([^>]*\bdata-icon\s*=\s*["']([a-z0-9-]+)["'][^>]*)>(.*?)</\1>""", re.I | re.S
+)
 _HAS_FONT_LINK = re.compile(r"<link\b[^>]*https://(?:%s)/" % "|".join(map(re.escape, FONT_HOSTS)), re.I)
 
 
@@ -57,6 +63,10 @@ def autofix(
         html = _IMG.sub(lambda m: _logo_img(m.group(0), f.path, logos, site_name), html)
         if html != before:
             notes.append("replaced a logo the person did not upload with the name")
+        before = html
+        html = _ICON_EL.sub(_fill_icon, html)
+        if html != before:
+            notes.append("drew the icons from our set")
         if not _HAS_FONT_LINK.search(html) and "</head>" in html.lower():
             link = f'<link rel="stylesheet" href="{font_link(fonts)}">'
             html = re.sub(r"</head>", link + "</head>", html, count=1, flags=re.I)
@@ -95,6 +105,19 @@ def _use_default_fonts(files: list[SiteFile]) -> list[SiteFile]:
             f = f.model_copy(update={"content": f.content + rule})
         out.append(f)
     return out
+
+
+def _fill_icon(m: re.Match) -> str:
+    tag, attrs, name = m.group(1), m.group(2), m.group(3).lower()
+    drawn = icon_svg(name)
+    if drawn is None:
+        return m.group(0)  # an unknown name: quality.check_quality reports it
+    classes = re.search(r"""\bclass\s*=\s*(["'])(.*?)\1""", attrs, re.I | re.S)
+    if classes is None:
+        attrs += ' class="icon"'
+    elif "icon" not in classes.group(2).split():
+        attrs = attrs[: classes.start(2)] + "icon " + attrs[classes.start(2):]
+    return f"<{tag}{attrs}>{drawn}</{tag}>"
 
 
 def _logo_img(tag: str, page: str, logos: set[str], site_name: str) -> str:
