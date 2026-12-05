@@ -4,7 +4,9 @@
 - a logo the person did not upload: the file is removed, an <img> showing it becomes the name in type;
 - a page without a web font gets a Google Fonts <link> for the fonts its CSS already names
   (the base.css defaults if it names none);
-- <span class="icon" data-icon="NAME"> gets that icon from our set (agent/design/icons.py).
+- <span class="icon" data-icon="NAME"> gets that icon from our set (agent/design/icons.py);
+- fonts follow the site's language: a font without its letters (Fraunces on a Persian site) is
+  swapped for the script's pair from agent/design/fonts.py, and right-to-left pages get dir="rtl".
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
@@ -13,12 +15,12 @@ from datetime import date
 from urllib.parse import quote_plus
 
 from agent.checks import FONT_HOSTS, extension, resolve
+from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
 from agent.quality import _LOGO_WORD
 from agent.schemas import SiteFile
 
 BASE_CSS = "base.css"
-DEFAULT_FONTS = ("Fraunces", "Inter")
 _GENERIC = {
     "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif", "ui-serif",
     "ui-monospace", "-apple-system", "blinkmacsystemfont", "segoe ui", "roboto", "helvetica", "helvetica neue",
@@ -33,11 +35,13 @@ _FONT_FAMILY = re.compile(r"font-family\s*:\s*([^;}{]+)", re.I)
 _ICON_EL = re.compile(
     r"""<(span|div|i)\b([^>]*\bdata-icon\s*=\s*["']([a-z0-9-]+)["'][^>]*)>(.*?)</\1>""", re.I | re.S
 )
+_FONT_LINK_TAG = re.compile(r"<link\b[^>]*https://(?:%s)/[^>]*>" % "|".join(map(re.escape, FONT_HOSTS)), re.I)
 _HAS_FONT_LINK = re.compile(r"<link\b[^>]*https://(?:%s)/" % "|".join(map(re.escape, FONT_HOSTS)), re.I)
 
 
 def autofix(
-    files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None
+    files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
+    language: str = "en",
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log)."""
     year = (today or date.today()).year
@@ -50,7 +54,14 @@ def autofix(
         notes.append("removed logo files the person did not upload")
     kept = [f for f in files if f.path not in removed]
     css_text = "\n".join(f.content for f in kept if f.encoding == "utf8" and extension(f.path) == "css")
+    script = script_for(language)
     fonts = _named_fonts(css_text)
+    # No web font named, or one without this language's letters: use the script's own pair.
+    swap = not fonts or not all(covers(script, f) for f in fonts)
+    if swap:
+        fonts = list(dict.fromkeys([script.heading, script.body]))
+        if any(_named_fonts(css_text)):
+            notes.append(f"swapped fonts without {script.name} letters")
     out: list[SiteFile] = []
     for f in kept:
         if f.encoding != "utf8" or extension(f.path) != "html":
@@ -67,18 +78,23 @@ def autofix(
         html = _ICON_EL.sub(_fill_icon, html)
         if html != before:
             notes.append("drew the icons from our set")
-        if not _HAS_FONT_LINK.search(html) and "</head>" in html.lower():
-            link = f'<link rel="stylesheet" href="{font_link(fonts)}">'
+        link = f'<link rel="stylesheet" href="{font_link(fonts)}">'
+        if swap and _HAS_FONT_LINK.search(html):
+            html = _FONT_LINK_TAG.sub(link, html, count=1)
+        elif not _HAS_FONT_LINK.search(html) and "</head>" in html.lower():
             html = re.sub(r"</head>", link + "</head>", html, count=1, flags=re.I)
             notes.append("added the web-font link")
+        if script.rtl and not re.search(r"<html\b[^>]*\bdir\s*=", html, re.I):
+            html = re.sub(r"<html\b", '<html dir="rtl"', html, count=1, flags=re.I)
+            notes.append("set right-to-left")
         out.append(f.model_copy(update={"content": html}) if html != f.content else f)
-    if not fonts and any(n == "added the web-font link" for n in notes):
-        out = _use_default_fonts(out)
+    if swap:
+        out = _use_fonts(out, fonts)
     return out, list(dict.fromkeys(notes))
 
 
 def font_link(families: list[str]) -> str:
-    families = families or list(DEFAULT_FONTS)
+    families = families or [script_for("en").heading, script_for("en").body]
     parts = "&".join(f"family={quote_plus(name)}:wght@400;600;700" for name in families[:2])
     return f"https://fonts.googleapis.com/css2?{parts}&display=swap"
 
@@ -96,15 +112,14 @@ def _named_fonts(css: str) -> list[str]:
     return list(dict.fromkeys(names))[:2]
 
 
-def _use_default_fonts(files: list[SiteFile]) -> list[SiteFile]:
-    """The CSS named no web font: point base.css's font tokens at the default pair it now loads."""
-    rule = f"\n:root {{ --font-heading: \"{DEFAULT_FONTS[0]}\", Georgia, serif; --font-body: \"{DEFAULT_FONTS[1]}\", system-ui, sans-serif; }}\n"
-    out = []
-    for f in files:
-        if f.path == "styles.css" and f.encoding == "utf8":
-            f = f.model_copy(update={"content": f.content + rule})
-        out.append(f)
-    return out
+def _use_fonts(files: list[SiteFile], fonts: list[str]) -> list[SiteFile]:
+    """Point base.css's font tokens at `fonts` (heading, body), after everything else in styles.css."""
+    heading, body = fonts[0], fonts[-1]
+    rule = (f'\n:root {{ --font-heading: "{heading}", Georgia, serif; --font-body: "{body}", system-ui, sans-serif; }}\n'
+            "body { font-family: var(--font-body); } h1, h2, h3, h4, .brand { font-family: var(--font-heading); }\n")
+    if not any(f.path == "styles.css" and f.encoding == "utf8" for f in files):
+        files = [*files, SiteFile(path="styles.css", content="", encoding="utf8")]
+    return [f.model_copy(update={"content": f.content + rule}) if f.path == "styles.css" else f for f in files]
 
 
 def _fill_icon(m: re.Match) -> str:

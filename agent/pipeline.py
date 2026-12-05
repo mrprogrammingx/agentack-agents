@@ -220,7 +220,9 @@ def _run(
                 rounds,
             )
         files = [f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry
-        files, fixed = autofix.autofix(files, site_name=plan.site_name, logos=logos, uploaded=uploaded)
+        files, fixed = autofix.autofix(
+            files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language
+        )
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
         yield Event("preview", {"round": rounds}, files=files)

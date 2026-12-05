@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 
 from agent.checks import Limits
+from agent.design.fonts import script_for
 from agent.schemas import Issue, MadeUp, MasterPlan, SiteFile, SiteFiles
 from agent.stream_paths import FilePaths
 
@@ -36,6 +37,8 @@ def build(
     ]
     if limits is not None:
         parts.append("## Account limits\n" + limits.describe())
+    if (lang_part := language_part(plan.language)) is not None:
+        parts.append(lang_part)
     if images:
         parts.append("## The person's images\n" + "\n".join(note.line() for note in images))
     if current_files:
@@ -84,6 +87,22 @@ def format_files(files: list[SiteFile]) -> str:
         else:
             out.append(f"=== {f.path} ===\n{f.content}")
     return "\n\n".join(out)
+
+
+def language_part(language: str) -> str | None:
+    """Fonts and direction for a site whose language is not written in Latin letters."""
+    script = script_for(language)
+    if script.name == "latin":
+        return None
+    lines = [
+        f"## Language and fonts\nThis site is in `{language}` ({script.name} script). Use only fonts that contain its "
+        f"letters: {', '.join(script.fonts)} (default: headings {script.heading}, text {script.body}). "
+        f'Every page has `<html lang="{language}"'
+        + (' dir="rtl">`: the whole layout runs right to left. Never add letter-spacing or uppercase to text in this '
+           "script (its letters are joined). Write numbers, prices and phone numbers as the person gave them."
+           if script.rtl else '>`.')
+    ]
+    return "\n".join(lines)
 
 
 def today_line(today: date | None = None) -> str:
