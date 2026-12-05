@@ -3,10 +3,13 @@
 from pathlib import Path
 
 from agent.agents.builder import today_line
+from agent.design import fonts
 from agent.questions import clean_questions
 from agent.schemas import MasterPlan, PlanWithQuestions, SiteFile
 
-PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8")
+PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8") + (
+    "\n## Fonts by script\n" + fonts.describe() + "\n"
+)
 _INDEX_PREVIEW_CHARS = 12_000
 
 

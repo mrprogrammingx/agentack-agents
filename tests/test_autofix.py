@@ -44,8 +44,9 @@ def test_default_fonts_when_the_css_names_none():
 def test_uploaded_logo_and_existing_font_link_are_left_alone():
     link = f'<link rel="stylesheet" href="{font_link(["Inter"])}">'
     html = page('<img src="images/logo.webp" alt="Golden Crust logo"><footer>© 2026</footer>', head=link)
-    files, notes = fix([html], logos={"images/logo.webp"}, uploaded={"images/logo.webp"})
-    assert files[0].content == html.content and notes == []
+    css = SiteFile(path="styles.css", content=":root{--font-body:Inter,sans-serif}", encoding="utf8")
+    files, notes = fix([html, css], logos={"images/logo.webp"}, uploaded={"images/logo.webp"})
+    assert files[0].content == html.content and files[1].content == css.content and notes == []
 
 
 def test_base_css_is_added_to_new_sites_and_passes_every_rule():

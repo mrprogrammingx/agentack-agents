@@ -158,3 +158,16 @@ a:hover { text-decoration-thickness: 2px; }
 }
 @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+/* Right to left (Persian, Arabic, Urdu): mirror what has a direction, and never space out letters:
+   in Arabic script they are joined, and letter-spacing breaks the joins. */
+[dir="rtl"] .hero--photo::after { background: linear-gradient(270deg, rgba(0,0,0,.72), rgba(0,0,0,.35)) !important; }
+[dir="rtl"] .skip-link { left: auto; right: -999px; }
+[dir="rtl"] .skip-link:focus { right: var(--space-1); }
+:is([dir="rtl"], :lang(fa), :lang(ar), :lang(ur)) :is(h1, h2, h3, h4, .eyebrow, .brand, .button, .site-nav a) {
+  letter-spacing: 0 !important; text-transform: none !important;
+}
+:is(:lang(fa), :lang(ar), :lang(ur)) body { line-height: 1.85; }
+:is(:lang(fa), :lang(ar), :lang(ur)) :is(h1, h2, h3, h4) { line-height: 1.4; }
+/* Armenian and Cyrillic: no capital-letter tracking on long words. */
+:is(:lang(hy), :lang(ru), :lang(uk)) .eyebrow { letter-spacing: .06em; }
