@@ -25,6 +25,7 @@ POSITIVE_INTS = (
     "agent_daily_llm_calls",
     "agent_plans_per_day",
     "agent_plans_per_ip_per_day",
+    "llm_builder_attempts",
 )
 
 
@@ -46,6 +47,12 @@ class Settings(BaseSettings):
     llm_model_planner: str = ""
     llm_model_builder: str = ""
     llm_model_reviewer: str = ""
+    # Optional fallback for the Builder: used when its model fails LLM_BUILDER_ATTEMPTS times or is
+    # out of quota. Empty base URL or key = the shared LLM_BASE_URL / LLM_API_KEY; empty model = off.
+    llm_builder_fallback_base_url: str = ""
+    llm_builder_fallback_api_key: SecretStr = SecretStr("")
+    llm_model_builder_fallback: str = ""
+    llm_builder_attempts: int = 3
     llm_timeout_seconds: float = 180.0
     llm_structured_output: Literal["json_schema", "json_object", "none"] = "json_schema"
 
@@ -91,6 +98,11 @@ class Settings(BaseSettings):
         api_key = getattr(self, f"llm_{role}_api_key").get_secret_value().strip() or self.llm_api_key.get_secret_value()
         return base_url, api_key
 
+    def builder_fallback_endpoint(self) -> tuple[str, str]:
+        base_url = self.llm_builder_fallback_base_url.strip() or self.llm_base_url
+        api_key = self.llm_builder_fallback_api_key.get_secret_value().strip() or self.llm_api_key.get_secret_value()
+        return base_url, api_key
+
     def missing_llm(self) -> list[str]:
         """Required LLM settings that are empty (per agent, after overrides)."""
         missing = []
@@ -128,6 +140,12 @@ class Settings(BaseSettings):
                 problems.append(f"LLM_BASE_URL is missing or not an http(s) URL, and LLM_{upper}_BASE_URL is not set")
             if not getattr(self, f"llm_model_{role}").strip():
                 problems.append(f"LLM_MODEL_{upper} is missing")
+        if self.llm_model_builder_fallback.strip():
+            base_url, api_key = self.builder_fallback_endpoint()
+            if urlparse(base_url.strip()).scheme not in ("http", "https"):
+                problems.append("LLM_BUILDER_FALLBACK_BASE_URL is not an http(s) URL (and LLM_BASE_URL is not set)")
+            if not api_key.strip():
+                problems.append("LLM_BUILDER_FALLBACK_API_KEY is missing (and LLM_API_KEY is not set)")
         for field in POSITIVE_INTS:
             if getattr(self, field) < 1:
                 problems.append(f"{field.upper()} must be a positive whole number")

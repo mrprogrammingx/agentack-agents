@@ -94,6 +94,7 @@ cp .env.example .env   # then fill in the values
 | `LLM_API_KEY` | key for that API |
 | `LLM_PLANNER_BASE_URL`, `LLM_PLANNER_API_KEY` (and `BUILDER`, `REVIEWER`) | optional per-agent provider; empty = the shared one |
 | `LLM_MODEL_PLANNER`, `LLM_MODEL_BUILDER`, `LLM_MODEL_REVIEWER` | model name for each agent |
+| `LLM_MODEL_BUILDER_FALLBACK`, `LLM_BUILDER_FALLBACK_BASE_URL`, `LLM_BUILDER_FALLBACK_API_KEY` | optional second Builder, used when the first fails `LLM_BUILDER_ATTEMPTS` (3) times or is out of quota (then skipped for 15 minutes) |
 | `LLM_TIMEOUT_SECONDS` | per-request timeout, default 180 |
 | `LLM_STRUCTURED_OUTPUT` | `json_schema` (default), `json_object` or `none`; `json_schema` falls back automatically if the provider rejects it |
 | `PIXABAY_API_KEY`, `PEXELS_API_KEY` | optional; stock photos for new sites whose person sent no photos of their own (Pixabay first). Empty = none |

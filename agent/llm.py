@@ -255,3 +255,54 @@ def json_schema_for(model: type[BaseModel]) -> dict:
         return out
 
     return walk(raw)
+
+
+class FallbackLLM:
+    """A primary client tried a few times, then a fallback client with its own model.
+
+    Temporary failures (5xx, timeouts, network) are retried on the primary up to `attempts` times
+    (each LLMClient call already retries once inside). A quota or rate-limit refusal, or output that
+    still isn't valid after the client's own retry, switches to the fallback at once; after a quota
+    refusal the primary is skipped for `cooldown_seconds`, so the next builds don't wait on it.
+    Same `chat` signature as LLMClient: the `model` argument is the primary's model.
+    """
+
+    TEMPORARY = ("llm_timeout", "llm_unreachable")
+
+    def __init__(
+        self,
+        primary,
+        fallback,
+        fallback_model: str,
+        *,
+        attempts: int = 3,
+        cooldown_seconds: float = 900.0,
+        backoff_seconds: float = 3.0,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.primary, self.fallback, self.fallback_model = primary, fallback, fallback_model
+        self._attempts = max(1, attempts)
+        self._cooldown = cooldown_seconds
+        self._backoff = backoff_seconds
+        self._sleep, self._clock = sleep, clock
+        self._skip_until = 0.0
+
+    def chat(self, model: str, system: str, messages: list[dict], schema: type[BaseModel], on_text: OnText | None = None) -> dict:
+        if self._clock() >= self._skip_until:
+            for attempt in range(1, self._attempts + 1):
+                try:
+                    return self.primary.chat(model, system, messages, schema, on_text=on_text)
+                except QuotaExhausted:
+                    self._skip_until = self._clock() + self._cooldown
+                    log.warning("llm.fallback model=%s reason=quota_exhausted cooldown=%ds", model, int(self._cooldown))
+                    break
+                except LLMError as exc:
+                    temporary = exc.code in self.TEMPORARY or exc.code.startswith("llm_http_5")
+                    if not temporary or attempt == self._attempts:
+                        log.warning("llm.fallback model=%s reason=%s attempts=%d", model, exc.code, attempt)
+                        break
+                    self._sleep(self._backoff * attempt)
+        else:
+            log.info("llm.fallback model=%s reason=cooling_down", model)
+        return self.fallback.chat(self.fallback_model, system, messages, schema, on_text=on_text)
