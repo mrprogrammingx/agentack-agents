@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from agent import autofix, checks, quality
 from agent.agents import builder, planner, reviewer
 from agent.events import clip, clip_list
-from agent.llm import LLMClient, LLMError
+from agent.llm import FallbackLLM, LLMClient, LLMError
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.schemas import Issue, MadeUp, MasterPlan, Review, SiteFile, SiteFiles
 
@@ -129,8 +129,8 @@ def run_pipeline(
 def make_llms(settings, transport=None) -> LLMs:
     """One LLMClient per agent, each from its optional override or the shared LLM settings."""
 
-    def client(role: str) -> LLMClient:
-        base_url, api_key = settings.llm_endpoint(role)
+    def client(role: str, endpoint: tuple[str, str] | None = None) -> LLMClient:
+        base_url, api_key = endpoint or settings.llm_endpoint(role)
         return LLMClient(
             base_url,
             api_key,
@@ -139,7 +139,13 @@ def make_llms(settings, transport=None) -> LLMs:
             transport=transport,
         )
 
-    return LLMs(client("planner"), client("builder"), client("reviewer"))
+    builder = client("builder")
+    if fallback_model := settings.llm_model_builder_fallback.strip():
+        builder = FallbackLLM(
+            builder, client("builder", settings.builder_fallback_endpoint()), fallback_model,
+            attempts=settings.llm_builder_attempts,
+        )
+    return LLMs(client("planner"), builder, client("reviewer"))
 
 
 def _run(
