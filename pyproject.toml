@@ -5,6 +5,7 @@ description = "Turns a chat request into a website published on AgenTack."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "boto3>=1.44.21",
     "fastapi>=0.115",
     "httpx>=0.27",
     "pillow>=11",

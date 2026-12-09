@@ -63,30 +63,12 @@ class LLMClient:
         self, model: str, system: str, messages: list[dict], schema: type[BaseModel], on_text: OnText | None = None
     ) -> dict:
         """Run one completion and return its output validated against `schema` (as a dict)."""
-        schema_json = json_schema_for(schema)
-        system = (
-            f"{system}\n\n## Output format\nReply with one JSON object that matches this JSON Schema. "
-            f"No prose, no markdown code fences.\n{json.dumps(schema_json)}"
-        )
-        convo = [{"role": "system", "content": system}, *messages]
-        content = self._complete(model, convo, schema.__name__, schema_json, on_text)
-        try:
-            return _parse(content, schema)
-        except (ValueError, ValidationError) as exc:
-            log.warning("llm.invalid_output model=%s error=%s retrying=1", model, type(exc).__name__)
-            retry = convo + [
-                {
-                    "role": "user",
-                    "content": "Your previous reply was not a valid JSON object for the schema "
-                    f"({_describe(exc)}). Reply again with only the complete, valid JSON object.",
-                }
-            ]
-            content = self._complete(model, retry, schema.__name__, schema_json, on_text)
-            try:
-                return _parse(content, schema)
-            except (ValueError, ValidationError) as exc2:
-                log.error("llm.invalid_output model=%s error=%s", model, type(exc2).__name__)
-                raise LLMError("llm_invalid_output") from None
+
+        def complete(system: str, convo: list[dict], schema_json: dict) -> str:
+            convo = [{"role": "system", "content": system}, *convo]
+            return self._complete(model, convo, schema.__name__, schema_json, on_text)
+
+        return structured_chat(model, system, messages, schema, complete)
 
     def _complete(
         self, model: str, messages: list[dict], name: str, schema_json: dict, on_text: OnText | None = None
@@ -189,6 +171,38 @@ class LLMClient:
         return 200, "".join(parts)
 
 
+Complete = Callable[[str, list[dict], dict], str]
+
+
+def structured_chat(model: str, system: str, messages: list[dict], schema: type[BaseModel], complete: Complete) -> dict:
+    """The provider-independent part of `chat`: embed the schema in the system prompt, call
+    `complete(system, messages, schema_json)` for the raw text, and validate it against `schema`.
+    Output that isn't valid is asked for once more, with what was wrong; twice is `llm_invalid_output`."""
+    schema_json = json_schema_for(schema)
+    system = (
+        f"{system}\n\n## Output format\nReply with one JSON object that matches this JSON Schema. "
+        f"No prose, no markdown code fences.\n{json.dumps(schema_json)}"
+    )
+    content = complete(system, messages, schema_json)
+    try:
+        return _parse(content, schema)
+    except (ValueError, ValidationError) as exc:
+        log.warning("llm.invalid_output model=%s error=%s retrying=1", model, type(exc).__name__)
+        retry = messages + [
+            {
+                "role": "user",
+                "content": "Your previous reply was not a valid JSON object for the schema "
+                f"({_describe(exc)}). Reply again with only the complete, valid JSON object.",
+            }
+        ]
+        content = complete(system, retry, schema_json)
+        try:
+            return _parse(content, schema)
+        except (ValueError, ValidationError) as exc2:
+            log.error("llm.invalid_output model=%s error=%s", model, type(exc2).__name__)
+            raise LLMError("llm_invalid_output") from None
+
+
 def _content(resp: httpx.Response, model: str, elapsed: float) -> str:
     try:
         data = resp.json()
@@ -255,6 +269,74 @@ def json_schema_for(model: type[BaseModel]) -> dict:
         return out
 
     return walk(raw)
+
+
+# Amazon Bedrock structured outputs (Converse `outputConfig.textFormat`) accept only part of JSON Schema.
+BEDROCK_MAX_OPTIONAL = 12
+BEDROCK_MAX_UNION = 16
+_BEDROCK_UNSUPPORTED = ("minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")
+
+
+def _schema_nodes(node):
+    """Every (sub)schema inside a JSON Schema, depth first. A `properties` map is not itself a schema,
+    so a field that happens to be named e.g. "minimum" isn't mistaken for a keyword."""
+    if isinstance(node, dict):
+        yield node
+        for key, value in node.items():
+            if key == "properties" and isinstance(value, dict):
+                for sub in value.values():
+                    yield from _schema_nodes(sub)
+            else:
+                yield from _schema_nodes(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _schema_nodes(value)
+
+
+def bedrock_schema(schema_json: dict) -> dict:
+    """A copy of `schema_json` with `"additionalProperties": false` on every object (Bedrock requires it).
+    An object that already says what its additional properties are (a map field) keeps that; such a
+    schema doesn't fit Bedrock's limits anyway (see fits_bedrock_limits)."""
+
+    def walk(node):
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        out = {}
+        for key, value in node.items():
+            out[key] = {name: walk(sub) for name, sub in value.items()} if key == "properties" else walk(value)
+        if out.get("type") == "object" or "properties" in out:
+            out.setdefault("additionalProperties", False)
+        return out
+
+    return walk(schema_json)
+
+
+def fits_bedrock_limits(schema_json: dict) -> bool:
+    """Whether Bedrock's structured outputs can take this schema: at most 12 optional properties and
+    16 properties with a type array or anyOf in the whole schema, no length or number bounds, and
+    minItems only 0 or 1. Map fields (`dict[str, X]`: an object whose additionalProperties is a schema
+    or true) don't fit either, since every object must have `additionalProperties: false`. A schema that
+    doesn't fit is sent without textFormat (prompt-only)."""
+    optional = union = 0
+    for node in _schema_nodes(schema_json):
+        if any(key in node for key in _BEDROCK_UNSUPPORTED):
+            return False
+        extra = node.get("additionalProperties", False)
+        if extra is True or isinstance(extra, dict):
+            return False
+        if node.get("minItems", 0) not in (0, 1):
+            return False
+        props = node.get("properties")
+        if isinstance(props, dict):
+            required = set(node.get("required") or ())
+            optional += sum(1 for name in props if name not in required)
+            union += sum(
+                1 for sub in props.values()
+                if isinstance(sub, dict) and (isinstance(sub.get("type"), list) or "anyOf" in sub)
+            )
+    return optional <= BEDROCK_MAX_OPTIONAL and union <= BEDROCK_MAX_UNION
 
 
 class FallbackLLM:
