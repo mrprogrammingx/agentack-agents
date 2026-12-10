@@ -107,6 +107,11 @@ the options `none` ("Nothing to add", recommended) and `later`, and `allow_custo
 text (up to 200 characters). What they write there is used on the site as given. The Planner asks at
 most 2 questions of its own, so a stream still sends at most 3.
 
+If the request names no business, project or person (the plan's site name does not appear in it), the
+first question is always the service's own `name` question, even when the Planner asked nothing: the
+Planner's suggested names as options (`name_1`, `name_2`, …; the first is recommended, or `no_name` when
+there is only one) and `allow_custom: true`.
+
 When there are questions, the stream sends `chat`, `planning`, then `questions`, and **ends**. Nothing
 is built while the chat waits. The person then answers in the same chat:
 

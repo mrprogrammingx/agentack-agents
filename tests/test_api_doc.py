@@ -116,7 +116,7 @@ def test_real_streams_send_every_documented_event_and_conform(tmp_path, caplog):
     from agent.llm import QuotaExhausted
 
     env.llm.add((MasterPlan, plan()), (SiteFiles, QuotaExhausted()))
-    seen += collect(env.client.post("/v1/build", json={"message": "a florist, detailed request"}, headers=AUTH))
+    seen += collect(env.client.post("/v1/build", json={"message": "Padaria Sol florist, detailed request"}, headers=AUTH))
 
     assert {name for name, _ in seen} == set(events.EVENTS)
     for name, data in seen:

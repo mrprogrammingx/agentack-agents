@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 import pytest
 
 from agent import preview
-from agent.schemas import MasterPlan, Review, SiteFiles
+from agent.schemas import MasterPlan, Review, SafetyCheck, SiteFiles
 from tests.fakes import page, plan, review, site
 from tests.test_service import AUTH, Env, error_code, types
 
@@ -127,7 +127,7 @@ def test_an_older_round_stops_working_when_a_newer_one_exists(env):
 
 def test_reviewer_refusal_deletes_the_draft_at_once(env):
     unsafe = review(False, [{"category": "safety", "detail": "It copies a real bank's login page."}])
-    env.llm.add((MasterPlan, plan()), (SiteFiles, site()), (Review, unsafe))
+    env.llm.add((MasterPlan, plan()), (SiteFiles, site()), (Review, unsafe), (SafetyCheck, {"unsafe": True, "reason": "fake bank page"}))
     _, events = env.build()
     assert types(events)[-1] == "refused"
     url = next(d["url"] for t, d in events if t == "preview")
@@ -174,7 +174,7 @@ def test_draft_images_are_served_as_images(env):
     env.llm.add((MasterPlan, plan()), (SiteFiles, site()), (Review, failing_publish(env)))
     resp = env.client.post(
         "/v1/build",
-        json={"message": "a bakery", "images": [image_payload("Shop Front.png", "photo", png_bytes())]},
+        json={"message": "Padaria Sol, a bakery", "images": [image_payload("Shop Front.png", "photo", png_bytes())]},
         headers=AUTH,
     )
     url = next(line for line in resp.text.splitlines() if '"url"' in line and "/preview/" in line)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from agent.agents.builder import today_line
 from agent.design import fonts
-from agent.questions import clean_questions
+from agent.questions import clean_questions, ensure_name_question
 from agent.schemas import MasterPlan, PlanWithQuestions, SiteFile
 
 PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8") + (
@@ -26,8 +26,11 @@ def plan_or_ask(llm, model: str, request: str) -> tuple[MasterPlan, list[dict]]:
     )
     data = llm.chat(model, PROMPT, [{"role": "user", "content": content}], PlanWithQuestions)
     result = PlanWithQuestions.model_validate(data)
-    questions = clean_questions(result.questions) if not result.refusal.strip() else []
-    return MasterPlan.model_validate(result.model_dump(exclude={"questions"})), questions
+    questions = []
+    if not result.refusal.strip():
+        questions = clean_questions(result.questions)
+        questions = ensure_name_question(questions, request, result.site_name, result.name_suggestions)
+    return MasterPlan.model_validate(result.model_dump(exclude={"questions", "name_suggestions"})), questions
 
 
 def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]) -> MasterPlan:
