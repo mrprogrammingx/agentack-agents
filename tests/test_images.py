@@ -169,7 +169,7 @@ def post(env, message, images, chat_id=None):
 def test_role_reaches_the_builder_and_the_image_is_published(tmp_path):
     env = Env(tmp_path)
     env.script_build()
-    resp, events = post(env, "a website for my bakery", [image_payload("Shop.jpg", "our shop front at dawn", jpeg_with_gps())])
+    resp, events = post(env, "a website for my bakery Padaria Sol", [image_payload("Shop.jpg", "our shop front at dawn", jpeg_with_gps())])
     assert resp.status_code == 200 and types(events)[-1] == "published"
 
     builder_prompt = env.llm.calls[1].prompt
@@ -188,7 +188,7 @@ def test_role_reaches_the_builder_and_the_image_is_published(tmp_path):
 def test_a_follow_up_image_replaces_one_with_the_same_name(tmp_path):
     env = Env(tmp_path)
     env.script_build()
-    _, events = post(env, "a bakery", [image_payload("logo.png", "logo", png_bytes(color=(255, 0, 0)))])
+    _, events = post(env, "Padaria Sol, a bakery", [image_payload("logo.png", "logo", png_bytes(color=(255, 0, 0)))])
     chat_id = events[0][1]["chat_id"]
     old = next(f for f in env.agentack.sites["site_1"]["files"] if f["path"] == "images/logo.webp")["content"]
 
@@ -205,7 +205,7 @@ def test_images_wait_with_the_questions(tmp_path):
 
     env = Env(tmp_path)
     ask(env)
-    _, events = post(env, "a website for my bakery", [image_payload("logo.png", "logo", png_bytes())])
+    _, events = post(env, "a website for my bakery Padaria Sol", [image_payload("logo.png", "logo", png_bytes())])
     assert types(events)[-1] == "questions"
     _, events = answer(env, events[0][1]["chat_id"], "skip")
     assert types(events)[-1] == "published"
@@ -216,7 +216,7 @@ def test_images_wait_with_the_questions(tmp_path):
 def test_a_trial_site_with_an_image_fits_the_guest_rules(tmp_path):
     env = Env(tmp_path, keys={TEST_KEY: "trial"}, agent_guest_builds=True)
     env.llm.add((MasterPlan, plan()), (SiteFiles, guest_site()), (Review, review()))
-    _, events = post(env, "a bakery", [image_payload("shop.jpg", "photo", noisy_jpeg((2000, 1500)))])
+    _, events = post(env, "Padaria Sol, a bakery", [image_payload("shop.jpg", "photo", noisy_jpeg((2000, 1500)))])
     assert types(events)[-1] == "published"
     image = next(f for f in env.agentack.sites["site_1"]["files"] if f["path"] == "images/shop.webp")
     assert len(base64.b64decode(image["content"])) <= 512_000
@@ -229,14 +229,14 @@ def test_a_trial_site_with_an_image_fits_the_guest_rules(tmp_path):
 )
 def test_wrong_type_refused_before_any_llm_call(tmp_path, data, code):
     env = Env(tmp_path)
-    resp, _ = post(env, "a bakery", [image_payload("x.png", "photo", data)])
+    resp, _ = post(env, "Padaria Sol, a bakery", [image_payload("x.png", "photo", data)])
     assert resp.status_code == 422 and error_code(resp) == code
     assert env.llm.calls == []
 
 
 def test_more_than_three_images(tmp_path):
     env = Env(tmp_path)
-    resp, _ = post(env, "a bakery", [image_payload(f"{i}.png", "photo", png_bytes()) for i in range(4)])
+    resp, _ = post(env, "Padaria Sol, a bakery", [image_payload(f"{i}.png", "photo", png_bytes()) for i in range(4)])
     assert resp.status_code == 422 and error_code(resp) == "validation_error"
 
 
@@ -245,7 +245,7 @@ def test_a_body_over_8_mib_is_413(tmp_path):
     huge = "A" * (MAX_BODY_BYTES + 10)
     resp = env.client.post(
         "/v1/build",
-        content=json.dumps({"message": "a bakery", "images": [{"name": "x.png", "role": "photo", "data": huge}]}),
+        content=json.dumps({"message": "Padaria Sol, a bakery", "images": [{"name": "x.png", "role": "photo", "data": huge}]}),
         headers={**AUTH, "Content-Type": "application/json", "Origin": "https://www.example.com"},
     )
     assert resp.status_code == 413 and error_code(resp) == "payload_too_large"
@@ -255,7 +255,7 @@ def test_a_body_over_8_mib_is_413(tmp_path):
 
 def test_a_body_just_under_the_limit_is_read(tmp_path):
     env = Env(tmp_path)
-    body = json.dumps({"message": "a bakery", "images": [{"name": "x.png", "role": "photo", "data": "A" * (MAX_BODY_BYTES - 200)}]})
+    body = json.dumps({"message": "Padaria Sol, a bakery", "images": [{"name": "x.png", "role": "photo", "data": "A" * (MAX_BODY_BYTES - 200)}]})
     assert len(body) <= MAX_BODY_BYTES
     resp = env.client.post("/v1/build", content=body, headers={**AUTH, "Content-Type": "application/json"})
     assert resp.status_code == 422 and error_code(resp) == "image_invalid"  # read, then refused by type
@@ -266,7 +266,7 @@ def test_image_data_is_never_logged_or_sent(tmp_path, caplog):
     env = Env(tmp_path)
     env.script_build()
     data = jpeg_with_gps()
-    _, events = post(env, "a bakery", [image_payload("shop.jpg", "photo", data)])
+    _, events = post(env, "Padaria Sol, a bakery", [image_payload("shop.jpg", "photo", data)])
     published = next(f for f in env.agentack.sites["site_1"]["files"] if f["path"] == "images/shop.webp")["content"]
     sent = json.dumps(events)
     for secret in (base64.b64encode(data).decode()[:60], published[:60]):

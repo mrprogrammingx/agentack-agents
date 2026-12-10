@@ -1,10 +1,11 @@
 """Questions before building (Milestone 5, feature 1): asked, answered, skipped, limits. No network."""
 
+import logging
 import threading
 
 import pytest
 
-from agent.questions import DETAILS, clean_questions, resolve_answers
+from agent.questions import DETAILS, NAME_TEXT, clean_questions, ensure_name_question, resolve_answers
 from agent.schemas import MasterPlan, Question, Review, SiteFiles
 from tests.fakes import TEST_KEY, plan, review, site
 from tests.test_service import AUTH, Env, error_code, types
@@ -348,3 +349,88 @@ def test_questions_off_still_lets_a_waiting_chat_be_answered(tmp_path):
     off = Env(tmp_path, agent_ask_questions=False)  # the operator turned questions off; same database
     _, events = answer(off, chat_id, "skip")
     assert types(events)[-1] == "published"
+
+
+# ---- the name question: asked whenever the request gives no name, whatever the Planner wrote -----
+
+def names(question):
+    return [o["label"] for o in question["options"]]
+
+
+def test_name_question_added_when_the_planner_asks_nothing():
+    out = ensure_name_question([], "a landing page for a dentist in Yerevan", "Nour Dental", ["Smile Yerevan", "Ararat Dental"])
+    assert [x["id"] for x in out] == ["name", "details"]
+    name_q = out[0]
+    assert name_q["text"] == NAME_TEXT
+    assert names(name_q) == ["Nour Dental", "Smile Yerevan", "Ararat Dental"]
+    assert name_q["recommended"] == "name_1" and name_q["allow_custom"] is True
+    assert out[1] == DETAILS
+
+
+def test_name_question_goes_first_and_keeps_the_total_at_three():
+    planner_qs = clean_questions([Question.model_validate(q("goal")), Question.model_validate(q("style", "Which style?"))])
+    out = ensure_name_question(planner_qs, "a website for my bakery", "Padaria Sol", [])
+    assert [x["id"] for x in out] == ["name", "goal", "details"]
+
+
+def test_one_name_gets_a_no_name_option():
+    out = ensure_name_question([], "a bakery", "Padaria Sol", [])
+    assert [o["value"] for o in out[0]["options"]] == ["name_1", "no_name"]
+
+
+def test_duplicate_and_long_names_are_cleaned():
+    out = ensure_name_question([], "a bakery", "Padaria Sol", ["padaria sol", "x" * 90, "  Forno   Azul "])
+    assert names(out[0])[0] == "Padaria Sol" and names(out[0])[2] == "Forno Azul"
+    assert len(names(out[0])[1]) <= 60 and len(names(out[0])) == 3
+
+
+@pytest.mark.parametrize(
+    "request_text, site_name",
+    [
+        ("a website for Padaria Sol in Lisbon", "Padaria Sol"),
+        ("a website for PADARIA SOL", "Padaria Sol"),
+        ("لندینگ پیج برای کلینیک\u200cنور", "کلینیکنور"),  # a zero-width joiner does not hide the name
+    ],
+)
+def test_no_name_question_when_the_request_names_it(request_text, site_name):
+    assert ensure_name_question([], request_text, site_name, ["Other"]) == []
+
+
+def test_no_name_question_when_the_planner_already_asks_for_the_name():
+    planner_qs = clean_questions([Question.model_validate(q("clinic_name", "What is the clinic called?"))])
+    assert ensure_name_question(planner_qs, "a dentist site", "Nour", ["Smile"]) == planner_qs
+
+
+def test_no_name_question_without_any_name_to_offer():
+    assert ensure_name_question([], "a dentist site", "", []) == []
+
+
+def test_cleaning_is_logged_with_reasons_but_never_the_question_text(caplog):
+    caplog.set_level(logging.INFO, logger="agent.questions")
+    clean_questions([Question.model_validate(q("phone", "What is your phone number?")), Question.model_validate(q())])
+    assert "questions.cleaned wrote=2 kept=1 dropped=personal" in caplog.text
+    assert "phone number" not in caplog.text
+
+
+def test_vague_request_without_planner_questions_still_asks_the_name(env):
+    """The dentist build of 2026-12-11: the Planner returned no question, so the site was built nameless."""
+    ask(env, questions=[], site_name="کلینیک دندانپزشکی نور", name_suggestions=["لبخند ایروان"])
+    _, events = env.build("ی لندینگ پیج طراحی کن واسه ی دندون پزشک تو ایروان که قسمت رزرو وقت در واتساپ هم داشته باشه")
+
+    assert types(events) == ["chat", "planning", "questions"]
+    asked = events[-1][1]["questions"]
+    assert [x["id"] for x in asked] == ["name", "details"]
+    assert names(asked[0]) == ["کلینیک دندانپزشکی نور", "لبخند ایروان"]
+    assert env.agentack.writes == []
+
+
+def test_answering_the_added_name_question_builds_with_that_name(env):
+    ask(env, questions=[], site_name="Nour Dental", name_suggestions=["Smile Yerevan"])
+    _, events = env.build("a landing page for a dentist in Yerevan")
+    chat_id = events[0][1]["chat_id"]
+
+    resp, events = answer(env, chat_id, {"name": "Ararat Smile"})
+
+    assert resp.status_code == 200 and types(events)[-1] == "published"
+    revise_prompt = env.llm.calls[1].prompt
+    assert "Ararat Smile (the person's own words)" in revise_prompt

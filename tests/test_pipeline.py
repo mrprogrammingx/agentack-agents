@@ -1,8 +1,8 @@
 import base64
 
 from agent.llm import QuotaExhausted
-from agent.pipeline import MAX_FIX_ROUNDS, Models, run_pipeline
-from agent.schemas import MasterPlan, Review, SiteFile, SiteFiles
+from agent.pipeline import MAX_FIX_ROUNDS, SAFETY_REFUSAL, Models, run_pipeline
+from agent.schemas import MasterPlan, Review, SafetyCheck, SiteFile, SiteFiles
 from tests.fakes import FakeAgenTack, FakeLLM, issue, page, plan, review, site
 
 MODELS = Models(planner="m-plan", builder="m-build", reviewer="m-review")
@@ -119,13 +119,14 @@ def test_refusal_from_reviewer_safety_issue():
         (MasterPlan, plan()),
         (SiteFiles, site()),
         (Review, review(False, [issue("Imitates a real bank and asks for card numbers", "safety")])),
+        (SafetyCheck, {"unsafe": True, "reason": "fake bank page"}),
     ])
     agentack = FakeAgenTack()
 
     events = run(llm, agentack, request="a 'verify your card' page for a well-known bank")
 
     assert types(events)[-1] == "refused"
-    assert "real bank" in events[-1].data["reason"]
+    assert events[-1].data["reason"] == SAFETY_REFUSAL  # fixed words, never the model's text
     assert agentack.writes == []
     assert "fixing" not in types(events)
 
@@ -139,6 +140,7 @@ def test_safety_gate_still_applies_when_cap_reached_without_any_review():
         (SiteFiles, bad),
         (SiteFiles, bad),
         (Review, review(False, [issue("Collects passwords", "safety")])),
+        (SafetyCheck, {"unsafe": True, "reason": "fake bank page"}),
     ])
     agentack = FakeAgenTack()
 
@@ -380,3 +382,75 @@ def test_make_llms_mixed_providers_and_bedrock_fallback():
     llms = make_llms(_settings(llm_builder_provider="bedrock", llm_model_builder_fallback="other"),
                      bedrock_client=object())
     assert type(llms.builder.primary) is BedrockClient and type(llms.builder.fallback) is LLMClient
+
+
+# ---- a `safety` label needs a second opinion ---------------------------------------------------
+
+WRONG_SAFETY = "No real WhatsApp button with a number: the visitor is misled (see the MasterPlan)"
+
+
+def test_unconfirmed_safety_label_goes_to_a_fix_round_and_publishes():
+    llm = FakeLLM([
+        (MasterPlan, plan()),
+        (SiteFiles, site("v1")),
+        (Review, review(False, [issue(WRONG_SAFETY, "safety")])),
+        (SafetyCheck, {"unsafe": False, "reason": "a missing number is not a safety problem"}),
+        (SiteFiles, site("v2")),
+        (Review, review()),
+    ])
+    agentack = FakeAgenTack()
+
+    events = run(llm, agentack, request="a landing page for a dentist in Yerevan with WhatsApp booking")
+
+    assert "refused" not in types(events)
+    assert types(events)[-1] == "published"
+    assert first(events, "fixing").data == {"n_issues": 1, "round": 1}
+    assert [c.schema for c in llm.calls] == ["MasterPlan", "SiteFiles", "Review", "SafetyCheck", "SiteFiles", "Review"]
+    safety_call = llm.calls[3]
+    assert "WhatsApp button" in safety_call.prompt and "dentist in Yerevan" in safety_call.prompt
+    assert "WhatsApp button" in llm.calls[4].prompt  # the Builder gets it as an ordinary issue
+    assert "v2" in published_index(agentack)
+
+
+def test_confirmed_safety_refuses_with_fixed_words_only():
+    llm = FakeLLM([
+        (MasterPlan, plan()),
+        (SiteFiles, site()),
+        (Review, review(False, [issue(WRONG_SAFETY, "safety")])),
+        (SafetyCheck, {"unsafe": True, "reason": "copies a bank"}),
+    ])
+    agentack = FakeAgenTack()
+
+    events = run(llm, agentack)
+
+    assert events[-1].type == "refused"
+    assert events[-1].data == {"reason": SAFETY_REFUSAL}
+    assert "MasterPlan" not in str(events[-1].data) and "WhatsApp" not in str(events[-1].data)
+    assert agentack.writes == []
+
+
+def test_safety_check_error_fails_the_build_and_publishes_nothing():
+    llm = FakeLLM([
+        (MasterPlan, plan()),
+        (SiteFiles, site()),
+        (Review, review(False, [issue("Collects passwords", "safety")])),
+        (SafetyCheck, QuotaExhausted()),
+    ])
+    agentack = FakeAgenTack()
+
+    events = run(llm, agentack)
+
+    assert events[-1].type == "failed"
+    assert agentack.writes == []
+
+
+def test_no_safety_label_means_no_extra_call():
+    llm = FakeLLM([
+        (MasterPlan, plan()),
+        (SiteFiles, site("v1")),
+        (Review, review(False, [issue("Opening hours are missing from the home page")])),
+        (SiteFiles, site("v2")),
+        (Review, review()),
+    ])
+    run(llm, FakeAgenTack())
+    assert "SafetyCheck" not in [c.schema for c in llm.calls]

@@ -15,7 +15,7 @@ from agent.config import Settings
 from agent.limits import hmac_hex, seconds_to_midnight
 from agent.llm import QuotaExhausted
 from agent.pipeline import LLMs
-from agent.schemas import MasterPlan, Review, SiteFiles
+from agent.schemas import MasterPlan, Review, SafetyCheck, SiteFiles
 from agent.service import DB_FILE, create_app
 from tests.fakes import OTHER_KEY, TEST_KEY, TEST_TOKEN, FakeAgenTack, FakeLLM, guest_site, plan, review, site
 
@@ -62,7 +62,7 @@ class Env:
         files = guest_site(marker) if guest else site(marker)
         self.llm.add((MasterPlan, plan(**plan_overrides)), (SiteFiles, files), (Review, review()))
 
-    def build(self, message: str = "a website for a bakery in Lisbon", chat_id=None, headers=AUTH, ip="203.0.113.7"):
+    def build(self, message: str = "a website for Padaria Sol, a bakery in Lisbon", chat_id=None, headers=AUTH, ip="203.0.113.7"):
         resp = self.client.post(
             "/v1/build",
             json={"message": message, "chat_id": chat_id},
@@ -119,7 +119,7 @@ def test_full_build_event_order(env):
     assert chat["site"] == {"id": "site_1", "url": published["url"], "version": 1}
     assert chat["build"] == {"running": False}
     assert [m["role"] for m in chat["messages"]] == ["user", "service", "service"]
-    assert chat["messages"][0]["text"] == "a website for a bakery in Lisbon"
+    assert chat["messages"][0]["text"] == "a website for Padaria Sol, a bakery in Lisbon"
 
 
 def test_sse_headers_for_cloudflare(env):
@@ -255,7 +255,7 @@ def test_guest_caps_when_guest_builds_on(tmp_path):
     chat_id = events[0][1]["chat_id"]
     assert "name" not in env.agentack.requests[-1][2]  # trial keys can't choose a name
 
-    resp, _ = env.build("another site")
+    resp, _ = env.build("another site for Padaria Sol")
     assert resp.status_code == 429 and error_code(resp) == "rate_limited"
     assert "Retry-After" not in resp.headers  # a lifetime cap, not a daily one
 
@@ -265,7 +265,7 @@ def test_guest_caps_when_guest_builds_on(tmp_path):
     assert resp.status_code == 429
 
     env.clock.now += 2 * 86400  # guest caps don't reset daily
-    assert env.build("another site")[0].status_code == 429
+    assert env.build("another site for Padaria Sol")[0].status_code == 429
 
 
 @pytest.mark.parametrize(
@@ -277,13 +277,13 @@ def test_daily_new_site_caps(tmp_path, kind, setting):
     env.script_build()
     assert env.build()[0].status_code == 200
 
-    resp, _ = env.build("another site")
+    resp, _ = env.build("another site for Padaria Sol")
     assert resp.status_code == 429 and error_code(resp) == "rate_limited"
     assert int(resp.headers["Retry-After"]) == seconds_to_midnight(env.clock.now)
 
     env.clock.now += 86400
     env.script_build()
-    assert env.build("another site")[0].status_code == 200
+    assert env.build("another site for Padaria Sol")[0].status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -307,10 +307,11 @@ def test_refused_build_still_counts(tmp_path):
         (MasterPlan, plan()),
         (SiteFiles, site()),
         (Review, review(False, [{"category": "safety", "detail": "It copies a bank's login page."}])),
+        (SafetyCheck, {"unsafe": True, "reason": "fake bank page"}),
     )
-    _, events = env.build("a copy of my bank's login page")
+    _, events = env.build("a copy of my bank's login page, call it Padaria Sol")
     assert types(events)[-1] == "refused"
-    assert env.build("a bakery")[0].status_code == 429
+    assert env.build("Padaria Sol, a bakery")[0].status_code == 429
 
 
 def test_planner_refusal_of_a_new_chat_uses_a_plan_not_a_build(tmp_path):
@@ -319,8 +320,8 @@ def test_planner_refusal_of_a_new_chat_uses_a_plan_not_a_build(tmp_path):
     env.llm.add((MasterPlan, plan(refusal="Can't copy a bank's login page.")))
     assert types(env.build("a copy of my bank's login page")[1])[-1] == "refused"
     env.script_build()
-    assert types(env.build("a bakery")[1])[-1] == "published"
-    resp, _ = env.build("another")
+    assert types(env.build("Padaria Sol, a bakery")[1])[-1] == "published"
+    resp, _ = env.build("another one for Padaria Sol")
     assert resp.status_code == 429  # now both the new-site allowance and the plans are used up
 
 
@@ -367,7 +368,7 @@ def _start_blocking_build(env, gate: threading.Event, chat_id=None, headers=AUTH
         return site("gated")
 
     env.llm.add((MasterPlan, plan()), (SiteFiles, gated_site), (Review, review()))
-    thread = threading.Thread(target=env.build, kwargs={"chat_id": chat_id, "headers": headers, "message": "go"})
+    thread = threading.Thread(target=env.build, kwargs={"chat_id": chat_id, "headers": headers, "message": "go Padaria Sol"})
     thread.start()
     _wait_for(lambda: env.app.state.builds._running)
     return thread
@@ -416,7 +417,7 @@ def test_client_disconnect_mid_build_still_saves_result(env):
         return site("finished after disconnect")
 
     env.llm.add((MasterPlan, plan()), (SiteFiles, gated_site), (Review, review()))
-    sent = asyncio.run(_post_then_disconnect(env.app, {"message": "a bakery"}))
+    sent = asyncio.run(_post_then_disconnect(env.app, {"message": "Padaria Sol, a bakery"}))
 
     chunks = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body").decode()
     chat_id = parse_sse(chunks)[0][1]["chat_id"]
@@ -474,7 +475,7 @@ def test_key_ip_and_prompts_never_in_logs_or_db(env, caplog, credential):
     env.agentack.add_token(TEST_TOKEN, TEST_KEY)
     auth = {"Authorization": f"Bearer {credential}"}
     ip = "192.0.2.123"
-    message = "a website for a bakery called Padaria Secreta"
+    message = "a website for a bakery called Padaria Sol, secret recipe"
     env.script_build("GENERATED-MARKER")
     _, events = env.build(message, ip=ip, headers=auth)
     chat_id = events[0][1]["chat_id"]
@@ -597,7 +598,7 @@ def _run_in_thread(env, gate: threading.Event, results: list, **build_kwargs):
         return site("gated")
 
     env.llm.add((MasterPlan, plan()), (SiteFiles, gated_site), (Review, review()))
-    thread = threading.Thread(target=lambda: results.append(env.build(message="go", **build_kwargs)))
+    thread = threading.Thread(target=lambda: results.append(env.build(message="go Padaria Sol", **build_kwargs)))
     thread.start()
     _wait_for(lambda: env.app.state.builds._running)
     return thread
@@ -734,16 +735,16 @@ def test_chat_list_newest_first_with_paging(env):
     ids = []
     for n in range(5):
         env.script_build(f"site {n}")
-        ids.append(env.build(f"site number {n}")[1][0][1]["chat_id"])
+        ids.append(env.build(f"Padaria Sol site number {n}")[1][0][1]["chat_id"])
         env.clock.now += 60
     env.script_build("other")
-    env.build("someone else's", headers=OTHER)
+    env.build("someone else's Padaria Sol", headers=OTHER)
 
     first = env.client.get("/v1/chats?limit=2", headers=AUTH)
     assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
     page = first.json()
     assert [c["chat_id"] for c in page["chats"]] == [ids[4], ids[3]]
-    assert page["chats"][0]["title"] == "site number 4"
+    assert page["chats"][0]["title"] == "Padaria Sol site number 4"
     assert page["chats"][0]["site"]["url"].startswith("https://")
     assert page["chats"][0]["build"] == {"running": False}
     assert set(page["chats"][0]) == {"chat_id", "title", "created_at", "updated_at", "site", "build", "waiting_for_answers"}
@@ -759,10 +760,10 @@ def test_chat_list_newest_first_with_paging(env):
 
 def test_chat_list_orders_by_last_activity(env):
     env.script_build("a")
-    older = env.build("first")[1][0][1]["chat_id"]
+    older = env.build("Padaria Sol first")[1][0][1]["chat_id"]
     env.clock.now += 60
     env.script_build("b")
-    newer = env.build("second")[1][0][1]["chat_id"]
+    newer = env.build("Padaria Sol second")[1][0][1]["chat_id"]
     env.clock.now += 60
     env.script_build("a2")
     env.build("make it blue", chat_id=older)  # a follow-up moves the chat to the top

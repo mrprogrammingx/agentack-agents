@@ -3,9 +3,10 @@
 from pathlib import Path
 
 from agent.agents.builder import format_files, today_line
-from agent.schemas import MadeUp, MasterPlan, Review, SiteFile
+from agent.schemas import Issue, MadeUp, MasterPlan, Review, SafetyCheck, SiteFile
 
 PROMPT = (Path(__file__).parent / "prompts" / "reviewer.md").read_text(encoding="utf-8")
+SAFETY_PROMPT = (Path(__file__).parent / "prompts" / "safety.md").read_text(encoding="utf-8")
 
 
 def review(
@@ -35,3 +36,14 @@ def review(
     if result.issues:
         result.passed = False  # any reported issue blocks a pass
     return result
+
+
+def confirm_unsafe(llm, model: str, request: str, files: list[SiteFile], flagged: list[Issue]) -> SafetyCheck:
+    """Second opinion on `safety` issues: a refusal needs this call to agree."""
+    parts = [
+        f"## User request\n{request}",
+        "## What was flagged\n" + "\n".join(f"- {i.detail}" for i in flagged),
+        f"## Site files\n{format_files(files)}",
+    ]
+    data = llm.chat(model, SAFETY_PROMPT, [{"role": "user", "content": "\n\n".join(parts)}], SafetyCheck)
+    return SafetyCheck.model_validate(data)

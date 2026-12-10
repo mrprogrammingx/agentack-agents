@@ -57,6 +57,10 @@ class PlanWithQuestions(MasterPlan):
         default_factory=list,
         description="Empty for a detailed request; up to 3 questions when the request is vague",
     )
+    name_suggestions: list[str] = Field(
+        default_factory=list,
+        description="When the request names no business, project or person: 2 or 3 fitting names (max 60 characters each)",
+    )
 
 
 class MadeUp(BaseModel):
@@ -102,3 +106,10 @@ class Review(BaseModel):
     passed: bool = Field(alias="pass")
     summary: str = ""
     issues: list[Issue] = Field(default_factory=list)
+
+
+class SafetyCheck(BaseModel):
+    """A second, narrow look at a site the Reviewer flagged as unsafe."""
+
+    unsafe: bool = Field(description="True only for impersonation, credential or payment collection, or a scam")
+    reason: str = Field(default="", description="One short sentence: why (max 200 characters)")

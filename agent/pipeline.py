@@ -34,6 +34,11 @@ _NAME_REFUSED_STATUSES = (403, 409, 422)
 # 422s the Builder cannot fix by changing files.
 _UNFIXABLE_422 = {"site_limit_reached", "name_unavailable", "name_not_allowed"}
 _MAX_EVENT_PATH = 200
+# What the person sees when a site is refused as unsafe: fixed words, never the model's own text.
+SAFETY_REFUSAL = (
+    "This site can't be built: it looks like it could be used to trick people, "
+    "for example a fake login, payment or official page."
+)
 
 
 @dataclass
@@ -216,6 +221,22 @@ def _run(
                 made_up=attempt.built.made_up, images=notes,
             )
 
+    def safety_refused(attempt: _Attempt) -> bool:
+        """True only if the Reviewer flagged `safety` and a second, narrow check agrees.
+        Otherwise the flagged issues become ordinary ones for the fix rounds."""
+        flagged = [i for i in attempt.review.issues if i.category.strip().lower() == "safety"]
+        if not flagged:
+            return False
+        # An error here fails the build like any LLM error: nothing is published either way.
+        with _timed("safety"):
+            check = reviewer.confirm_unsafe(llms.reviewer, models.reviewer, request, attempt.files, flagged)
+        log.info("pipeline.safety flagged=%d confirmed=%s", len(flagged), check.unsafe)
+        if check.unsafe:
+            return True
+        for i in flagged:
+            i.category = "other"
+        return False
+
     attempts: list[_Attempt] = []
     issues: list[Issue] = []
     base = shown
@@ -254,8 +275,8 @@ def _run(
         if not attempt.check_issues:
             yield Event("reviewing")
             attempt.review = do_review(attempt)
-            if reason := _safety_reason(attempt.review):
-                yield Event("refused", {"reason": clip(reason, 300)})
+            if safety_refused(attempt):
+                yield Event("refused", {"reason": SAFETY_REFUSAL})
                 return
             yield Event("review", _review_event(attempt))
 
@@ -275,8 +296,8 @@ def _run(
                 # Never publish anything the Reviewer has not seen (safety gate).
                 yield Event("reviewing")
                 chosen.review = do_review(chosen)
-                if reason := _safety_reason(chosen.review):
-                    yield Event("refused", {"reason": clip(reason, 300)})
+                if safety_refused(chosen):
+                    yield Event("refused", {"reason": SAFETY_REFUSAL})
                     return
                 yield Event("review", _review_event(chosen))
 
@@ -440,13 +461,6 @@ def site_name(text: str) -> str | None:
     slug = slug[:30].rstrip("-")
     slug = re.sub(r"^[0-9-]+", "", slug)
     return slug if NAME_RE.fullmatch(slug) and "--" not in slug else None
-
-
-def _safety_reason(review: Review) -> str | None:
-    for issue in review.issues:
-        if issue.category.strip().lower() == "safety":
-            return issue.detail or "This request can't be built: it looks unsafe."
-    return None
 
 
 def _vague_fail() -> Issue:

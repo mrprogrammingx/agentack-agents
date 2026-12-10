@@ -7,7 +7,9 @@ the site (WhatsApp, phone, address, hours), which only the person can give. `res
 a person's answers against the questions.
 """
 
+import logging
 import re
+import unicodedata
 
 from agent.events import QUESTION_ID, clip
 from agent.schemas import Question
@@ -26,6 +28,7 @@ DETAILS = {
     "allow_custom": True,
 }
 MAX_ANSWER_CHARS = 200
+log = logging.getLogger(__name__)
 # Never ask for these, even if the model does (docs/API.md, "Questions").
 _PERSONAL = re.compile(
     r"\b(phone|telephone|mobile number|e-?mail|street|address|post ?code|zip|password|passcode|pin|"
@@ -38,10 +41,15 @@ _PERSONAL = re.compile(
 def clean_questions(questions: list[Question]) -> list[dict]:
     out: list[dict] = []
     ids: set[str] = set()
+    dropped: list[str] = []
     for q in questions:
         qid = re.sub(r"[^a-z0-9_]+", "_", q.id.strip().lower()).strip("_")[:30]
         text = " ".join(q.text.split())
-        if not QUESTION_ID.fullmatch(qid or "") or qid in ids or not text or len(text) > 120:
+        if not QUESTION_ID.fullmatch(qid or "") or qid in ids:
+            dropped.append("bad_id")
+            continue
+        if not text or len(text) > 120:
+            dropped.append("text_length")
             continue
         options, values = [], set()
         for o in q.options[:4]:
@@ -52,9 +60,11 @@ def clean_questions(questions: list[Question]) -> list[dict]:
             values.add(value)
             options.append({"value": value, "label": label, "description": clip(o.description, 160)})
         if len(options) < 2:
+            dropped.append("options")
             continue
         words = " ".join([text, *(o["label"] for o in options)])
         if _PERSONAL.search(words):
+            dropped.append("personal")
             continue
         recommended = q.recommended.strip()[:60]
         if recommended not in values:
@@ -71,9 +81,59 @@ def clean_questions(questions: list[Question]) -> list[dict]:
         )
         if len(out) == MAX_PLANNER_QUESTIONS:
             break
+    log.info(
+        "questions.cleaned wrote=%d kept=%d dropped=%s",
+        len(questions), len(out), ",".join(dropped) or "-",
+    )
     if out:
         out.append({**DETAILS, "options": [dict(o) for o in DETAILS["options"]]})
     return out
+
+
+def ensure_name_question(questions: list[dict], request: str, site_name: str, suggestions: list[str]) -> list[dict]:
+    """Ask for the name whenever the request gives none, whatever the Planner wrote.
+
+    "Gives none" is decided here, not by the model: the plan's site name does not appear in the
+    request. The Planner's names become the options (the plan's own name is recommended), the person
+    may write their own, and the details question stays last.
+    """
+    asked = [q for q in questions if q["id"] != DETAILS["id"]]
+    if any("name" in q["id"] for q in asked) or _named_in(request, site_name):
+        return questions
+    names: list[str] = []
+    for raw in [site_name, *suggestions]:
+        name = clip(" ".join(str(raw).split()), 60)
+        if name and name.casefold() not in {n.casefold() for n in names}:
+            names.append(name)
+    if not names:
+        log.info("questions.name_missing no_names")
+        return questions
+    options = [{"value": f"name_{i + 1}", "label": n, "description": ""} for i, n in enumerate(names[:3])]
+    if len(options) < 2:
+        options.append(dict(_NO_NAME))
+    log.info("questions.name_added options=%d", len(options))
+    name_q = {
+        "id": "name",
+        "text": NAME_TEXT,
+        "options": options,
+        "recommended": options[0]["value"],
+        "allow_custom": True,
+    }
+    return [name_q, *asked[: MAX_PLANNER_QUESTIONS - 1], {**DETAILS, "options": [dict(o) for o in DETAILS["options"]]}]
+
+
+NAME_TEXT = "What is the name of your business or project? It appears on the site."
+_NO_NAME = {"value": "no_name", "label": "No name", "description": "The site uses a short description instead."}
+
+
+def _named_in(request: str, site_name: str) -> bool:
+    name = _fold(site_name)
+    return bool(name) and name in _fold(request)
+
+
+def _fold(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).replace("\u200c", "").replace("\u200d", "")
+    return " ".join(text.casefold().split())
 
 
 def resolve_answers(questions: list[dict], answers: dict[str, str] | str) -> list[dict]:
