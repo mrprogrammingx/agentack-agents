@@ -11,6 +11,7 @@ import logging
 import re
 import unicodedata
 
+from agent import i18n
 from agent.events import QUESTION_ID, clip
 from agent.schemas import Question
 
@@ -134,6 +135,31 @@ def _named_in(request: str, site_name: str) -> bool:
 def _fold(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).replace("\u200c", "").replace("\u200d", "")
     return " ".join(text.casefold().split())
+
+
+def localize(questions: list[dict], language: str, translated=None) -> list[dict]:
+    """Our own questions (`name`, `details`) in the person's language; the Planner's stay as written."""
+    out = []
+    for q in questions:
+        if q["id"] not in ("name", "details"):
+            out.append(q)
+            continue
+        key = q["id"]
+        if key == "name" and q["text"] != NAME_TEXT:
+            out.append(q)  # the Planner's own name question: already in the person's words
+            continue
+        options = []
+        for o in q["options"]:
+            if key == "details" or o["value"] == "no_name":
+                stem = f"{key}.{o['value']}"
+                o = {
+                    **o,
+                    "label": i18n.text(stem, language, translated),
+                    "description": i18n.text(stem + ".d", language, translated),
+                }
+            options.append(o)
+        out.append({**q, "text": i18n.text(key, language, translated), "options": options})
+    return out
 
 
 def resolve_answers(questions: list[dict], answers: dict[str, str] | str) -> list[dict]:

@@ -5,8 +5,9 @@ import threading
 
 import pytest
 
-from agent.questions import DETAILS, NAME_TEXT, clean_questions, ensure_name_question, resolve_answers
-from agent.schemas import MasterPlan, Question, Review, SiteFiles
+from agent import i18n
+from agent.questions import DETAILS, NAME_TEXT, clean_questions, ensure_name_question, localize, resolve_answers
+from agent.schemas import InterfaceTexts, MasterPlan, Question, Review, SafetyCheck, SiteFiles
 from tests.fakes import TEST_KEY, plan, review, site
 from tests.test_service import AUTH, Env, error_code, types
 
@@ -434,3 +435,141 @@ def test_answering_the_added_name_question_builds_with_that_name(env):
     assert resp.status_code == 200 and types(events)[-1] == "published"
     revise_prompt = env.llm.calls[1].prompt
     assert "Ararat Smile (the person's own words)" in revise_prompt
+
+
+# ---- our own questions speak the person's language ----------------------------------------------
+
+
+DENTIST_FA = "ی لندینگ پیج طراحی کن واسه ی دندون پزشک تو ایروان که قسمت رزرو وقت در واتساپ هم داشته باشه"
+
+
+@pytest.mark.parametrize(
+    "request_text, code, language",
+    [
+        (DENTIST_FA, "fa", "fa"),
+        (DENTIST_FA, "ar", "fa"),  # Persian-only letters win over a wrong code
+        ("Сайт для стоматологии в Ереване", "", "ru"),
+        ("Сайт для стоматології у Єревані", "uk", "uk"),
+        ("Կայք ատամնաբուժական կլինիկայի համար", "ru", "hy"),  # Armenian letters are Armenian
+        ("موقع لعيادة أسنان في دبي", "", "ar"),
+        ("یک صفحهٔ ورود مثل بانک ملت بساز", "", "fa"),  # Persian ی and ک, none of پ چ ژ گ
+        ("میرے کلینک کے لیے ویب سائٹ بنائیں", "ur", "ur"),  # Urdu shares those letters
+        ("Una web para mi panadería en Sevilla", "es", "es"),
+        ("東京の歯科医院のサイトを作って", "ja", "ja"),
+        ("a website for a dentist in Yerevan", "en", "en"),
+        ("a website", "", "en"),
+    ],
+)
+def test_the_language_is_the_one_the_person_writes_in(request_text, code, language):
+    assert i18n.resolve_language(request_text, code) == language
+
+
+def test_without_a_code_the_plans_language_then_english():
+    assert i18n.resolve_language("site para a padaria", "", "pt") == "pt"
+    assert i18n.resolve_language("a site", "", "") == "en"
+    assert i18n.resolve_language("a site", "not a code!", "") == "en"
+
+
+JA = InterfaceTexts(
+    name_question="お店やプロジェクトの名前は何ですか？サイトに表示されます。",
+    details_question="サイトに何を載せますか？WhatsAppや電話、住所、営業時間…（公開されます）",
+    details_none="追加なし",
+    details_none_note="これらの情報は載せません。",
+    details_later="あとで追加する",
+    details_later_note="いつでもこのチャットで送ってください。",
+    no_name="名前なし",
+    no_name_note="名前の代わりに短い説明を使います。",
+    refused="このサイトは作成できません。人をだますために使われるおそれがあります。",
+)
+
+
+def test_a_language_without_our_own_texts_uses_the_planners_translation():
+    assert i18n.text("details", "ja", JA) == JA.details_question
+    assert i18n.text("refused", "ja", JA) == JA.refused
+
+
+def test_our_own_texts_beat_the_planners_and_bad_translations_fall_back_to_english():
+    assert i18n.text("details", "es", InterfaceTexts(details_question="algo raro")) == i18n.TEXTS["es"]["details"]
+    too_long = InterfaceTexts(details_question="あ" * 121, details_none="<b>x</b>")
+    assert i18n.text("details", "ja", too_long) == i18n.TEXTS["en"]["details"]
+    assert i18n.text("details.none", "ja", too_long) == i18n.TEXTS["en"]["details.none"]
+    assert i18n.text("details", "ja", None) == i18n.TEXTS["en"]["details"]
+
+
+def test_built_in_texts_fit_the_api_limits():
+    for language, texts in i18n.TEXTS.items():
+        for key, (_field, limit) in i18n.FIELDS.items():
+            assert 0 < len(texts[key]) <= limit, (language, key)
+
+
+def test_the_planner_is_told_to_name_the_language_and_translate_every_sentence():
+    from agent.agents import planner as planner_agent
+
+    assert "request_language" in planner_agent.PROMPT
+    for field, _limit in i18n.FIELDS.values():
+        assert f"`{field}`" in planner_agent.PROMPT
+
+
+def test_a_japanese_request_gets_japanese_questions(env):
+    ask(env, questions=[], site_name="さくら歯科", name_suggestions=["ひかり歯科"], request_language="ja",
+        interface_texts=JA.model_dump())
+    _, events = env.build("東京の歯科医院のサイトを作って")
+    name_q, details_q = events[-1][1]["questions"]
+    assert name_q["text"] == JA.name_question
+    assert details_q["text"] == JA.details_question
+    assert [o["label"] for o in details_q["options"]] == [JA.details_none, JA.details_later]
+    assert [o["value"] for o in details_q["options"]] == ["none", "later"]
+
+
+def test_answers_keep_the_persons_language_for_later_texts(env):
+    ask(env, questions=[], site_name="さくら歯科", name_suggestions=["ひかり歯科"], request_language="ja",
+        interface_texts=JA.model_dump())
+    _, events = env.build("東京の歯科医院のサイトを作って")
+    chat_id = events[0][1]["chat_id"]
+    env.llm.add(
+        (MasterPlan, plan(site_name="さくら歯科")),  # the revise call forgets the language fields
+        (SiteFiles, site()),
+        (Review, review(False, [{"category": "safety", "detail": "x"}])),
+        (SafetyCheck, {"unsafe": True}),
+    )
+    resp, events = answer(env, chat_id, "skip", script=False)
+    assert events[-1] == ("refused", {"reason": JA.refused})
+
+
+def test_every_language_has_every_text():
+    keys = set(i18n.TEXTS["en"])
+    assert all(set(texts) == keys for texts in i18n.TEXTS.values())
+
+
+def test_persian_request_gets_persian_questions_with_the_same_option_values(env):
+    ask(env, questions=[], site_name="کلینیک دندانپزشکی نور", name_suggestions=["لبخند ایروان"])
+    _, events = env.build(DENTIST_FA)
+    asked = events[-1][1]["questions"]
+    name_q, details_q = asked
+    assert name_q["text"] == i18n.text("name", "fa")
+    assert details_q["text"] == i18n.text("details", "fa")
+    assert [o["value"] for o in details_q["options"]] == ["none", "later"]
+    assert [o["label"] for o in details_q["options"]] == [i18n.text("details.none", "fa"), i18n.text("details.later", "fa")]
+    assert not any(c.isascii() and c.isalpha() for c in details_q["text"].replace("WhatsApp", ""))
+
+
+def test_persian_answers_still_resolve(env):
+    ask(env, questions=[], site_name="کلینیک نور", name_suggestions=["لبخند"])
+    _, events = env.build(DENTIST_FA)
+    chat_id = events[0][1]["chat_id"]
+    resp, events = answer(env, chat_id, {"name": "name_2", "details": "+374 98765432"})
+    assert resp.status_code == 200 and types(events)[-1] == "published"
+    assert "لبخند" in env.llm.calls[1].prompt and "+374 98765432" in env.llm.calls[1].prompt
+
+
+def test_the_planners_own_questions_are_kept_as_written():
+    planner_q = clean_questions([Question.model_validate(q("clinic_name", "اسم کلینیک چیه؟"))])
+    out = localize(planner_q, "ru")
+    assert out[0]["text"] == "اسم کلینیک چیه؟"  # the Planner's own question: untouched
+    assert out[1]["text"] == i18n.text("details", "ru")
+
+
+def test_english_requests_still_get_the_english_details_question(env):
+    ask(env)
+    _, events = env.build("a website for my bakery")
+    assert events[-1][1]["questions"][-1] == DETAILS

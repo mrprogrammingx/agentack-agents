@@ -138,3 +138,43 @@ def test_a_given_number_followed_by_a_full_stop_and_hours_is_not_made_up():
                  '<a href="https://wa.me/37477114223">+374 77 114 223</a>', "<p>(+374) 77-114-223</p>"):
         assert facts(body, request) == [], body
     assert any("phone number" in d for d in facts("<p>Call +374 77 999 000.</p>", request))
+
+
+# ---- pictures: never twice, and a photo on the first screen when there is one --------------------
+
+def _page(body: str) -> SiteFile:
+    head = '<head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter"></head>'
+    return SiteFile(path="index.html", content=f"<!doctype html><html>{head}<body>{body}</body></html>")
+
+
+PHOTO = SiteFile(path="images/stock-chair.webp", content="AAAA", encoding="base64")
+
+
+def test_the_same_picture_twice_on_a_page_is_an_issue():
+    html = '<section class="hero"><img src="images/stock-chair.webp" alt="x"></section>' \
+        '<section class="gallery"><img src="images/stock-chair.webp" alt="x"></section>'
+    issues = check_quality([_page(html), PHOTO], uploaded={PHOTO.path})
+    assert any("more than once" in i.detail for i in issues)
+
+
+def test_a_hero_without_a_picture_is_an_issue_when_the_site_has_photos():
+    html = '<section class="hero center"><div><h1>Smile clinic</h1></div><p>x</p></section>' \
+        '<section class="section"><img src="images/stock-chair.webp" alt="x"></section>'
+    issues = check_quality([_page(html), PHOTO], uploaded={PHOTO.path})
+    assert any("first screen" in i.detail and "stock-chair" in i.detail for i in issues)
+
+
+def test_a_hero_with_a_nested_picture_or_without_photos_is_fine():
+    nested = '<section class="hero hero--split"><div class="container"><div><h1>x</h1></div>' \
+        '<div class="hero__media"><img src="images/stock-chair.webp" alt="x"></div></div></section>'
+    assert not any("first screen" in i.detail for i in check_quality([_page(nested), PHOTO], uploaded={PHOTO.path}))
+    plain = '<section class="hero"><h1>x</h1></section>'
+    assert not any("first screen" in i.detail for i in check_quality([_page(plain)], uploaded=set()))
+
+
+def test_base_css_and_logos_do_not_count_as_photos():
+    logo = SiteFile(path="images/logo.webp", content="AAAA", encoding="base64")
+    css = SiteFile(path="base.css", content="")
+    plain = '<section class="hero"><h1>x</h1></section>'
+    issues = check_quality([_page(plain), logo, css], logos={logo.path}, uploaded={logo.path, css.path})
+    assert not any("first screen" in i.detail for i in issues)
