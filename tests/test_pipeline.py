@@ -454,3 +454,16 @@ def test_no_safety_label_means_no_extra_call():
     ])
     run(llm, FakeAgenTack())
     assert "SafetyCheck" not in [c.schema for c in llm.calls]
+
+
+def test_the_safety_refusal_speaks_the_persons_language():
+    from agent import i18n
+
+    llm = FakeLLM([
+        (MasterPlan, plan()),
+        (SiteFiles, site()),
+        (Review, review(False, [issue("Copies a bank", "safety")])),
+        (SafetyCheck, {"unsafe": True, "reason": "bank"}),
+    ])
+    events = run(llm, FakeAgenTack(), request="یک صفحهٔ ورود مثل بانک ملت بساز")
+    assert events[-1].data == {"reason": i18n.text("refused", "fa")}

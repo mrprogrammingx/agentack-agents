@@ -4,11 +4,12 @@ from pathlib import Path
 
 from agent.agents.builder import today_line
 from agent.design import fonts
-from agent.questions import clean_questions, ensure_name_question
+from agent import i18n
+from agent.questions import clean_questions, ensure_name_question, localize
 from agent.schemas import MasterPlan, PlanWithQuestions, SiteFile
 
 PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8") + (
-    "\n## Fonts by script\n" + fonts.describe() + "\n"
+    "\n## Fonts by script\n" + fonts.describe() + "\n" + i18n.planner_instructions()
 )
 _INDEX_PREVIEW_CHARS = 12_000
 
@@ -30,6 +31,8 @@ def plan_or_ask(llm, model: str, request: str) -> tuple[MasterPlan, list[dict]]:
     if not result.refusal.strip():
         questions = clean_questions(result.questions)
         questions = ensure_name_question(questions, request, result.site_name, result.name_suggestions)
+        language = i18n.resolve_language(request, result.request_language, result.language)
+        questions = localize(questions, language, result.interface_texts)
     return MasterPlan.model_validate(result.model_dump(exclude={"questions", "name_suggestions"})), questions
 
 
@@ -42,7 +45,7 @@ def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]
         [
             f"## User request\n{request}",
             today_line(),
-            f"## Your draft plan\n{draft.model_dump_json(indent=2)}",
+            f"## Your draft plan\n{draft.model_dump_json(indent=2, exclude=_KEPT)}",
             "## The person's answers to your questions\n" + "\n".join(lines),
             "## Task\nUpdate the draft plan so it follows every answer (names, goal, style) and return the "
             "complete plan. Keep the rest of the draft unless an answer changes it. Details the person wrote "
@@ -51,7 +54,12 @@ def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]
         ]
     )
     data = llm.chat(model, PROMPT, [{"role": "user", "content": content}], MasterPlan)
-    return MasterPlan.model_validate(data)
+    revised = MasterPlan.model_validate(data)
+    # The person's language and its texts come from the first call: answers don't change them.
+    return revised.model_copy(update={k: getattr(draft, k) for k in _KEPT})
+
+
+_KEPT = {"request_language", "interface_texts"}
 
 
 def _request_parts(request: str, current_files: list[SiteFile] | None) -> str:

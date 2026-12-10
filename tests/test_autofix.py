@@ -3,7 +3,7 @@
 from datetime import date
 
 from agent import checks
-from agent.autofix import BASE_CSS, autofix, font_link
+from agent.autofix import BASE_CSS, autofix, font_link, ltr_numbers
 from agent.pipeline import Models, base_css, run_pipeline
 from agent.quality import check_quality
 from agent.schemas import MasterPlan, Review, SiteFile, SiteFiles
@@ -70,3 +70,34 @@ def test_the_builder_cannot_replace_base_css():
     ))
     published = next(e for e in events if e.type == "published")
     assert [f.content for f in published.files if f.path == BASE_CSS] == [base_css().content]
+
+
+# ---- phone numbers stay left-to-right on right-to-left pages -------------------------------------
+
+
+def test_a_phone_number_in_persian_text_is_kept_left_to_right():
+    html = "<p>شماره تماس ما: +374 98765432</p>"
+    assert ltr_numbers(html) == '<p>شماره تماس ما: <bdi dir="ltr">+374 98765432</bdi></p>'
+
+
+def test_years_short_numbers_attributes_scripts_and_titles_are_left_alone():
+    html = (
+        '<title>+374 98765432</title><a href="tel:+37498765432" data-x="+374 98765432">© 2026 — ۲۴ ساعت</a>'
+        '<script>var n = "+374 98765432";</script><style>.a{width:1234567px}</style>'
+    )
+    assert ltr_numbers(html) == html
+
+
+def test_a_number_already_marked_left_to_right_is_not_wrapped_again():
+    html = '<span dir="ltr">+374 98 765 432</span> <bdi>+374 98765432</bdi>'
+    assert ltr_numbers(html) == html
+    assert ltr_numbers(ltr_numbers("<p>+374 98765432</p>")) == ltr_numbers("<p>+374 98765432</p>")
+
+
+def test_autofix_wraps_numbers_only_on_right_to_left_sites():
+    page_fa = SiteFile(path="index.html", content="<html><head></head><body><p>تلفن: +374 98765432</p></body></html>")
+    out, notes = autofix([page_fa], site_name="x", logos=set(), uploaded=set(), language="fa")
+    assert '<bdi dir="ltr">+374 98765432</bdi>' in out[0].content and "kept phone numbers left-to-right" in notes
+    page_en = page_fa.model_copy(update={"content": "<html><head></head><body><p>Call +374 98765432</p></body></html>"})
+    out, _ = autofix([page_en], site_name="x", logos=set(), uploaded=set(), language="en")
+    assert "<bdi" not in out[0].content

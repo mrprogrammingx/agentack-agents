@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from agent import autofix, checks, quality
+from agent import autofix, checks, i18n, quality
 from agent.agents import builder, planner, reviewer
 from agent.events import clip, clip_list
 from agent.llm import FallbackLLM, LLMClient, LLMError
@@ -34,11 +34,9 @@ _NAME_REFUSED_STATUSES = (403, 409, 422)
 # 422s the Builder cannot fix by changing files.
 _UNFIXABLE_422 = {"site_limit_reached", "name_unavailable", "name_not_allowed"}
 _MAX_EVENT_PATH = 200
-# What the person sees when a site is refused as unsafe: fixed words, never the model's own text.
-SAFETY_REFUSAL = (
-    "This site can't be built: it looks like it could be used to trick people, "
-    "for example a fake login, payment or official page."
-)
+# What the person sees when a site is refused as unsafe: fixed words in their language, never the
+# model's own text (agent/i18n.py). This is the English one.
+SAFETY_REFUSAL = i18n.text("refused", "en")
 
 
 @dataclass
@@ -276,7 +274,7 @@ def _run(
             yield Event("reviewing")
             attempt.review = do_review(attempt)
             if safety_refused(attempt):
-                yield Event("refused", {"reason": SAFETY_REFUSAL})
+                yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
                 return
             yield Event("review", _review_event(attempt))
 
@@ -297,7 +295,7 @@ def _run(
                 yield Event("reviewing")
                 chosen.review = do_review(chosen)
                 if safety_refused(chosen):
-                    yield Event("refused", {"reason": SAFETY_REFUSAL})
+                    yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
                     return
                 yield Event("review", _review_event(chosen))
 

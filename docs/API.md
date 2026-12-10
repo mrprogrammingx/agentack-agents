@@ -112,6 +112,11 @@ first question is always the service's own `name` question, even when the Planne
 Planner's suggested names as options (`name_1`, `name_2`, …; the first is recommended, or `no_name` when
 there is only one) and `allow_custom: true`.
 
+The service's own questions (`name`, `details`) and the `refused` reason are written in the language
+the person writes in, whatever it is: the service's own texts for common languages, otherwise the
+Planner's translation of the same sentences, otherwise English. Option values never change with the
+language.
+
 When there are questions, the stream sends `chat`, `planning`, then `questions`, and **ends**. Nothing
 is built while the chat waits. The person then answers in the same chat:
 

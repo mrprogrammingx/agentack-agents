@@ -12,6 +12,21 @@ class PagePlan(BaseModel):
     sections: list[str] = Field(description="Sections of the page, top to bottom, with what each contains")
 
 
+class InterfaceTexts(BaseModel):
+    """The service's own sentences, translated by the Planner into the person's language.
+    Used only for a language the service has no texts of its own for (agent/i18n.py)."""
+
+    name_question: str = ""
+    details_question: str = ""
+    details_none: str = ""
+    details_none_note: str = ""
+    details_later: str = ""
+    details_later_note: str = ""
+    no_name: str = ""
+    no_name_note: str = ""
+    refused: str = ""
+
+
 class MasterPlan(BaseModel):
     refusal: str = Field(
         default="",
@@ -33,6 +48,14 @@ class MasterPlan(BaseModel):
     photo_queries: list[str] = Field(
         default_factory=list,
         description="Up to 3 short English stock-photo searches for a new site without the person's own photos",
+    )
+    request_language: str = Field(
+        default="",
+        description="ISO 639-1 code of the language the person wrote their request in (e.g. fa, es, de, ja)",
+    )
+    interface_texts: InterfaceTexts = Field(
+        default_factory=InterfaceTexts,
+        description="The sentences under \"The person's language\", translated into request_language",
     )
 
 

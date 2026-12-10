@@ -14,13 +14,20 @@ from agent.stock import Pexels, Pixabay, from_settings
 from tests.fakes import FakeAgenTack, FakeLLM, plan, review, site
 
 
-def jpeg(size=(1200, 800)) -> bytes:
+def jpeg(size=(1200, 800), color=(180, 120, 60)) -> bytes:
     buffer = io.BytesIO()
-    Image.new("RGB", size, (180, 120, 60)).save(buffer, "JPEG", quality=90)
+    Image.new("RGB", size, color).save(buffer, "JPEG", quality=90)
     return buffer.getvalue()
 
 
-def pexels(photo_url="https://images.pexels.com/photos/1/a.jpeg", status=200, seen=None):
+def color_of(url) -> tuple[int, int, int]:
+    """A different picture for every address, so the fakes don't look like duplicates."""
+    n = sum(str(url).encode()) % 200
+    return (n, 255 - n, 90)
+
+
+def pexels(photo_url=None, status=200, seen=None, results=None):
+    """Each query finds its own photo (or `photo_url` for all); `results` overrides the hits per query."""
     def handler(request: httpx.Request) -> httpx.Response:
         if seen is not None:
             seen.append(request)
@@ -28,8 +35,11 @@ def pexels(photo_url="https://images.pexels.com/photos/1/a.jpeg", status=200, se
             if status != 200:
                 return httpx.Response(status)
             q = request.url.params["query"]
-            return httpx.Response(200, json={"photos": [{"alt": f"A {q}", "src": {"large2x": photo_url}}]})
-        return httpx.Response(200, content=jpeg())
+            if results is not None:
+                return httpx.Response(200, json={"photos": results[q]})
+            url = photo_url or f"https://images.pexels.com/photos/{q.replace(' ', '-')}/a.jpeg"
+            return httpx.Response(200, json={"photos": [{"alt": f"A {q}", "src": {"large2x": url}}]})
+        return httpx.Response(200, content=jpeg(color=color_of(request.url)))
 
     return Pexels("test-key", transport=httpx.MockTransport(handler))
 
@@ -99,3 +109,35 @@ def test_provider_from_settings():
     assert from_settings(Settings(_env_file=None)) is None
     assert isinstance(from_settings(Settings(_env_file=None, pexels_api_key="p")), Pexels)
     assert isinstance(from_settings(Settings(_env_file=None, pexels_api_key="p", pixabay_api_key="x")), Pixabay)
+
+
+def hit(url, alt="x"):
+    return {"alt": alt, "src": {"large2x": url}}
+
+
+def test_two_queries_with_the_same_top_photo_get_different_photos():
+    """The dentist site of 2026-12-11 showed one photo twice: both searches found it first."""
+    same = "https://images.pexels.com/photos/7/chair.jpeg"
+    other = "https://images.pexels.com/photos/8/smile.jpeg"
+    found = pexels(results={"dental clinic": [hit(same)], "dentist chair": [hit(same), hit(other)]}).photos(
+        ["dental clinic", "dentist chair"], ACCOUNT_LIMITS
+    )
+    assert len(found) == 2
+    assert found[0][0].content != found[1][0].content
+
+
+def test_a_query_whose_only_photo_is_taken_adds_nothing():
+    same = "https://images.pexels.com/photos/7/chair.jpeg"
+    found = pexels(results={"a": [hit(same)], "b": [hit(same)]}).photos(["a", "b"], ACCOUNT_LIMITS)
+    assert len(found) == 1
+
+
+def test_the_same_picture_at_two_addresses_is_used_once():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.pexels.com":
+            q = request.url.params["query"]
+            return httpx.Response(200, json={"photos": [hit(f"https://images.pexels.com/photos/{q}/a.jpeg")]})
+        return httpx.Response(200, content=jpeg())  # identical bytes for every address
+
+    found = Pexels("k", transport=httpx.MockTransport(handler)).photos(["a", "b"], ACCOUNT_LIMITS)
+    assert len(found) == 1

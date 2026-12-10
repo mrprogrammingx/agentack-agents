@@ -32,7 +32,7 @@ def build(
 ) -> SiteFiles:
     parts = [
         f"## User request\n{request}",
-        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal'})}",
+        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts'})}",
         today_line(),
     ]
     if limits is not None:

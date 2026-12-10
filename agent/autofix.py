@@ -6,7 +6,9 @@
   (the base.css defaults if it names none);
 - <span class="icon" data-icon="NAME"> gets that icon from our set (agent/design/icons.py);
 - fonts follow the site's language: a font without its letters (Fraunces on a Persian site) is
-  swapped for the script's pair from agent/design/fonts.py, and right-to-left pages get dir="rtl".
+  swapped for the script's pair from agent/design/fonts.py, and right-to-left pages get dir="rtl";
+- on right-to-left pages, phone numbers are wrapped in <bdi dir="ltr"> so "+374 98765432" is not
+  shown as "98765432 374+".
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
@@ -87,6 +89,11 @@ def autofix(
         if script.rtl and not re.search(r"<html\b[^>]*\bdir\s*=", html, re.I):
             html = re.sub(r"<html\b", '<html dir="rtl"', html, count=1, flags=re.I)
             notes.append("set right-to-left")
+        if script.rtl:
+            before = html
+            html = ltr_numbers(html)
+            if html != before:
+                notes.append("kept phone numbers left-to-right")
         out.append(f.model_copy(update={"content": html}) if html != f.content else f)
     if swap:
         out = _use_fonts(out, fonts)
@@ -142,3 +149,42 @@ def _logo_img(tag: str, page: str, logos: set[str], site_name: str) -> str:
         return tag
     name = re.sub(r"[<>&\"]", "", site_name).strip()
     return f'<span class="brand-name">{name}</span>' if name else ""
+
+
+# A phone-like run: optional +, then digits with spaces, dashes, dots or brackets; 7+ digits in all.
+_NUMBER = re.compile(r"\+?\d[\d \-().]{5,}\d")
+_TAG = re.compile(r"(<[^>]+>)")
+_RAW = ("script", "style", "title", "textarea")
+
+
+def ltr_numbers(html: str) -> str:
+    """Wrap phone numbers in page text with <bdi dir="ltr">, for right-to-left pages.
+    Only text between tags changes; attributes, scripts, styles and the <title> never do, and a number
+    already inside <bdi> or a dir="ltr" element is left alone."""
+    parts = _TAG.split(html)
+    raw: str | None = None
+    previous = ""
+    for i, part in enumerate(parts):
+        if i % 2:  # a tag
+            name = re.match(r"</?\s*([a-zA-Z0-9]+)", part)
+            tag = name.group(1).lower() if name else ""
+            if raw is None and tag in _RAW and not part.startswith("</"):
+                raw = tag
+            elif raw == tag and part.startswith("</"):
+                raw = None
+            previous = part
+            continue
+        if raw is not None or not part.strip():
+            continue
+        if re.match(r"<bdi\b", previous, re.I) or re.search(r"""\bdir\s*=\s*["']?ltr""", previous, re.I):
+            if not previous.startswith("</"):
+                continue
+        parts[i] = _NUMBER.sub(_wrap_number, part)
+    return "".join(parts)
+
+
+def _wrap_number(m: re.Match) -> str:
+    text = m.group(0)
+    if sum(c.isdigit() for c in text) < 7:
+        return text
+    return f'<bdi dir="ltr">{text}</bdi>'

@@ -72,6 +72,7 @@ def check_quality(
     css = {f.path: f.content for f in files if f.encoding == "utf8" and extension(f.path) == "css"}
     paths = {f.path for f in files}
     has_font_files = any(extension(p) in FONT_FILE_EXTENSIONS for p in paths)
+    photos = {p for p in uploaded if extension(p) in _PHOTO_EXTENSIONS and p not in logos and p in paths}
 
     for f in files:
         name = f.path.rsplit("/", 1)[-1]
@@ -102,6 +103,16 @@ def check_quality(
             target = resolve(f.path, ref)
             if target not in logos:
                 add(f.path, f'shows "{ref}" as a logo, but the person uploaded no such logo; set the name in type')
+        twice = sorted({s for s in scan.img_srcs if scan.img_srcs.count(s) > 1 and resolve(f.path, s) not in logos})
+        for src in twice:
+            add(f.path, f'shows the picture "{src}" more than once; show each picture once (use fewer slots if needed)')
+        if f.path == "index.html" and photos and not _hero_has_picture(f.content):
+            add(
+                f.path,
+                "the first screen (section.hero) has no picture although the site has photos "
+                f"({', '.join(sorted(photos)[:3])}); use one there with .hero--split and .hero__media, "
+                "or .hero--photo with <img class=\"hero__bg\">",
+            )
         if scan.logo_svgs:
             add(f.path, "draws a logo with inline SVG; show only the person's own uploaded logo, or the name in type")
         for found in {int(m.group(1)) for m in _COPYRIGHT_YEAR.finditer(scan.text)}:
@@ -123,10 +134,27 @@ def check_quality(
     return issues
 
 
+_PHOTO_EXTENSIONS = {"webp", "jpg", "jpeg", "png", "avif", "gif"}
+_HERO_OPEN = re.compile(r"""<(?:section|header|div)\b[^>]*\bclass\s*=\s*["'][^"']*\bhero\b[^"']*["'][^>]*>""", re.I)
+_SECTION_EDGE = re.compile(r"</section>|<section\b", re.I)
+
+
+def _hero_has_picture(html: str) -> bool:
+    """True if there is no hero at all (nothing to judge) or the hero holds an <img> or a CSS photo.
+    The hero runs from its opening tag to the next section boundary, so nested <div>s don't cut it short."""
+    m = _HERO_OPEN.search(html)
+    if m is None:
+        return True
+    end = _SECTION_EDGE.search(html, m.end())
+    inner = html[m.start(): end.start() if end else len(html)]
+    return bool(re.search(r"<img\b|url\(", inner, re.I))
+
+
 class _Scan(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.empty_imgs: list[str] = []
+        self.img_srcs: list[str] = []
         self.empty_boxes: list[str] = []
         self.logo_imgs: list[str] = []
         self.logo_svgs = False
@@ -165,6 +193,8 @@ class _Scan(HTMLParser):
             self.icons.append(a.get("data-icon", "").strip().lower())
         if tag == "img":
             src = a.get("src", "")
+            if src:
+                self.img_srcs.append(src)
             if not src or src == "#" or src.lower().startswith("data:,"):
                 self.empty_imgs.append(src)
             if _LOGO_WORD.search(" ".join([src, a.get("alt", ""), marks])):
