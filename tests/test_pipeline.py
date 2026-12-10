@@ -329,3 +329,54 @@ def test_site_name_slugs():
     assert site_name("123 Bakery") == "bakery"
     assert site_name("") is None
     assert len(site_name("a very long name for a bakery in the heart of lisbon")) <= 30
+
+
+# ---- make_llms: a client per agent from its provider -------------------------------------------
+
+def _settings(**overrides):
+    from agent.config import Settings
+
+    base = dict(_env_file=None, llm_base_url="https://llm.example.com/v1", llm_api_key="k",
+                llm_model_planner="p", llm_model_builder="b", llm_model_reviewer="r", llm_bedrock_region="eu-central-1")
+    return Settings(**{**base, **overrides})
+
+
+def test_make_llms_openai_by_default():
+    from agent.llm import LLMClient
+    from agent.pipeline import make_llms
+
+    llms = make_llms(_settings())
+    assert all(type(c) is LLMClient for c in (llms.planner, llms.builder, llms.reviewer))
+
+
+def test_make_llms_bedrock_everywhere_with_per_agent_limits():
+    from agent.bedrock import BedrockClient
+    from agent.pipeline import make_llms
+
+    fake = object()
+    llms = make_llms(_settings(llm_provider="bedrock", llm_builder_effort="high"), bedrock_client=fake)
+    assert all(type(c) is BedrockClient and c._client is fake for c in (llms.planner, llms.builder, llms.reviewer))
+    assert (llms.planner._max_tokens, llms.builder._max_tokens, llms.reviewer._max_tokens) == (16000, 64000, 8000)
+    assert (llms.planner._effort, llms.builder._effort, llms.reviewer._effort) == ("", "high", "")
+    llms = make_llms(_settings(llm_provider="bedrock", llm_structured_output="none"), bedrock_client=fake)
+    assert llms.builder._structured is False
+
+
+def test_make_llms_mixed_providers_and_bedrock_fallback():
+    from agent.bedrock import BedrockClient
+    from agent.llm import FallbackLLM, LLMClient
+    from agent.pipeline import make_llms
+
+    llms = make_llms(
+        _settings(llm_planner_provider="bedrock", llm_model_builder_fallback="eu.fallback",
+                  llm_builder_fallback_provider="bedrock", llm_builder_max_tokens=32000),
+        bedrock_client=object(),
+    )
+    assert type(llms.planner) is BedrockClient and type(llms.reviewer) is LLMClient
+    assert isinstance(llms.builder, FallbackLLM)
+    assert type(llms.builder.primary) is LLMClient and type(llms.builder.fallback) is BedrockClient
+    assert llms.builder.fallback._max_tokens == 32000 and llms.builder.fallback_model == "eu.fallback"
+
+    llms = make_llms(_settings(llm_builder_provider="bedrock", llm_model_builder_fallback="other"),
+                     bedrock_client=object())
+    assert type(llms.builder.primary) is BedrockClient and type(llms.builder.fallback) is LLMClient

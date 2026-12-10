@@ -59,7 +59,9 @@ Events (all of them, with every field and limit, are in [docs/API.md](docs/API.m
 agent/
   config.py       settings from env / .env
   llm.py          OpenAI-compatible Chat Completions client (httpx), streaming with a non-streaming
-                  fallback; QuotaExhausted on 429 or quota errors
+                  fallback; QuotaExhausted on 429 or quota errors. Also the parts both clients share: the
+                  prompt-embedded schema with parse-and-retry-once, FallbackLLM, and Bedrock's schema limits
+  bedrock.py      Amazon Bedrock client (boto3 Converse / ConverseStream) with the same chat() contract
   schemas.py      MasterPlan, PlanWithQuestions, Question, SiteFile, SiteFiles (+ MadeUp, Suggestion), Review, Issue
   events.py       the public SSE events: names, fields, types, limits (docs/API.md matches it, by test)
   questions.py    cleaning the Planner's questions, checking answers
@@ -97,12 +99,42 @@ cp .env.example .env   # then fill in the values
 | `LLM_MODEL_BUILDER_FALLBACK`, `LLM_BUILDER_FALLBACK_BASE_URL`, `LLM_BUILDER_FALLBACK_API_KEY` | optional second Builder, used when the first fails `LLM_BUILDER_ATTEMPTS` (3) times or is out of quota (then skipped for 15 minutes) |
 | `LLM_TIMEOUT_SECONDS` | per-request timeout, default 180 |
 | `LLM_STRUCTURED_OUTPUT` | `json_schema` (default), `json_object` or `none`; `json_schema` falls back automatically if the provider rejects it |
+| `LLM_PROVIDER` | `openai` (default: the OpenAI-compatible settings above) or `bedrock` (Amazon Bedrock) for every agent |
+| `LLM_PLANNER_PROVIDER`, `LLM_BUILDER_PROVIDER`, `LLM_REVIEWER_PROVIDER`, `LLM_BUILDER_FALLBACK_PROVIDER` | optional per-agent provider; empty = `LLM_PROVIDER` |
+| `LLM_BEDROCK_REGION` | region of the Bedrock client; empty = `AWS_REGION` |
+| `LLM_PLANNER_EFFORT`, `LLM_BUILDER_EFFORT`, `LLM_REVIEWER_EFFORT` | Bedrock only: `low`, `medium` or `high`; empty = the model's default |
+| `LLM_PLANNER_MAX_TOKENS`, `LLM_BUILDER_MAX_TOKENS`, `LLM_REVIEWER_MAX_TOKENS` | Bedrock only: output-token cap, default 16000 / 64000 / 8000 (the Builder fallback uses the Builder's) |
 | `PIXABAY_API_KEY`, `PEXELS_API_KEY` | optional; stock photos for new sites whose person sent no photos of their own (Pixabay first). Empty = none |
 
 Switching LLM providers is a config change only: point `LLM_BASE_URL`, `LLM_API_KEY` and the model names at any
 OpenAI-compatible endpoint (for example Gemini's OpenAI-compatible endpoint, from Google's documentation).
 Each agent can use its own provider. A `QuotaExhausted` on any agent fails that build cleanly
-(`failed(quota_exhausted)`); there is no automatic switching between providers.
+(`failed(quota_exhausted)`); the only automatic switch is the optional Builder fallback.
+
+### Amazon Bedrock
+
+Any agent can run on Amazon Bedrock instead: set `LLM_PROVIDER=bedrock` (or one agent's
+`LLM_<AGENT>_PROVIDER=bedrock`) and put Bedrock model or inference-profile IDs in `LLM_MODEL_*`, for example
+`LLM_MODEL_BUILDER=eu.anthropic.claude-sonnet-5-5`. Rolling back is the same setting set back to `openai`.
+
+- **Region and data location.** Use an EU region in `LLM_BEDROCK_REGION` (or `AWS_REGION`) and the `eu.`
+  cross-region inference profiles, so requests stay on EU infrastructure. A `global.` profile may route
+  anywhere.
+- **Credentials** come from boto3's default chain; nothing else in this service reads them, they are never
+  logged, and they aren't checked at startup (a missing or wrong one fails the first call with
+  `llm_http_403`). On a server outside AWS, create an IAM user that may only invoke the chosen models and put
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION` in `.env`; `docker compose` passes `.env` to the
+  container. On AWS, leave the keys out and give the instance or task an IAM role instead. For the CLI on your
+  own machine, `.env` is not enough for the keys (boto3 reads the process environment, not `.env`): export
+  them or use an AWS profile.
+- A bedrock agent needs no `LLM_BASE_URL` or `LLM_API_KEY`. Agents can mix providers, and the Builder
+  fallback can be on either.
+- Structured output: schemas within Bedrock's limits (the Builder's and the Reviewer's) are sent as
+  `outputConfig.textFormat`. The Planner's schemas have too many optional fields, so the Planner relies on the
+  schema in the prompt, as with `LLM_STRUCTURED_OUTPUT=none`. Every reply is still validated and retried once.
+- Errors map to the same `failed.code` values as before. A throttled request is retried once after a few
+  seconds; still throttled, or a service quota hit, is `quota_exhausted` (and the Builder switches to its
+  fallback, if there is one).
 
 The service settings (`AGENT_*`) are listed with their defaults in `.env.example`.
 

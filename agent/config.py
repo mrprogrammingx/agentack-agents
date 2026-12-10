@@ -26,7 +26,12 @@ POSITIVE_INTS = (
     "agent_plans_per_day",
     "agent_plans_per_ip_per_day",
     "llm_builder_attempts",
+    "llm_planner_max_tokens",
+    "llm_builder_max_tokens",
+    "llm_reviewer_max_tokens",
 )
+Provider = Literal["openai", "bedrock"]
+Effort = Literal["", "low", "medium", "high"]
 
 
 class Settings(BaseSettings):
@@ -55,6 +60,23 @@ class Settings(BaseSettings):
     llm_builder_attempts: int = 3
     llm_timeout_seconds: float = 180.0
     llm_structured_output: Literal["json_schema", "json_object", "none"] = "json_schema"
+    # Which client each agent uses: openai (any OpenAI-compatible URL, above) or bedrock (Amazon
+    # Bedrock Converse; LLM_MODEL_* are then Bedrock model or inference-profile IDs). Empty per-agent
+    # provider = LLM_PROVIDER. Bedrock reads AWS credentials from boto3's default chain.
+    llm_provider: Provider = "openai"
+    llm_planner_provider: Literal["", "openai", "bedrock"] = ""
+    llm_builder_provider: Literal["", "openai", "bedrock"] = ""
+    llm_reviewer_provider: Literal["", "openai", "bedrock"] = ""
+    llm_builder_fallback_provider: Literal["", "openai", "bedrock"] = ""
+    llm_bedrock_region: str = ""  # empty = AWS_REGION
+    aws_region: str = ""
+    # Bedrock only: effort (empty = the model's default) and the output-token cap per agent.
+    llm_planner_effort: Effort = ""
+    llm_builder_effort: Effort = ""
+    llm_reviewer_effort: Effort = ""
+    llm_planner_max_tokens: int = 16000
+    llm_builder_max_tokens: int = 64000
+    llm_reviewer_max_tokens: int = 8000
 
     # Service (Milestone 2)
     agent_host: str = "127.0.0.1"
@@ -98,6 +120,13 @@ class Settings(BaseSettings):
         api_key = getattr(self, f"llm_{role}_api_key").get_secret_value().strip() or self.llm_api_key.get_secret_value()
         return base_url, api_key
 
+    def provider(self, role: str) -> str:
+        """openai or bedrock for one agent ("planner", "builder", "reviewer" or "builder_fallback")."""
+        return getattr(self, f"llm_{role}_provider") or self.llm_provider
+
+    def bedrock_region(self) -> str:
+        return self.llm_bedrock_region.strip() or self.aws_region.strip()
+
     def builder_fallback_endpoint(self) -> tuple[str, str]:
         base_url = self.llm_builder_fallback_base_url.strip() or self.llm_base_url
         api_key = self.llm_builder_fallback_api_key.get_secret_value().strip() or self.llm_api_key.get_secret_value()
@@ -107,6 +136,12 @@ class Settings(BaseSettings):
         """Required LLM settings that are empty (per agent, after overrides)."""
         missing = []
         for role in ROLES:
+            if self.provider(role) == "bedrock":
+                if not self.bedrock_region():
+                    missing.append("LLM_BEDROCK_REGION (or AWS_REGION)")
+                if not getattr(self, f"llm_model_{role}").strip():
+                    missing.append(f"LLM_MODEL_{role.upper()}")
+                continue
             base_url, api_key = self.llm_endpoint(role)
             if not base_url.strip():
                 missing.append(f"LLM_BASE_URL (or LLM_{role.upper()}_BASE_URL)")
@@ -131,16 +166,26 @@ class Settings(BaseSettings):
         url = urlparse(self.agentack_api_base_url.strip())
         if url.scheme not in ("http", "https") or not url.netloc:
             problems.append("AGENTACK_API_BASE_URL must be an http(s) URL, e.g. http://api:8000")
+        bedrock_roles = [role for role in ROLES if self.provider(role) == "bedrock"]
+        if self.llm_model_builder_fallback.strip() and self.provider("builder_fallback") == "bedrock":
+            bedrock_roles.append("builder_fallback")
+        if bedrock_roles and not self.bedrock_region():
+            names = ", ".join(role.replace("_", " ") for role in bedrock_roles)
+            problems.append(f"LLM_BEDROCK_REGION (or AWS_REGION) is missing; the agents on Amazon Bedrock need it ({names})")
         for role in ROLES:
-            base_url, api_key = self.llm_endpoint(role)
             upper = role.upper()
+            if role in bedrock_roles:
+                if not getattr(self, f"llm_model_{role}").strip():
+                    problems.append(f"LLM_MODEL_{upper} is missing")
+                continue
+            base_url, api_key = self.llm_endpoint(role)
             if not api_key.strip():
                 problems.append(f"LLM_API_KEY is missing and LLM_{upper}_API_KEY is not set")
             if urlparse(base_url.strip()).scheme not in ("http", "https"):
                 problems.append(f"LLM_BASE_URL is missing or not an http(s) URL, and LLM_{upper}_BASE_URL is not set")
             if not getattr(self, f"llm_model_{role}").strip():
                 problems.append(f"LLM_MODEL_{upper} is missing")
-        if self.llm_model_builder_fallback.strip():
+        if self.llm_model_builder_fallback.strip() and "builder_fallback" not in bedrock_roles:
             base_url, api_key = self.builder_fallback_endpoint()
             if urlparse(base_url.strip()).scheme not in ("http", "https"):
                 problems.append("LLM_BUILDER_FALLBACK_BASE_URL is not an http(s) URL (and LLM_BASE_URL is not set)")

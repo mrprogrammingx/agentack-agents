@@ -115,3 +115,65 @@ def test_ping_must_beat_cloudflares_idle_timeout(seconds):
     [problem] = problems(agent_sse_ping_seconds=seconds)
     assert problem.startswith("AGENT_SSE_PING_SECONDS must be a positive number under 100")
     assert problems(agent_sse_ping_seconds=15) == []
+
+
+# ---- LLM providers (Amazon Bedrock) ------------------------------------------------------------
+
+BEDROCK = dict(GOOD, llm_base_url="", llm_api_key="", llm_provider="bedrock", llm_bedrock_region="eu-central-1")
+
+
+def test_provider_defaults_to_openai_and_can_be_set_per_agent():
+    settings = Settings(**GOOD)
+    assert [settings.provider(r) for r in ("planner", "builder", "reviewer", "builder_fallback")] == ["openai"] * 4
+    settings = Settings(**GOOD, llm_provider="bedrock", llm_reviewer_provider="openai")
+    assert [settings.provider(r) for r in ("planner", "builder", "reviewer", "builder_fallback")] == [
+        "bedrock", "bedrock", "openai", "bedrock"
+    ]
+    assert Settings(**GOOD, llm_builder_fallback_provider="bedrock").provider("builder_fallback") == "bedrock"
+
+
+def test_bedrock_needs_no_base_url_or_key():
+    assert problems(**BEDROCK) == []
+    settings, _ = load_service_settings(**BEDROCK)
+    assert settings.missing_llm() == []
+
+
+def test_bedrock_region_falls_back_to_aws_region():
+    assert Settings(**BEDROCK).bedrock_region() == "eu-central-1"
+    assert Settings(**{**BEDROCK, "llm_bedrock_region": "", "aws_region": "eu-west-1"}).bedrock_region() == "eu-west-1"
+    found = problems(**{**BEDROCK, "llm_bedrock_region": "", "aws_region": ""})
+    assert found == [
+        "LLM_BEDROCK_REGION (or AWS_REGION) is missing; the agents on Amazon Bedrock need it (planner, builder, reviewer)"
+    ]
+    settings, _ = load_service_settings(**{**BEDROCK, "llm_bedrock_region": "", "aws_region": ""})
+    assert settings.missing_llm() == ["LLM_BEDROCK_REGION (or AWS_REGION)"]
+
+
+def test_bedrock_still_needs_a_model():
+    assert problems(**{**BEDROCK, "llm_model_builder": ""}) == ["LLM_MODEL_BUILDER is missing"]
+
+
+def test_mixed_providers_check_each_agent():
+    mixed = dict(GOOD, llm_base_url="", llm_api_key="", llm_planner_provider="bedrock", aws_region="eu-central-1",
+                 llm_builder_base_url="http://b.example.com/v1", llm_builder_api_key="b")
+    assert problems(**mixed) == [
+        "LLM_API_KEY is missing and LLM_REVIEWER_API_KEY is not set",
+        "LLM_BASE_URL is missing or not an http(s) URL, and LLM_REVIEWER_BASE_URL is not set",
+    ]
+
+
+def test_bedrock_builder_fallback_needs_only_a_region():
+    fallback = dict(GOOD, llm_model_builder_fallback="eu.model", llm_builder_fallback_provider="bedrock")
+    assert problems(**fallback, llm_bedrock_region="eu-central-1") == []
+    [problem] = problems(**fallback, llm_bedrock_region="", aws_region="")
+    assert problem.startswith("LLM_BEDROCK_REGION (or AWS_REGION) is missing") and "builder fallback" in problem
+
+
+def test_bad_provider_effort_or_max_tokens_stop_the_service():
+    for overrides in ({"llm_provider": "anthropic"}, {"llm_builder_effort": "extreme"}):
+        settings, found = load_service_settings(**{**GOOD, **overrides})
+        assert settings is None and len(found) == 1
+    assert problems(llm_builder_max_tokens=0) == ["LLM_BUILDER_MAX_TOKENS must be a positive whole number"]
+    assert Settings(**GOOD).llm_planner_max_tokens == 16000
+    assert Settings(**GOOD).llm_builder_max_tokens == 64000
+    assert Settings(**GOOD).llm_reviewer_max_tokens == 8000

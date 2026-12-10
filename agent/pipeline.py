@@ -126,10 +126,24 @@ def run_pipeline(
         yield Event("failed", {"code": exc.code, "status": exc.status})
 
 
-def make_llms(settings, transport=None) -> LLMs:
-    """One LLMClient per agent, each from its optional override or the shared LLM settings."""
+def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
+    """One client per agent: a BedrockClient for an agent whose provider is bedrock, else an LLMClient,
+    each from its optional override or the shared LLM settings. `transport` and `bedrock_client` are
+    for tests."""
 
-    def client(role: str, endpoint: tuple[str, str] | None = None) -> LLMClient:
+    def client(role: str, endpoint: tuple[str, str] | None = None, *, limits_from: str | None = None):
+        if settings.provider(role) == "bedrock":
+            from agent.bedrock import BedrockClient
+
+            limits_from = limits_from or role
+            return BedrockClient(
+                settings.bedrock_region(),
+                timeout=settings.llm_timeout_seconds,
+                max_tokens=getattr(settings, f"llm_{limits_from}_max_tokens"),
+                effort=getattr(settings, f"llm_{limits_from}_effort"),
+                structured_output=settings.llm_structured_output == "json_schema",
+                client=bedrock_client,
+            )
         base_url, api_key = endpoint or settings.llm_endpoint(role)
         return LLMClient(
             base_url,
@@ -141,10 +155,8 @@ def make_llms(settings, transport=None) -> LLMs:
 
     builder = client("builder")
     if fallback_model := settings.llm_model_builder_fallback.strip():
-        builder = FallbackLLM(
-            builder, client("builder", settings.builder_fallback_endpoint()), fallback_model,
-            attempts=settings.llm_builder_attempts,
-        )
+        fallback = client("builder_fallback", settings.builder_fallback_endpoint(), limits_from="builder")
+        builder = FallbackLLM(builder, fallback, fallback_model, attempts=settings.llm_builder_attempts)
     return LLMs(client("planner"), builder, client("reviewer"))
 
 
