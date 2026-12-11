@@ -277,7 +277,8 @@ def test_a_site_still_broken_after_the_last_round_is_not_published():
     llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()), (SiteFiles, site())])
     agentack = FakeAgenTack()
     events = run(llm, agentack, draw=draw)
-    assert events[-1].type == "failed" and events[-1].data == {"code": "broken_layout"}
+    assert events[-1].type == "failed" and events[-1].data == {
+        "code": "broken_layout", "problems": ["index.html: an icon is drawn 1264×1264 px at desktop size"]}
     assert agentack.writes == []
     assert llm.schemas == ["MasterPlan", "SiteFiles", "SiteFiles", "SiteFiles"]  # never reviewed or published
 
@@ -356,7 +357,8 @@ def test_the_service_draws_every_new_site_unless_turned_off(tmp_path, monkeypatc
     from tests.test_service import Env
 
     calls = []
-    monkeypatch.setattr(render, "check_pages", lambda files, pages=None: calls.append(pages) or [])
+    monkeypatch.setattr(render, "check_and_fix_pages",
+                        lambda files, pages=None: calls.append(pages) or render.Drawn(files, []))
     on = Env(tmp_path / "on")
     on.script_build()
     _, events = on.build()

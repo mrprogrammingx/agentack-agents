@@ -201,7 +201,7 @@ def create_app(
     llms = llms or make_llms(settings)
     models = Models(settings.llm_model_planner, settings.llm_model_builder, settings.llm_model_reviewer)
     stock = stock_from_settings(settings)
-    draw = render.check_pages if settings.agent_draw_check else None
+    draw = render.check_and_fix_pages if settings.agent_draw_check else None
     builds = _Builds(settings.agent_max_concurrent_builds)
     hash_secret = settings.agent_hash_secret.get_secret_value()
     ip_salt = settings.agent_ip_hash_salt.get_secret_value()
