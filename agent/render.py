@@ -31,7 +31,10 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
 - on a right-to-left page: text in Arabic script whose computed direction is ltr (not in a <bdi>), and a
   question row (a summary or button holding words and an icon-only sibling) whose words are drawn to the
   left of the icon.
-Skip links and visually hidden text are never on screen on purpose and are not measured.
+Skip links and visually hidden text are never on screen on purpose and are not measured. Neither is text that
+is not drawn: inside a closed <details> (its summary is measured), a hidden or display: none box, or a box
+collapsed to nothing with overflow hidden. Each page with a closed <details> is measured a second time with
+them all opened, for covered, cut off, sticking out and faint text in the answers.
 
 The browser has JavaScript off and no network: the site's own files are served from memory, every
 other request is refused, except the web fonts we bundle (agent/design/fonts/): a font stylesheet asked of
@@ -428,6 +431,7 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
                             # hide the sideways scroll: always compare with the real screen width.
                             data["width"] = width
                             data["black"] = _black(page, width, height)
+                            _measure_opened(page, data)
                         finally:
                             page.close()
                         out.append((path, size, data))
@@ -495,6 +499,32 @@ def _serve_font(route, url: str) -> bool:
     return False
 
 
+_OPENED = " (with its question opened)"
+
+# A closed <details> with something besides its summary in it (an answer to measure once it is opened).
+_HAS_CLOSED = """() => [...document.querySelectorAll('details:not([open])')].some(
+  (d) => [...d.children].some((c) => c.tagName !== 'SUMMARY' && c.textContent.trim()))"""
+_OPEN_ALL = "() => { document.querySelectorAll('details').forEach((d) => { d.open = true; }); }"
+
+
+def _measure_opened(page, data: dict) -> None:
+    """Text inside a closed <details> is not drawn, so the first measurement skips it. Open them all on the
+    same loaded page (no new load, picture or screenshot: about one more measurement) and add what is wrong
+    with the answers now: text covered by or cut off by something, sticking out sideways, too faint. Problems
+    already found in the first measurement are not repeated."""
+    if not page.evaluate(_HAS_CLOSED):
+        return
+    page.evaluate(_OPEN_ALL)
+    opened = page.evaluate(_MEASURE, _LIMITS)
+    for key in ("covered", "cut", "wide"):
+        have = {e["where"] for e in data[key]}
+        for e in opened[key]:
+            if e["where"] not in have and len(data[key]) < 3:
+                data[key].append({**e, "where": e["where"] + _OPENED})
+    have = {c["selector"] for c in data["contrast"]}
+    data["contrast"].extend(c for c in opened["contrast"] if c["selector"] not in have)
+
+
 def _black(page, width: int, height: int) -> float:
     """black_share of the page, one screen-high screenshot at a time (at most MAX_BANDS screens), so a long
     page never becomes one huge image in the browser or here."""
@@ -541,9 +571,16 @@ _MEASURE = """
       ? '.' + owner.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
     return (owner === el ? '' : el.tagName.toLowerCase() + ' in ') + tag + id + cls;
   };
+  // Drawn at all: not display: none, hidden or see-through itself, and not inside a box that isn't drawn (a
+  // closed <details> hides its answer with content-visibility: hidden, which still leaves the answer a
+  // layout rectangle to measure; a tab panel or a hidden parent). checkVisibility reads all of it. A see-through
+  // parent alone does not count: a page that fades its sections in with a script shows them in the end.
   const shown = (el) => {
     const s = getComputedStyle(el);
-    return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+    if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity || '1') <= 0) return false;
+    if (s.display === 'contents') return !el.parentElement || shown(el.parentElement);  // no box of its own
+    return typeof el.checkVisibility !== 'function'
+      || el.checkVisibility({ visibilityProperty: true });
   };
   const out = { width: W, height: H, scroll_width: document.documentElement.scrollWidth,
                 icons: [], covers: [], fixed: [], wide: [], headers: [], bars: [], header_pinned_px: 0 };

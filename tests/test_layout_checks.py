@@ -267,3 +267,75 @@ def test_real_a_split_the_builder_sizes_on_purpose_keeps_its_columns(real_browse
         finally:
             browser.close()
     assert abs(a / b - 2) < 0.05, (a, b)
+
+
+# ---- text that is not drawn (a closed <details>, a collapsed box) is not measured ---------------------
+
+QUESTIONS = ["چقدر طول می‌کشد؟", "آیا درمان درد دارد؟", "هزینه چقدر است؟"]
+ANSWER = ("پاسخ این پرسش را در اینجا می‌نویسیم و آن را با دقت و حوصله برای همه‌ی بیماران توضیح می‌دهیم "
+          "تا هیچ ابهامی باقی نماند و هر کس بداند چه انتظاری داشته باشد.")
+
+
+def faq(classes: str = "faq reveal", extra: str = "", answer: str = f"<p>{ANSWER}</p>", before: str = "") -> str:
+    rows = "".join(f'<details><summary>{q}</summary><div class="faq__answer">{answer}</div></details>'
+                   for q in QUESTIONS)
+    return (HEADER + '<main><section class="section"><div class="container"><h2>پرسش‌ها</h2>'
+            f'{before}<div class="{classes}">{rows}{extra}</div></div></section></main>')
+
+
+def test_real_a_faq_with_closed_answers_passes_with_base_css(real_browser):
+    # The exact markup that failed every build: base.css's .faq with .reveal, three closed <details>.
+    assert layout(draw(faq())) == []
+
+
+def test_real_a_faq_whose_details_clip_their_corners_passes(real_browser):
+    assert layout(draw(faq(), ".faq details{overflow:hidden}")) == []
+    assert layout(draw(faq("faq"), ".faq details{overflow:hidden}")) == []
+
+
+def test_real_reveal_does_not_hide_text_from_the_checks(real_browser):
+    # .reveal is only an entrance animation (and only for people who allow motion): its text is drawn and
+    # measured where it ends up, so text really under a picture is still caught.
+    body = (f'<main><div class="pair"><p class="words reveal">{TEXT}</p>{IMG.replace("<img", "<img class=over")}</div></main>')
+    css = ".pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.words{width:900px}.over{position:relative}"
+    assert having(draw(body, css), "text is covered by img.over", "p.words")
+
+
+def test_real_an_answer_covered_when_opened_is_caught(real_browser):
+    over = f'<img class="over" src="{PHOTO}" width="400" height="300" alt="">'
+    found = draw(faq(answer=f"<p>{ANSWER}</p>{over}"),
+                 ".over{position:absolute;width:100%;height:80px;margin-top:-50px}")
+    assert having(found, "text is covered by img", "p in div.faq__answer", "with its question opened")
+
+
+def test_real_an_answer_cut_off_when_opened_is_caught(real_browser):
+    found = draw(faq(), ".faq__answer{max-height:14px;overflow:hidden}")
+    assert having(found, "text is cut off", "p in div.faq__answer", "with its question opened")
+
+
+def test_real_a_covered_question_is_still_caught(real_browser):
+    over = f'<img class="over" src="{PHOTO}" width="400" height="300" alt="">'
+    found = draw(faq(extra=over), ".faq{position:relative}.over{position:absolute;top:0;width:100%;height:60px}")
+    assert having(found, "text is covered by img", "summary")
+
+
+def test_real_boxes_that_are_not_drawn_are_not_measured(real_browser):
+    # A tab panel (hidden, display: none), an accordion collapsed with max-height: 0 and overflow: hidden, and a
+    # box kept at height 0: their text is on no screen, so it cannot be covered or cut off.
+    over = f'<img class="over" src="{PHOTO}" width="400" height="300" alt="">'
+    panels = (f'<div class="tab" hidden><p>{TEXT}</p></div><div class="tab2"><p>{TEXT}</p></div>'
+              f'<div class="fold"><p>{TEXT}</p></div><div class="zero"><p>{TEXT}</p></div>')
+    body = (HEADER + '<main><section class="section"><div class="container"><div class="stage">'
+            f'{panels}{over}</div></div></section></main>')
+    css = (".tab{display:block}.tab[hidden]{display:none}.tab2{display:none}"
+           ".fold{max-height:0;overflow:hidden}.zero{height:0;overflow:hidden}"
+           ".stage{position:relative;min-height:300px}.stage .over{position:absolute;inset:0;width:100%;height:100%}")
+    assert layout(draw(body, css)) == []
+
+
+def test_real_text_hidden_from_screen_readers_but_drawn_is_still_measured(real_browser):
+    over = f'<img class="over" src="{PHOTO}" width="400" height="300" alt="">'
+    body = (HEADER + '<main><section class="section"><div class="container">'
+            f'<div class="stage"><p aria-hidden="true">{TEXT}</p>{over}</div></div></section></main>')
+    css = ".stage{position:relative;min-height:300px}.stage .over{position:absolute;inset:0;width:100%;height:100%}"
+    assert having(draw(body, css), "text is covered")
