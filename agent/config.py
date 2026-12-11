@@ -104,6 +104,9 @@ class Settings(BaseSettings):
     agent_reserved_calls: int = 0
     # False: the Planner never asks questions; a new chat builds straight away (as before Milestone 5).
     agent_ask_questions: bool = True
+    # True: every site we build is drawn in a real browser (agent/render.py) before publishing, and a
+    # site drawn broken is not published. Needs Chromium, which the Docker image installs.
+    agent_draw_check: bool = True
     # First messages of new chats (the Planner may only ask questions): per account and per IP, per day.
     agent_plans_per_day: int = 20
     agent_plans_per_ip_per_day: int = 30

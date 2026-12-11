@@ -14,6 +14,15 @@ from agent.schemas import Issue, MadeUp, MasterPlan, SiteFile, SiteFiles
 from agent.stream_paths import FilePaths
 
 PROMPT = (Path(__file__).parent / "prompts" / "builder.md").read_text(encoding="utf-8")
+# For a site the person made themselves (uploaded without our base.css): the prompt's base.css rules don't apply.
+NO_BASE_CSS = (
+    "## This site has no base.css\n"
+    "The person made this site themselves, so it has no base.css and none is added. Ignore what the "
+    "instructions say about base.css: do not link it, and do not use its class names (.site-nav, .section, "
+    ".grid, .card, .button, .icon and the rest) or <span class=\"icon\"> icons unless the site's own CSS "
+    "already styles them. Style anything new in the site's own stylesheet, matching its look. Give any "
+    "<svg> a width and height."
+)
 MAX_ISSUES = 30
 
 
@@ -29,6 +38,7 @@ def build(
     images: list | None = None,
     made_up: list[MadeUp] | None = None,
     on_file: Callable[[str], None] | None = None,
+    base_css: bool = True,
 ) -> SiteFiles:
     parts = [
         f"## User request\n{request}",
@@ -39,6 +49,8 @@ def build(
         parts.append("## Account limits\n" + limits.describe())
     if (lang_part := language_part(plan.language)) is not None:
         parts.append(lang_part)
+    if not base_css:
+        parts.append(NO_BASE_CSS)
     if images:
         parts.append("## The person's images\n" + "\n".join(note.line() for note in images))
     if current_files:

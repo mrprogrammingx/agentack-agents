@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from agent import autofix, checks, i18n, quality
+from agent import autofix, checks, i18n, quality, render
 from agent.agents import builder, planner, reviewer
 from agent.events import clip, clip_list
 from agent.llm import FallbackLLM, LLMClient, LLMError
@@ -73,16 +73,22 @@ class _Attempt:
     round: int
     review: Review | None = None
     rejected: bool = False  # AgenTack refused to publish it
+    drawn: bool = False  # the drawn-page check (agent/render.py) has looked at it
 
     @property
     def ok(self) -> bool:
         return not self.check_issues and self.review is not None and self.review.passed
 
-    def score(self) -> tuple[int, int, int]:
+    @property
+    def broken(self) -> int:
+        """Issues that block publishing: the site would be drawn broken."""
+        return sum(1 for i in self.check_issues if i.category == quality.BROKEN)
+
+    def score(self) -> tuple[int, int, int, int]:
         """Lower is better."""
         if self.review is None:
-            return (len(self.check_issues), 1, 1000)
-        return (len(self.check_issues), 0 if self.review.passed else 1, len(self.review.issues))
+            return (self.broken, len(self.check_issues), 1, 1000)
+        return (self.broken, len(self.check_issues), 0 if self.review.passed else 1, len(self.review.issues))
 
 
 def run_pipeline(
@@ -102,6 +108,7 @@ def run_pipeline(
     made_up: list[MadeUp] | None = None,
     before_build: Callable[[], str | None] | None = None,
     stock=None,
+    draw: Callable[[list[SiteFile], list[str]], list[Issue]] | None = None,
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -111,7 +118,9 @@ def run_pipeline(
     Planner ask questions; `draft_plan` + `answers` continue after them. `images` are
     (SiteFile, ImageNote) pairs of the person's own images. `before_build` runs once planning is
     done and before building; a code it returns ends the run with failed(code). `stock` (a
-    `stock.Stock`) adds stock photos to a new site whose person sent no images.
+    `stock.Stock`) adds stock photos to a new site whose person sent no images. `draw` (usually
+    render.check_pages) draws the changed pages of a site we built (one with base.css) in a real
+    browser; a site still drawn broken after the last fix round ends with failed("broken_layout").
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
     try:
@@ -121,8 +130,10 @@ def run_pipeline(
             return
         yield from _run(
             request, llms, agentack, models, site_id, current_files, allow_name, limits,
-            ask, draft_plan, answers, images or [], made_up, before_build, stock,
+            ask, draft_plan, answers, images or [], made_up, before_build, stock, draw,
         )
+    except render.RenderError as exc:
+        yield Event("failed", {"code": exc.code})
     except LLMError as exc:  # includes QuotaExhausted -> code "quota_exhausted"
         yield Event("failed", {"code": exc.code})
     except AgenTackError as exc:
@@ -165,7 +176,7 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
-    ask, draft_plan, answers, images, made_up, before_build, stock=None,
+    ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None,
 ) -> Iterator[Event]:
     follow_up = site_id is not None
 
@@ -202,6 +213,25 @@ def _run(
     if not follow_up or any(f.path == autofix.BASE_CSS for f in current_files or []):
         carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css()]
     carry_paths = {f.path for f in carry}
+    # Our own sites (with base.css) are drawn in a browser before publishing; the person's own uploaded
+    # sites are theirs, so only the static checks look at those.
+    ours = any(f.path == autofix.BASE_CSS for f in carry)
+    before = {f.path: f.content for f in current_files or [] if f.encoding == "utf8"}
+
+    def drawn_issues(attempt: "_Attempt") -> list[Issue]:
+        """The drawn-page check for the pages this build changed (all of them on a new site)."""
+        attempt.drawn = True
+        if draw is None or not ours:
+            return []
+        changed = [
+            f.path for f in attempt.files
+            if f.encoding == "utf8" and checks.extension(f.path) == "html" and before.get(f.path) != f.content
+        ]
+        if not changed:
+            return []
+        with _timed("drawing"):
+            return draw(attempt.files, changed)
+
     # Only the person's own uploads may be a logo; only https addresses they gave may load as pictures.
     logos = quality.logo_paths(notes) | {
         f.path for f in current_files or [] if f.encoding == "base64" and quality.is_logo_path(f.path)
@@ -248,7 +278,7 @@ def _run(
             built = yield from _build_streaming(
                 lambda on_file: builder.build(
                     llms.builder, models.builder, plan, request, issues, base,
-                    limits=limits, images=notes, made_up=made_up, on_file=on_file,
+                    limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours,
                 ),
                 rounds,
             )
@@ -264,10 +294,12 @@ def _run(
         found = checks.check_site(files, limits, allowed_urls)
         found += [
             i for i in quality.check_quality(
-                files, logos=logos, uploaded=uploaded, request=None if follow_up else given
+                files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before,
             ) if i not in found
         ]
         attempt = _Attempt(files, found, built, rounds)
+        if not found:  # drawing is only worth it once the code checks pass
+            attempt.check_issues = drawn_issues(attempt)
         attempts.append(attempt)
         yield Event("checks", {"problems": clip_list(map(_issue_text, attempt.check_issues), 160, 5)})
         if not attempt.check_issues:
@@ -285,11 +317,23 @@ def _run(
             base, rounds = files, rounds + 1
             continue
         else:
-            chosen = min(
-                (a for a in attempts if not a.rejected),
-                key=lambda a: (*a.score(), -attempts.index(a)),
-            )
             log.info("pipeline.cap_reached attempts=%d", len(attempts))
+            chosen = None
+            for candidate in sorted(
+                (a for a in attempts if not a.rejected), key=lambda a: (*a.score(), -attempts.index(a))
+            ):
+                if not candidate.drawn:
+                    candidate.check_issues = candidate.check_issues + [
+                        i for i in drawn_issues(candidate) if i not in candidate.check_issues
+                    ]
+                if not candidate.broken:
+                    chosen = candidate
+                    break
+            if chosen is None:
+                # Never publish a site that would be drawn broken (icons covering the screen, no styles).
+                log.warning("pipeline.broken_layout attempts=%d", len(attempts))
+                yield Event("failed", {"code": "broken_layout"})
+                return
             if chosen.review is None:
                 # Never publish anything the Reviewer has not seen (safety gate).
                 yield Event("reviewing")

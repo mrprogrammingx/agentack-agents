@@ -8,7 +8,9 @@
 - fonts follow the site's language: a font without its letters (Fraunces on a Persian site) is
   swapped for the script's pair from agent/design/fonts.py, and right-to-left pages get dir="rtl";
 - on right-to-left pages, phone numbers are wrapped in <bdi dir="ltr"> so "+374 98765432" is not
-  shown as "98765432 374+".
+  shown as "98765432 374+";
+- on a site we built (one that has base.css), every page links base.css before its own stylesheets,
+  so the header, menu, sections and icons never depend on the Builder remembering the link.
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
@@ -19,10 +21,10 @@ from urllib.parse import quote_plus
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
-from agent.quality import _LOGO_WORD
+from agent.quality import _LOGO_WORD, BASE_CSS
 from agent.schemas import SiteFile
 
-BASE_CSS = "base.css"
+__all__ = ["BASE_CSS", "autofix", "font_link", "link_base_css", "ltr_numbers"]
 _GENERIC = {
     "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif", "ui-serif",
     "ui-monospace", "-apple-system", "blinkmacsystemfont", "segoe ui", "roboto", "helvetica", "helvetica neue",
@@ -64,13 +66,20 @@ def autofix(
         fonts = list(dict.fromkeys([script.heading, script.body]))
         if any(_named_fonts(css_text)):
             notes.append(f"swapped fonts without {script.name} letters")
+    has_base = any(f.path == BASE_CSS for f in kept)
     out: list[SiteFile] = []
     for f in kept:
         if f.encoding != "utf8" or extension(f.path) != "html":
             out.append(f)
             continue
-        html = _YEAR.sub(lambda m: m.group(1) + str(year), f.content)
-        if html != f.content:
+        html = f.content
+        if has_base:
+            html = link_base_css(html, f.path)
+            if html != f.content:
+                notes.append("linked base.css")
+        before = html
+        html = _YEAR.sub(lambda m: m.group(1) + str(year), html)
+        if html != before:
             notes.append("set the copyright year")
         before = html
         html = _IMG.sub(lambda m: _logo_img(m.group(0), f.path, logos, site_name), html)
@@ -98,6 +107,39 @@ def autofix(
     if swap:
         out = _use_fonts(out, fonts)
     return out, list(dict.fromkeys(notes))
+
+
+_STYLESHEET = re.compile(r"""<link\b[^>]*\brel\s*=\s*["']?stylesheet\b[^>]*>""", re.I)
+_HREF = re.compile(r"""\bhref\s*=\s*(["'])(.*?)\1""", re.I | re.S)
+_STYLE_TAG = re.compile(r"<style\b", re.I)
+
+
+def link_base_css(html: str, page: str) -> str:
+    """The page with exactly one base.css link, placed before its own stylesheets and <style> blocks
+    (so styles.css can override it). A page with no <head> is left alone: quality reports it."""
+    links = [m for m in _STYLESHEET.finditer(html) if _HREF.search(m.group(0))]
+    base = [m for m in links if resolve(page, _HREF.search(m.group(0)).group(2)) == BASE_CSS]
+    own = [
+        m for m in links
+        if m not in base and not _HREF.search(m.group(0)).group(2).lower().startswith(("https:", "http:", "//"))
+    ]
+    style = _STYLE_TAG.search(html)
+    first_own = min([m.start() for m in own] + ([style.start()] if style else []), default=None)
+    if len(base) == 1 and (first_own is None or base[0].start() < first_own):
+        return html  # already right
+    for m in reversed(base):  # take out every misplaced or repeated one, then add one in the right place
+        html = html[: m.start()] + html[m.end():]
+    links = [m for m in _STYLESHEET.finditer(html) if _HREF.search(m.group(0))]
+    own = [m for m in links if not _HREF.search(m.group(0)).group(2).lower().startswith(("https:", "http:", "//"))]
+    style = _STYLE_TAG.search(html)
+    tag = f'<link rel="stylesheet" href="{"../" * page.count("/")}{BASE_CSS}">'
+    first_own = min([m.start() for m in own] + ([style.start()] if style else []), default=None)
+    if first_own is not None:
+        return html[:first_own] + tag + html[first_own:]
+    head_end = re.search(r"</head>", html, re.I)
+    if head_end:
+        return html[: head_end.start()] + tag + html[head_end.start():]
+    return html
 
 
 def font_link(families: list[str]) -> str:

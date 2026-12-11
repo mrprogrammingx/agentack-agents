@@ -31,11 +31,13 @@ def test_every_icon_is_a_valid_svg():
 
 
 def test_named_icons_are_drawn_from_the_set_and_pass():
-    files, notes = autofix([page('<span data-icon="phone"><svg><path d="M0 0"/></svg></span>')],
+    # A site we build always has base.css (it sizes the icons); autofix links it on the page.
+    files, notes = autofix([page('<span data-icon="phone"><svg><path d="M0 0"/></svg></span>'), base_css()],
                            site_name="X", logos=set(), uploaded=set(), today=TODAY)
     out = files[0].content
     assert ICONS["phone"] in out and 'class="icon"' in out and 'd="M0 0"' not in out
-    assert "drew the icons from our set" in notes
+    assert '<link rel="stylesheet" href="base.css">' in out
+    assert "drew the icons from our set" in notes and "linked base.css" in notes
     assert check_quality(files, today=TODAY) == []
 
 
