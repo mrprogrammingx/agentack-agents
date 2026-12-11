@@ -6,7 +6,8 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
   (how an icon looks when base.css, which sizes icons, is not loaded);
 - a shape covering the screen: any <svg> over COVER_SHARE of the screen's area;
 - something sticking out past the side of the screen (cut off, or the page scrolls sideways);
-- something fixed on screen (position: fixed) covering more than FIXED_SHARE of it;
+- something fixed on screen (position: fixed or sticky) covering more than FIXED_SHARE of it;
+- a sticky or fixed header taller than HEADER_SHARE of the screen's height (on phone and desktop);
 - a large solid black area in the screenshot (BLACK_SHARE of one screen), which is how an unstyled
   shape shows;
 - text that is hard to read: below 4.5:1 contrast with the colour drawn behind it (3:1 for large text,
@@ -50,6 +51,7 @@ VIEWPORTS = (("desktop", 1280, 800), ("phone", 390, 844))
 ICON_MAX_PX = 96
 COVER_SHARE = 0.5
 FIXED_SHARE = 0.3
+HEADER_SHARE = 0.15  # the most of the screen's height a sticky or fixed header may take
 BLACK_SHARE = 0.25
 OVERLAY_ALPHA = 0.4  # the least opacity of a shade between a photo and the text on it
 OFF_CENTRE = 0.2  # an icon's centre may be off its box's centre by this share of the box
@@ -112,7 +114,9 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
     for (p, size), d in again.items():
         for t in d.get("contrast", []):
             sel = t.get("selector", "")
-            owner = sel if sel in written[p] else next((s for s in written[p] if sel.startswith(s + " > ")), None)
+            btn = (t.get("button") or {}).get("selector")
+            owner = sel if sel in written[p] else btn if btn in written[p] else next(
+                (s for s in written[p] if sel.startswith(s + " > ")), None)
             if owner is None:
                 continue
             was = before.get((p, size, sel))
@@ -192,6 +196,12 @@ def problems(data: dict, size: str) -> list[str]:
         )
     for el in data["fixed"]:
         out.append(f"{el['where']} stays fixed on screen and covers {el['share']}% of it {at}; make it small or not fixed")
+    for h in data.get("headers", []):
+        out.append(
+            f"the header takes {h['share']}% of the {size} screen ({h['px']} px high, {h['where']}) and stays on it "
+            f"while scrolling ({data['width']} px wide); keep the header to the name, the nav and at most one short "
+            "button, and don't make it sticky or fixed on phones"
+        )
     if data.get("black", 0) >= BLACK_SHARE:
         out.append(
             f"{round(data['black'] * 100)}% of one screen is solid black {at}, usually a shape or icon "
@@ -322,7 +332,7 @@ def black_share(png: bytes, screen_height: int) -> float:
     return worst
 
 
-_LIMITS = {"icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE, "overlay": OVERLAY_ALPHA,
+_LIMITS = {"icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE, "header": HEADER_SHARE, "overlay": OVERLAY_ALPHA,
            "offcentre": OFF_CENTRE, "gap": MIN_GAP}
 _BLACK_LEVEL = 6  # 0-255: darker than this on every channel counts as solid black
 
@@ -344,7 +354,7 @@ _MEASURE = """
     return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
   };
   const out = { width: W, height: H, scroll_width: document.documentElement.scrollWidth,
-                icons: [], covers: [], fixed: [], wide: [] };
+                icons: [], covers: [], fixed: [], wide: [], headers: [] };
   for (const svg of document.querySelectorAll('svg')) {
     if (svg.parentElement && svg.parentElement.closest('svg')) continue;
     if (!shown(svg)) continue;
@@ -358,12 +368,25 @@ _MEASURE = """
     }
   }
   for (const el of document.querySelectorAll('body *')) {
-    if (getComputedStyle(el).position !== 'fixed' || !shown(el)) continue;
+    const pos = getComputedStyle(el).position;
+    if ((pos !== 'fixed' && pos !== 'sticky') || !shown(el)) continue;
     const r = el.getBoundingClientRect();
     const w = Math.max(0, Math.min(r.right, W) - Math.max(r.left, 0));
     const h = Math.max(0, Math.min(r.bottom, H) - Math.max(r.top, 0));
     if (w * h > limits.fixed * screen) out.fixed.push({ where: label(el), share: Math.round(100 * w * h / screen) });
+    // A header that stays on screen: the page's header (or a full-width bar at the top) pinned there.
+    const isHeader = el.matches('header, .site-header, [role="banner"]') || (r.top <= 1 && w >= 0.9 * W);
+    if (isHeader && !el.parentElement.closest('header, .site-header, [role="banner"]') && r.top < H / 2
+        && h > limits.header * H) {
+      out.headers.push({ where: label(el), share: Math.round(100 * h / H), px: Math.round(h) });
+    }
   }
+  // The header's height and its buttons, whether pinned or not (for tests and reports).
+  const hd = document.querySelector('.site-header, body > header');
+  out.header_px = hd ? Math.round(hd.getBoundingClientRect().height) : 0;
+  out.header_buttons = hd ? [...hd.querySelectorAll('.button')].filter(shown).map((b) => {
+    const r = b.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top) };
+  }).filter((b) => b.w > 0) : [];
   // Something sticking out past the side of the screen: cut off (base.css clips the page sideways) or,
   // without base.css, making the page scroll sideways. Skipped: anything inside a box that clips or
   // scrolls on purpose (a carousel, the hero), and anything placed wholly off screen (a skip link).
@@ -766,8 +789,12 @@ _MEASURE = """
       const selector = path(el);
       if (seen.has(selector) || out.contrast.length >= 80) continue;
       seen.add(selector);
+      // Text in a .button with a solid background of its own: the button may be darkened instead (contrast_fix).
+      const btn = el.closest('.button');
+      const btnBg = btn ? rgba(getComputedStyle(btn).backgroundColor) : null;
+      const button = btn && btnBg[3] > 0.99 ? { selector: path(btn), bg: hex(btnBg) } : null;
       out.contrast.push({ where, text, fg: hex(fg), bg: hex(bg), ratio: Math.floor(got * 100) / 100, need,
-                          selector, large: need === 3 });
+                          selector, large: need === 3, button });
     }
   }
   window.scrollTo(0, startY);
