@@ -74,6 +74,9 @@ Every site gets `base.css`, a tested design system, added automatically: never r
 - **Light.** Pictures are compressed (WebP or AVIF); any video is short, muted, `playsinline`, and has a poster.
 - Text contrast is at least 4.5:1 (3:1 for large text), including text on buttons and coloured sections. Visible `:focus-visible` styles. Give the site a distinct character that fits its subject; avoid a generic template look.
 
+## Added for you in code (don't write these)
+- Share tags (`og:` and `twitter:`) made from your `<title>` and `<meta name="description">`, a site icon (`favicon.svg`), a small phone-only contact bar made from the WhatsApp, `tel:` and map links already on the page, and schema.org JSON-LD for a local business made from the facts in your text. Don't write any of them: no `og:` tags, no icon link, no fixed bottom bar, no `ld+json`. Do make the `<title>` and description specific, and keep the contact links on the page.
+
 ## Accessibility
 - Every `<img>` has meaningful `alt` text (or `alt=""` if decorative). Inline SVG is either `aria-hidden="true"` (decorative) or `role="img"` with a `<title>`.
 - Icon-only buttons and links have an `aria-label`. Link text makes sense on its own.

@@ -71,6 +71,9 @@ agent/
   agents/         planner.py, builder.py, reviewer.py and their prompts/*.md
   checks.py       local copy of AgenTack's upload rules (per kind) + external-URL and broken-link checks
   quality.py      final check before publishing: empty picture slots, logos not uploaded, wrong year, no web font
+  share.py        share tags (Open Graph, Twitter) and the generated SVG icon, written in code by autofix
+  action_bar.py   the phone-only quick-contact bar, built from the contact links a page already has
+  jsonld.py       schema.org JSON-LD for a local business, only from facts the site's text states
   publisher.py    AgenTack API client: verify_key, create_site, replace_site, rename_site
   pipeline.py     orchestrator, yields events
   cli.py          command-line entry point

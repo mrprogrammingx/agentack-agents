@@ -6,6 +6,7 @@ stricter rules (fewer and smaller files, no scripts, SVG or forms).
 
 import base64
 import binascii
+import json
 import posixpath
 import re
 from dataclasses import dataclass, replace
@@ -231,6 +232,11 @@ def _content_problems(
             problems += _css_problems(f.path, css, paths, allowed_urls)
         for script in scan.scripts:
             problems += _js_problems(script)
+        for data in scan.ldjson:  # structured data is data, not code: it must only be valid JSON
+            try:
+                json.loads(data)
+            except ValueError:
+                problems.append('<script type="application/ld+json"> is not valid JSON; fix it or remove it')
     elif ext == "css":
         problems += _css_problems(f.path, f.content, paths, allowed_urls)
     elif ext == "js":
@@ -306,12 +312,14 @@ class _HTMLScan(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.refs: list[tuple[str, str, str]] = []
         self.scripts: list[str] = []
+        self.ldjson: list[str] = []  # <script type="application/ld+json"> bodies: data, never run, never loaded from anywhere
         self.styles: list[str] = []
         self.has_viewport = False
         self.module_script = False
         self.password_input = False
         self.trial_tags: set[str] = set()  # what AgenTack's guest rules forbid
         self._inside: str | None = None
+        self._ld: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k.lower(): (v or "").strip() for k, v in attrs}
@@ -321,7 +329,8 @@ class _HTMLScan(HTMLParser):
             if a.get("type", "").lower() == "module":
                 self.module_script = True
             if "src" not in a:
-                self._inside = "script"
+                self._inside = "ldjson" if a.get("type", "").lower() == "application/ld+json" else "script"
+                self._ld = []
         if tag == "style":
             self._inside = "style"
         if tag == "input" and a.get("type", "").lower() == "password":
@@ -345,10 +354,14 @@ class _HTMLScan(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         if tag in ("script", "style"):
+            if self._inside == "ldjson":
+                self.ldjson.append("".join(self._ld))
             self._inside = None
 
     def handle_data(self, data: str) -> None:
-        if self._inside == "script":
+        if self._inside == "ldjson":
+            self._ld.append(data)
+        elif self._inside == "script":
             self.scripts.append(data)
         elif self._inside == "style":
             self.styles.append(data)
