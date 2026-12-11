@@ -14,7 +14,15 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
   blending any that are see-through (only below BLOCKING_CONTRAST does it block publishing; weaker
   contrast goes back to the Builder as a "quality" issue); text over a photo (an <img> or a background-image) needs a shade
   between them, a background colour or gradient at least OVERLAY_ALPHA opaque (MAX_CONTRAST per page);
-- an icon not centred in its .icon box (its centre off by more than OFF_CENTRE of the box).
+- an icon not centred in its .icon box (its centre off by more than OFF_CENTRE of the box);
+- text covered by another element: at points along its lines, a picture or a box with a solid background
+  (not an ancestor or child of it, not fixed or sticky like the header or a WhatsApp button) drawn on top;
+- text cut off by a box that hides what overflows it (overflow: hidden or clip), by more than 2 px; the
+  sideways check above skips such boxes on purpose, so this one covers them (boxes that scroll are fine);
+- no space: a heading, paragraph or button within MIN_GAP of the header's bottom or of a picture;
+- in a card: anything placed outside the card's box, and an icon or badge within MIN_GAP of its edge;
+- footer columns side by side whose tops differ by more than MIN_GAP (desktop only).
+Skip links and visually hidden text are never on screen on purpose and are not measured.
 
 The browser has JavaScript off and no network: the site's own files are served from memory, every
 other request is refused. Problems are Issues of category "broken": they go back to the Builder, and a
@@ -41,6 +49,7 @@ FIXED_SHARE = 0.3
 BLACK_SHARE = 0.25
 OVERLAY_ALPHA = 0.4  # the least opacity of a shade between a photo and the text on it
 OFF_CENTRE = 0.2  # an icon's centre may be off its box's centre by this share of the box
+MIN_GAP = 8  # px: the least space between text and the header, a picture, or the edge of its card
 MAX_CONTRAST = 3  # unreadable-text problems reported per page
 BLOCKING_CONTRAST = 3.0  # below this, text blocks publishing; up to 4.5:1 (3:1 large) it goes back as "quality"
 QUALITY = "quality"
@@ -122,6 +131,36 @@ def problems(data: dict, size: str) -> list[str]:
         out.append(
             f"icon not centred: {icon['where']} sits {icon['dx']} px across and {icon['dy']} px down from the "
             f"middle of its .icon box {at}; let base.css place it (no padding, place-items or position on .icon svg)"
+        )
+    for t in data.get("covered", []):
+        out.append(
+            f"text is covered by {t['by']}: {t['where']} (\"{t['text']}\") is drawn under it {at}; give each column "
+            "its own space (base.css .split, a grid with a gap) instead of letting one run under the other"
+        )
+    for t in data.get("cut", []):
+        out.append(
+            f"text is cut off by {t['by']}: {t['where']} (\"{t['text']}\") runs {t['px']} px past its edge {at}; "
+            "let the text wrap inside its box (no fixed widths or heights, no overflow: hidden on a box that holds text)"
+        )
+    for t in data.get("tight", []):
+        out.append(
+            f"no space between {t['where']} and {t['other']} {at}: they touch; keep at least {MIN_GAP} px between "
+            "them (base.css spaces .hero and .section content: don't set padding or margins to 0 there)"
+        )
+    for c in data.get("card_out", []):
+        out.append(
+            f"{c['where']} sits {c['px']} px outside its card ({c['card']}) {at}; keep badges, icons and text inside "
+            "the card: no negative margins, no absolute offsets, no fixed-width rows of cards (use .grid)"
+        )
+    for c in data.get("card_edge", []):
+        out.append(
+            f"{c['where']} touches the edge of its card ({c['card']}, {c['px']} px away) {at}; put icons and badges "
+            "inside the card's padding (base.css .card), not in its corner"
+        )
+    for c in data.get("footer", []):
+        out.append(
+            f"footer columns are misaligned {at}: {c['low']} starts {c['dy']} px lower than {c['high']}; use the "
+            "base.css footer (.site-footer .container holding the columns, then .footer-bottom) and don't restyle it"
         )
     return out
 
@@ -208,7 +247,7 @@ def black_share(png: bytes, screen_height: int) -> float:
 
 
 _LIMITS = {"icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE, "overlay": OVERLAY_ALPHA,
-           "offcentre": OFF_CENTRE}
+           "offcentre": OFF_CENTRE, "gap": MIN_GAP}
 _BLACK_LEVEL = 6  # 0-255: darker than this on every channel counts as solid black
 
 
@@ -289,6 +328,164 @@ _MEASURE = """
     }
   }
 
+  // ---- Layout: text clipped by a box, no space around headings and buttons, cards, footer columns.
+  const sy = window.scrollY;
+  const box = (el) => { const r = el.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top + sy, bottom: r.bottom + sy, width: r.width, height: r.height }; };
+  const textRect = (el) => {  // the union of the boxes of an element's own lines of text
+    let u = null;
+    for (const n of el.childNodes) {
+      if (n.nodeType !== 3 || !n.textContent.trim()) continue;
+      const range = document.createRange(); range.selectNodeContents(n);
+      for (const r of range.getClientRects()) {
+        if (r.width < 2 || r.height < 2) continue;
+        u = u ? { left: Math.min(u.left, r.left), right: Math.max(u.right, r.right), top: Math.min(u.top, r.top + sy),
+                  bottom: Math.max(u.bottom, r.bottom + sy) }
+              : { left: r.left, right: r.right, top: r.top + sy, bottom: r.bottom + sy };
+      }
+    }
+    return u;
+  };
+  const snippet = (el) => el.textContent.trim().replace(/\\s+/g, ' ').slice(0, 40);
+  const hiddenText = (el) => {  // a skip link or visually hidden text: never on screen on purpose
+    if (el.closest('.skip-link, .sr-only, .visually-hidden, [class*="screen-reader"]')) return true;
+    for (let p = el; p && p !== document.body; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if ((s.clip && s.clip !== 'auto') || (s.clipPath && s.clipPath !== 'none')) return true;
+      if (s.overflow !== 'visible' && (p.clientWidth <= 2 || p.clientHeight <= 2)) return true;
+    }
+    return false;
+  };
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION', 'TITLE']);
+  const texts = [];  // [element, its text box] for every visible element with text of its own
+  for (const el of document.querySelectorAll('body *')) {
+    if (SKIP.has(el.tagName) || el.closest('svg') || !shown(el)) continue;
+    const u = textRect(el);
+    if (!u || u.right <= 0 || u.left >= W || hiddenText(el)) continue;
+    texts.push([el, u]);
+  }
+
+  // Text cut off by a box that hides what overflows it (overflow: hidden or clip). Only a box that
+  // scrolls (auto, scroll) may hold more than it shows: what is past its edge can be scrolled to.
+  out.cut = [];
+  for (const [el, u] of texts) {
+    let hit = null;
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (/auto|scroll/.test(s.overflowX + s.overflowY)) break;
+      const hx = /hidden|clip/.test(s.overflowX), hy = /hidden|clip/.test(s.overflowY);
+      if (!hx && !hy) continue;
+      const r = box(p);
+      const left = r.left + p.clientLeft, top = r.top + p.clientTop;
+      const px = Math.max(hx ? Math.max(left - u.left, u.right - (left + p.clientWidth)) : 0,
+                          hy ? Math.max(top - u.top, u.bottom - (top + p.clientHeight)) : 0);
+      if (px > 2) { hit = { where: label(el), by: label(p), px: Math.round(px), text: snippet(el) }; break; }
+    }
+    if (hit && !out.cut.some((c) => c.where === hit.where)) out.cut.push(hit);
+    if (out.cut.length === 3) break;
+  }
+
+  // No space: a heading, paragraph or button against the header's bottom or against a picture.
+  out.tight = [];
+  const BLOCKS = 'h1, h2, h3, h4, h5, h6, p, .button, button';
+  const header = document.querySelector('.site-header, body > header');
+  const blocks = [...document.querySelectorAll(BLOCKS)].filter((el) => shown(el) && !el.closest('svg')
+    && !(header && header.contains(el)) && !el.closest('footer') && el.getBoundingClientRect().height > 0
+    && !hiddenText(el));
+  const tight = (where, other) => {
+    if (out.tight.length < 3 && !out.tight.some((t) => t.where === where)) out.tight.push({ where, other });
+  };
+  // Measured at the top of the page, where a sticky or fixed header sits over the start of the content.
+  if (header && shown(header)) {
+    const h = box(header);
+    for (const el of blocks) {
+      const r = box(el);
+      if (r.top >= h.top && r.top < h.bottom + limits.gap && r.right > h.left && r.left < h.right) {
+        tight(label(el), 'the header');
+      }
+    }
+  }
+  const pictures = [...document.querySelectorAll('img, picture, video, canvas, iframe')].filter((m) => {
+    if (!shown(m)) return false;
+    const r = m.getBoundingClientRect();
+    return r.width >= 64 && r.height >= 64 && !(header && header.contains(m));
+  });
+  for (const m of pictures) {
+    const p = box(m);
+    for (const el of blocks) {
+      if (el.contains(m) || m.contains(el)) continue;
+      const r = box(el);
+      // The space between them across and down: below 0 where they overlap on that axis.
+      const gx = Math.max(p.left - r.right, r.left - p.right), gy = Math.max(p.top - r.bottom, r.top - p.bottom);
+      // One above the other or side by side, closer than the least gap (overlaps are the covered check's).
+      if ((gx < -1 && gy > -1 && gy < limits.gap) || (gy < -1 && gx > -1 && gx < limits.gap)) tight(label(el), label(m));
+    }
+  }
+
+  // Cards: nothing placed outside the card, and icons and badges inside its padding, off its edges.
+  out.card_out = []; out.card_edge = [];
+  const isCard = (el) => typeof el.className === 'string' && el.className.split(/\\s+/).some((c) => /^([\\w-]+-)?card$/.test(c));
+  const BADGE = /(^|[-_])(icon|badge|step|num|number|count|index)($|[-_])/;
+  const cards = [...document.querySelectorAll('[class*="card"]')].filter((c) => isCard(c) && shown(c)
+    && c.getBoundingClientRect().width >= 80 && !(c.parentElement && c.parentElement.closest('[class*="card"]') && isCard(c.parentElement.closest('[class*="card"]'))));
+  for (const card of cards) {
+    const c = box(card);
+    let worst = null;
+    for (const el of card.querySelectorAll('*')) {
+      if (el.closest('svg') !== null && el.tagName.toLowerCase() !== 'svg') continue;
+      if (!shown(el)) continue;
+      const r = box(el);
+      if (!r.width || !r.height) continue;
+      const px = Math.max(c.left - r.left, r.right - c.right, c.top - r.top, r.bottom - c.bottom);
+      if (px > 2 && (!worst || px > worst.px)) worst = { where: label(el), card: label(card), px: Math.round(px) };
+    }
+    if (worst && out.card_out.length < 3) { out.card_out.push(worst); continue; }
+    for (const el of card.querySelectorAll('*')) {
+      const cls = typeof el.className === 'string' ? el.className : '';
+      if (!cls.split(/\\s+/).some((x) => BADGE.test(x)) || !shown(el) || (el.parentElement && el.parentElement.closest('.icon'))) continue;
+      if (el.closest('.button, a.button')) continue;  // an icon in a button sits in the button, not the card
+      const r = box(el);
+      if (!r.width || !r.height) continue;
+      const px = Math.min(r.left - c.left, c.right - r.right, r.top - c.top, c.bottom - r.bottom);
+      if (px < limits.gap && out.card_edge.length < 3) { out.card_edge.push({ where: label(el), card: label(card), px: Math.round(px) }); break; }
+    }
+  }
+
+  // Footer columns side by side start at the same height (wide screens only: phones stack them).
+  out.footer = [];
+  const footer = document.querySelector('.site-footer, body > footer, footer');
+  const blockKids = (el) => [...el.children].filter((k) => {
+    if (!shown(k)) return false;
+    const r = k.getBoundingClientRect(), p = getComputedStyle(k).position;
+    return r.width > 0 && r.height >= 24 && p !== 'absolute' && p !== 'fixed';
+  });
+  const misaligned = (cols) => {
+    for (let i = 0; i < cols.length; i++) {
+      for (let j = i + 1; j < cols.length; j++) {
+        const a = box(cols[i]), b = box(cols[j]);
+        const side = a.right <= b.left + 1 || b.right <= a.left + 1;  // next to each other, not stacked
+        const level = a.top < b.bottom && b.top < a.bottom;
+        if (side && level && Math.abs(a.top - b.top) > limits.gap) {
+          const [hi, lo] = a.top < b.top ? [cols[i], cols[j]] : [cols[j], cols[i]];
+          return { low: label(lo), high: label(hi), dy: Math.round(Math.abs(a.top - b.top)) };
+        }
+      }
+    }
+    return null;
+  };
+  // Footer columns side by side start at the same height (wide screens only: phones stack them). The
+  // columns are the children of the first box in the footer holding more than one, or, where one of
+  // those is itself a row of columns (a wrapper the page added), its children.
+  if (footer && W >= 1000 && shown(footer)) {
+    let row = footer;
+    for (let kids = blockKids(row); kids.length === 1; kids = blockKids(row)) row = kids[0];
+    const rows = [row, ...blockKids(row).filter((k) => /grid|flex/.test(getComputedStyle(k).display))];
+    for (const r of rows) {
+      const hit = misaligned(blockKids(r));
+      if (hit) { out.footer.push(hit); break; }
+    }
+  }
+
   // Text contrast. Any CSS colour (rgb, color(srgb ...), color-mix) is read by painting it on a canvas.
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -338,7 +535,17 @@ _MEASURE = """
                    && s.display !== 'none' && parseFloat(s.opacity || '1') > 0);
   const MEDIA = new Set(['IMG', 'VIDEO', 'PICTURE', 'CANVAS']);
   const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION', 'TITLE']);
-  out.contrast = []; out.photo_text = [];
+  out.contrast = []; out.photo_text = []; out.covered = [];
+  const coverSeen = new Set();
+  const pinnedMemo = new Map();
+  const pinned = (e) => {  // fixed or sticky (the header, a WhatsApp button), or inside such a box
+    if (!e || e === document.body || e === document.documentElement) return false;
+    if (pinnedMemo.has(e)) return pinnedMemo.get(e);
+    const p = getComputedStyle(e).position;
+    const v = p === 'fixed' || p === 'sticky' || pinned(e.parentElement);
+    pinnedMemo.set(e, v);
+    return v;
+  };
   const seen = new Set();
   const startY = window.scrollY;
   for (const el of document.querySelectorAll('body *')) {
@@ -359,6 +566,32 @@ _MEASURE = """
     window.scrollTo(0, Math.max(0, pageY - H / 2));
     const x = Math.min(W - 1, Math.max(0, r0.left + Math.min(r0.width, 40) / 2));
     const y = pageY - window.scrollY;
+    // Covered: at points along the text's lines, something else drawn on top of it (a picture, or a box
+    // with a solid background), other than the header or a button fixed on screen.
+    if (!coverSeen.has(el) && s.pointerEvents !== 'none' && !hiddenText(el)) {
+      coverSeen.add(el);
+      const top = window.scrollY;
+      for (const r of [...range.getClientRects()].filter((q) => q.width >= 2 && q.height >= 2).slice(0, 3)) {
+        const py = r.top + r.height / 2;
+        if (py < 0 || py >= H) continue;
+        let by = null;
+        for (const px of [r.left + 3, (r.left + r.right) / 2, r.right - 3]) {
+          if (px < 0 || px >= W) continue;
+          for (const e of document.elementsFromPoint(px, py)) {
+            if (e === el || el.contains(e)) break;
+            if (e.contains(el) || pinned(e)) continue;
+            if (MEDIA.has(e.tagName) || rgba(getComputedStyle(e).backgroundColor)[3] >= 0.9
+                || /url\\(/i.test(getComputedStyle(e).backgroundImage)) { by = e; break; }
+          }
+          if (by) break;
+        }
+        if (by) {
+          if (out.covered.length < 3) out.covered.push({ where: label(el), by: label(by), text: node.textContent.trim().replace(/\\s+/g, ' ').slice(0, 40) });
+          break;
+        }
+      }
+      if (window.scrollY !== top) window.scrollTo(0, top);
+    }
     const stack = document.elementsFromPoint(x, y);
     const at = stack.findIndex((e) => e === el || el.contains(e) || e.contains(el));
     if (at < 0 || !(stack[at] === el || el.contains(stack[at]))) continue;  // covered by something else

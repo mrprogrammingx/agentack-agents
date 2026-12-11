@@ -19,6 +19,10 @@
   --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --radius: 14px;
   --space-1: .5rem; --space-2: 1rem; --space-3: 1.5rem; --space-4: 3rem; --space-5: clamp(4rem, 9vw, 7rem);
+  /* The same scale under the names pages often reach for: a page that writes var(--space-xl) gets space,
+     not 0 (an undefined token makes the whole declaration void: no padding, no gap). */
+  --space-2xs: .25rem; --space-xs: .5rem; --space-s: .75rem; --space-sm: .75rem; --space-md: 1rem; --space-m: 1rem;
+  --space-lg: 1.5rem; --space-l: 1.5rem; --space-xl: 2rem; --space-2xl: 3rem; --space-3xl: 4rem; --space-4xl: 6rem;
   --max: 72rem;
   --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .06);
 }
@@ -90,7 +94,7 @@ a:hover { text-decoration-thickness: 2px; }
 
 /* First screen. With a photo: <section class="hero hero--photo"><img class="hero__bg" ...><div class="container">... */
 /* The first screen fills the screen under the header (svh: the phone's visible height). */
-.hero { position: relative; display: grid; align-items: center; min-height: calc(100vh - 4.5rem); min-height: calc(100svh - 4.5rem); padding-block: var(--space-5); background: var(--tint); color: var(--ink); overflow: hidden; }
+.hero { position: relative; display: grid; align-items: center; gap: var(--space-4); min-height: calc(100vh - 4.5rem); min-height: calc(100svh - 4.5rem); padding-block: var(--space-5); background: var(--tint); color: var(--ink); overflow: hidden; }
 .hero h1 { max-width: 16ch; }
 .hero.center h1 { margin-inline: auto; }
 .hero--photo { background: var(--dark); color: var(--on-dark); }
@@ -103,7 +107,7 @@ a:hover { text-decoration-thickness: 2px; }
 .hero--photo .lead { color: var(--on-dark-muted); }
 .hero--photo .button--ghost { color: var(--on-dark); border-color: var(--on-dark); }
 .hero--split .container { display: grid; gap: var(--space-4); align-items: center; }
-@media (min-width: 860px) { .hero--split .container { grid-template-columns: 1.1fr .9fr; } }
+@media (min-width: 860px) { .hero--split .container { grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); } }
 .hero__media img { border-radius: var(--radius); box-shadow: var(--shadow); aspect-ratio: 4 / 5; object-fit: cover; width: 100%; }
 
 /* Sections: give each one a job and alternate the look. */
@@ -115,14 +119,32 @@ a:hover { text-decoration-thickness: 2px; }
 .section__head.center { margin-inline: auto; }
 .muted { color: var(--muted); }
 
-/* Layouts */
-.grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
-.split { display: grid; gap: var(--space-4); align-items: center; }
-@media (min-width: 860px) { .split { grid-template-columns: 1fr 1fr; } .split--reverse > :first-child { order: 2; } }
+/* Space. Content never touches the header, a picture or the next block: a hero or section keeps some
+   space inside even when a page sets its padding to 0, stacked blocks get an even gap (flow spacing),
+   and a button or a row of buttons followed by a picture gets room before it. */
+:is(.hero, .section) > .container { padding-block: var(--space-3); }
+:where(.hero__content, .split > *, .hero:not(.hero--split) > .container, .section__head, .section > .container) > * + * { margin-top: var(--space-2); }
+:where(.hero__content, .split > *) > :is(.actions, .button) { margin-top: var(--space-3); }
+:is(.button, .actions) + :is(img, picture, video, figure, .hero__media, [class*="media"], [class*="image"], [class*="photo"]) { margin-top: var(--space-4); }
+
+/* Layouts. Rows of cards wrap (each at least --grid-min wide) rather than run off the side: a page may
+   change --grid-min, not the columns. */
+.grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--grid-min, 16rem)), 1fr)) !important; }
+.grid > * { min-width: 0; }
+/* A split is two columns side by side, each in its own space: neither is lifted out of the grid
+   (position) or forced wider than its column (min-width: 0), so text wraps instead of running under the picture. */
+.split { display: grid !important; gap: var(--space-4); align-items: center; }
+.split > *, .hero--split .container > * { min-width: 0; max-width: 100%; position: relative !important; inset: auto !important; overflow-wrap: break-word; }
+@media (min-width: 860px) { .split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .split--reverse > :first-child { order: 2; } }
 .split img { border-radius: var(--radius); box-shadow: var(--shadow); width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
 
 /* Cards always carry their own colours, also inside a dark section. */
-.card { background: var(--surface); color: var(--ink); border-radius: var(--radius); padding: var(--space-3); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: var(--space-1); transition: transform .2s ease; }
+.card { background: var(--surface); color: var(--ink); border-radius: var(--radius); padding: var(--space-3); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; transition: transform .2s ease; }
+/* Icon tiles, step numbers and badges sit inside the card's padding, in the flow: never lifted out to
+   hang over its edge or pushed into its corner. A step number is a round badge: <span class="badge">1</span>. */
+.card > :is(.icon, .badge, .step, [class*="badge"], [class*="step-num"], [class*="__num"], [class*="__step"]) {
+  position: static !important; inset: auto !important; transform: none !important; margin: 0 0 var(--space-1) !important; align-self: flex-start; }
+.badge { display: inline-grid; place-items: center; min-width: 2.25rem; height: 2.25rem; padding-inline: .5rem; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-weight: 700; line-height: 1; }
 .card:hover { transform: translateY(-3px); }
 .card a:not(.button) { color: var(--accent); }
 .card .muted { color: var(--muted); }
@@ -155,10 +177,23 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 .gallery { display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .gallery img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius); }
 
-/* Footer */
-.site-footer { background: var(--dark); color: var(--on-dark-muted); padding-block: var(--space-4); font-size: .95rem; }
+/* Footer: columns side by side that start at the same height (brand and a short line, a nav list, a
+   contact list), then a copyright row across the whole width under a line. One column on phones.
+   <footer class="site-footer"><div class="container"><div>…</div><nav>…</nav><ul class="contact-list">…</ul>
+   <p class="footer-bottom">© …</p></div></footer> */
+.site-footer { background: var(--dark); color: var(--on-dark-muted); padding-block: var(--space-4) var(--space-3); font-size: .95rem; }
 .site-footer a { color: var(--on-dark); }
-.site-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.site-footer ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.site-footer :is(h2, h3, h4) { font-size: 1.05rem; margin: 0 0 var(--space-2); color: var(--on-dark); }
+.site-footer p { margin: 0 0 var(--space-1); }
+.site-footer .brand { margin-bottom: var(--space-1); }
+/* An icon and its words on one line, centred with each other. */
+.site-footer li, .site-footer .contact-list li { display: flex; align-items: center; gap: .6rem; }
+.site-footer a:has(> .icon, > svg), .site-footer p:has(> .icon, > svg) { display: inline-flex; align-items: center; gap: .6rem; }
+.site-footer li > .icon, .site-footer a > .icon, .site-footer p > .icon { width: 2.25rem; height: 2.25rem; border-radius: 10px; }
+.site-footer .icon { background: color-mix(in srgb, var(--on-dark) 12%, transparent); color: var(--on-dark); }
+.site-footer :is(.footer-bottom, .copyright, [class*="copyright"], [class*="legal"], [class*="__bottom"], [class*="-bottom"]) {
+  flex-basis: 100% !important; grid-column: 1 / -1; border-top: 1px solid color-mix(in srgb, var(--on-dark) 18%, transparent); padding-top: var(--space-3); margin: var(--space-2) 0 0; width: 100%; }
 /* Text in the footer and in dark sections takes the light colours, links or not: a plain <div class="brand">
    or a .muted line never stays dark on dark. */
 .site-footer .brand, .section--dark .brand { color: var(--on-dark); }
@@ -168,7 +203,11 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 .section--dark .card .brand { color: var(--ink); }
 .section--dark .card :is(.muted, .lead) { color: var(--muted); }
 .section--dark .card .eyebrow { color: var(--accent); }
-.site-footer .container { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); justify-content: space-between; align-items: center; }
+/* Columns at least 13rem wide share a row and start at its top; a page's own wrapper around its columns
+   takes the whole row. Phones have room for one column, so each takes its own line. */
+.site-footer .container { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4); align-items: flex-start; justify-content: flex-start; }
+.site-footer .container > * { flex: 1 1 13rem; min-width: 0; }
+@media (max-width: 640px) { .site-footer .container > * { flex-basis: 100%; } }
 
 /* A little life, only for people who don't mind motion. */
 @media (prefers-reduced-motion: no-preference) {
