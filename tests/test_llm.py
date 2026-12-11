@@ -141,3 +141,24 @@ def test_schema_inlines_refs_and_keeps_title_properties():
     page_props = schema["properties"]["pages"]["items"]["properties"]
     assert "title" in page_props  # a field named "title" survives title-stripping
     assert "pass" in json_schema_for(Review)["properties"]
+
+
+# ---- images ------------------------------------------------------------------------------------
+
+def test_an_image_block_is_sent_as_a_data_url():
+    from agent.llm import image_block
+
+    handler = Scripted(completion(json.dumps(GOOD)))
+    llm, _ = client(handler)
+    content = [{"text": "does it fit?"}, image_block(b"\xff\xd8jpeg", "jpeg")]
+    llm.chat("model-x", "s", [{"role": "user", "content": content}], Review)
+    sent = handler.bodies[0]["messages"][1]["content"]
+    assert sent[0] == {"type": "text", "text": "does it fit?"}
+    assert sent[1] == {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9hqcGVn"}}
+
+
+def test_image_block_refuses_unknown_formats():
+    from agent.llm import image_block
+
+    with pytest.raises(ValueError):
+        image_block(b"x", "bmp")

@@ -50,3 +50,11 @@ def test_the_builder_and_planner_are_told_the_fonts():
     assert "Vazirmatn" in language_part("fa") and 'dir="rtl"' in language_part("fa")
     assert language_part("en") is None and "Noto Sans Armenian" in language_part("hy")
     assert "Fonts by script" in PLANNER_PROMPT and "Lalezar" in PLANNER_PROMPT
+
+
+def test_the_persian_fonts_we_pick_support_the_zero_width_non_joiner():
+    from agent.design.fonts import ZWNJ_FONTS
+
+    persian = script_for("fa")
+    assert persian.heading in ZWNJ_FONTS and persian.body in ZWNJ_FONTS
+    assert ZWNJ_FONTS <= set(persian.fonts)

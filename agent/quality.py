@@ -13,6 +13,7 @@ the code checks. A site that still has a "broken" issue after the last round is 
 """
 
 import re
+from dataclasses import dataclass
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
@@ -134,6 +135,9 @@ def check_quality(
         all_css = "\n".join([*scan.styles, *linked_css])
         for detail in _unstyled(f.path, scan, all_css, BASE_CSS in paths, before):
             add(f.path, detail, BROKEN)
+        if BASE_CSS in paths and (brand := find_brand(f.content, f.path)) and not brand.linked_home:
+            add(f.path, f'the site name in the header (.brand) does not link to the home page; make it '
+                f'<a class="brand" href="{home_href(f.path)}">')
         web_font = scan.font_link or _IMPORT_FONT.search(all_css)
         own_font = has_font_files and _FONT_FACE.search(all_css)
         if not (web_font or own_font):
@@ -143,6 +147,95 @@ def check_quality(
                 "one for text) and use them in the CSS",
             )
     return issues
+
+
+def home_href(page: str) -> str:
+    """The link from `page` to the home page."""
+    return "../" * page.count("/") + "index.html"
+
+
+def links_home(page: str, href: str | None) -> bool:
+    """True if `href`, on `page`, leads to the site's home page."""
+    if href is None or not href.strip() or href.strip().startswith(("#", "mailto:", "tel:", "http:", "https:", "//")):
+        return False
+    ref = href.strip().split("#")[0].split("?")[0]
+    if ref in ("", "/"):
+        return ref == "/"
+    if ref.endswith("/"):
+        ref += "index.html"
+    return resolve(page, ref) == "index.html"
+
+
+@dataclass
+class Brand:
+    """Where the header's .brand is in a page, and whether it is a link."""
+
+    tag: str
+    start: int  # offset of its start tag
+    start_end: int  # offset just after its start tag
+    end: int | None  # offset of its end tag (None: not found or void)
+    href: str | None  # its own href, if it is an <a>
+    linked_home: bool  # it is, sits in or holds a link to the home page
+
+
+class _BrandScan(HTMLParser):
+    def __init__(self, page: str, html: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.page = page
+        self._lines = [0]
+        for line in html.splitlines(keepends=True):
+            self._lines.append(self._lines[-1] + len(line))
+        self.found: Brand | None = None
+        self._header = 0
+        self._anchors: list[str | None] = []  # hrefs of the <a> elements open around this point
+        self._depth = 0  # open elements of the brand's own tag, inside it
+
+    def _offset(self) -> int:
+        line, col = self.getpos()
+        return self._lines[line - 1] + col
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if self.found is not None and self.found.end is None:
+            if tag == self.found.tag:
+                self._depth += 1
+            if tag == "a" and links_home(self.page, a.get("href")):
+                self.found.linked_home = True
+            return
+        if tag == "header":
+            self._header += 1
+        if tag == "a":
+            self._anchors.append(a.get("href"))
+        if self.found is None and self._header and "brand" in (a.get("class") or "").split():
+            start = self._offset()
+            href = a.get("href") if tag == "a" else None
+            home = links_home(self.page, href) or any(links_home(self.page, h) for h in self._anchors)
+            self.found = Brand(tag, start, start + len(self.get_starttag_text() or ""), None, href, home)
+            if tag in ("img", "br", "hr", "input"):
+                self.found.end = self.found.start_end
+
+    def handle_endtag(self, tag):
+        if self.found is not None and self.found.end is None and tag == self.found.tag:
+            if self._depth:
+                self._depth -= 1
+            else:
+                self.found.end = self._offset()
+            return
+        if tag == "header" and self._header:
+            self._header -= 1
+        if tag == "a" and self._anchors:
+            self._anchors.pop()
+
+
+def find_brand(html: str, page: str) -> Brand | None:
+    """The first .brand inside a <header>, if any."""
+    scan = _BrandScan(page, html)
+    try:
+        scan.feed(html)
+        scan.close()
+    except Exception:  # a page HTMLParser can't read: nothing found
+        return None
+    return scan.found
 
 
 def _css_classes(css: str) -> set[str]:

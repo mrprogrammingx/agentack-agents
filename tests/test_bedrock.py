@@ -632,3 +632,38 @@ def test_an_injected_client_is_kept_after_a_credential_error():
         ask(llm)
     assert exc.value.code == "llm_http_403" and llm._client is fake
     assert ask(llm) == GOOD
+
+
+# ---- images ------------------------------------------------------------------------------------
+
+def test_an_image_block_reaches_converse_as_format_and_bytes():
+    from agent.llm import image_block
+
+    llm, fake, _ = make(reply(json.dumps(GOOD)))
+    content = [{"text": "does it fit?"}, image_block(b"\xff\xd8jpeg", "jpeg")]
+    llm.chat(MODEL, "s", [{"role": "user", "content": content}], Review)
+    assert fake.requests[0][1]["messages"] == [
+        {"role": "user", "content": [{"text": "does it fit?"}, {"image": {"format": "jpeg", "source": {"bytes": b"\xff\xd8jpeg"}}}]}
+    ]
+
+
+def test_an_image_request_passes_botocore_validation():
+    from agent.llm import image_block
+
+    real = boto3.client("bedrock-runtime", region_name="eu-central-1",
+                        aws_access_key_id="testing", aws_secret_access_key="testing")
+    with Stubber(real) as stub:
+        stub.add_response("converse", reply(json.dumps(GOOD)))
+        llm = BedrockClient("eu-central-1", client=real)
+        content = [{"text": "fit?"}, image_block(b"\xff\xd8jpeg", "jpeg")]
+        assert llm.chat(MODEL, "s", [{"role": "user", "content": content}], Review) == GOOD
+        stub.assert_no_pending_responses()
+
+
+def test_a_retry_after_an_image_message_joins_the_same_user_turn():
+    from agent.bedrock import _messages
+    from agent.llm import image_block
+
+    out = _messages([{"role": "user", "content": [{"text": "a"}, image_block(b"x", "png")]},
+                     {"role": "user", "content": "again"}])
+    assert len(out) == 1 and out[0]["content"][-1] == {"text": "again"} and len(out[0]["content"]) == 3

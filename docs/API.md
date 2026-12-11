@@ -415,7 +415,8 @@ The build stopped. The stream ends.
 `failed.code` is one of: `quota_exhausted` (the LLM provider's quota), `llm_timeout`,
 `llm_unreachable`, `llm_invalid_output`, `llm_http_<status>`, `rate_limited` (the build allowance ran
 out between planning and building), `broken_layout` (every attempt was still drawn broken after the last
-fix round, for example icons covering the screen, so nothing was published), `render_unavailable` (the
+fix round, for example icons covering the screen, text too faint to read against its background, text on a
+photo with no shade behind it, or an icon not centred in its box, so nothing was published), `render_unavailable` (the
 browser that checks the drawn page could not run; nothing was published), `internal_error`, `shutdown`
 (the service restarted mid-build),
 or AgenTack's own code when it refused the upload (for example `site_limit_reached`, `trial_limit`,

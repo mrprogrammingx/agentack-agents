@@ -8,7 +8,13 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
 - something sticking out past the side of the screen (cut off, or the page scrolls sideways);
 - something fixed on screen (position: fixed) covering more than FIXED_SHARE of it;
 - a large solid black area in the screenshot (BLACK_SHARE of one screen), which is how an unstyled
-  shape shows.
+  shape shows;
+- text that is hard to read: below 4.5:1 contrast with the colour drawn behind it (3:1 for large text,
+  24 px or 18.66 px bold), the background found by walking down the elements under the text and
+  blending any that are see-through (only below BLOCKING_CONTRAST does it block publishing; weaker
+  contrast goes back to the Builder as a "quality" issue); text over a photo (an <img> or a background-image) needs a shade
+  between them, a background colour or gradient at least OVERLAY_ALPHA opaque (MAX_CONTRAST per page);
+- an icon not centred in its .icon box (its centre off by more than OFF_CENTRE of the box).
 
 The browser has JavaScript off and no network: the site's own files are served from memory, every
 other request is refused. Problems are Issues of category "broken": they go back to the Builder, and a
@@ -33,6 +39,11 @@ ICON_MAX_PX = 96
 COVER_SHARE = 0.5
 FIXED_SHARE = 0.3
 BLACK_SHARE = 0.25
+OVERLAY_ALPHA = 0.4  # the least opacity of a shade between a photo and the text on it
+OFF_CENTRE = 0.2  # an icon's centre may be off its box's centre by this share of the box
+MAX_CONTRAST = 3  # unreadable-text problems reported per page
+BLOCKING_CONTRAST = 3.0  # below this, text blocks publishing; up to 4.5:1 (3:1 large) it goes back as "quality"
+QUALITY = "quality"
 MAX_PAGES = 8
 TIMEOUT_MS = 20_000
 _ORIGIN = "https://site.render.invalid/"
@@ -60,12 +71,21 @@ def check_pages(files: list[SiteFile], pages: list[str] | None = None) -> list[I
             log.warning("render.error error=%s", type(exc).__name__)
             raise RenderError(str(exc)) from exc
     issues: list[Issue] = []
+    unreadable: dict[str, int] = {}
     for page, size, data in measured:
-        for detail in problems(data, size):
-            issue = Issue(category=BROKEN, path=page, detail=detail)
-            if issue not in issues:
-                issues.append(issue)
+        for detail, category in [*((d, BROKEN) for d in problems(data, size)), *contrast_problems(data)]:
+            issue = Issue(category=category, path=page, detail=detail)
+            if issue in issues:
+                continue
+            if detail.startswith(_UNREADABLE):
+                if unreadable.get(page, 0) >= MAX_CONTRAST:
+                    continue
+                unreadable[page] = unreadable.get(page, 0) + 1
+            issues.append(issue)
     return issues
+
+
+_UNREADABLE = ("text is hard to read", "text sits on a photo")
 
 
 def problems(data: dict, size: str) -> list[str]:
@@ -92,6 +112,30 @@ def problems(data: dict, size: str) -> list[str]:
             f"{round(data['black'] * 100)}% of one screen is solid black {at}, usually a shape or icon "
             "drawn without its styles; check that base.css and styles.css are linked"
         )
+    for t in data.get("photo_text", []):
+        out.append(
+            f"text sits on a photo with nothing to shade it: {t['where']} (\"{t['text']}\"); put an overlay "
+            f"between the photo and the text (a background colour or gradient at least {round(OVERLAY_ALPHA * 100)}% "
+            "opaque), or use .hero--photo, whose shade is built in"
+        )
+    for icon in data.get("offcentre", []):
+        out.append(
+            f"icon not centred: {icon['where']} sits {icon['dx']} px across and {icon['dy']} px down from the "
+            f"middle of its .icon box {at}; let base.css place it (no padding, place-items or position on .icon svg)"
+        )
+    return out
+
+
+def contrast_problems(data: dict) -> list[tuple[str, str]]:
+    """(detail, category) for text with too little contrast, faintest first: below BLOCKING_CONTRAST it is
+    broken, otherwise quality. No size in the words, so the desktop and phone reports are one."""
+    out = []
+    for t in sorted(data.get("contrast", []), key=lambda t: t["ratio"]):
+        detail = (
+            f"text is hard to read: {t['where']} (\"{t['text']}\") is {t['fg']} on {t['bg']}, contrast "
+            f"{t['ratio']}:1 where at least {t['need']}:1 is needed; change the text colour or the background"
+        )
+        out.append((detail, BROKEN if t["ratio"] < BLOCKING_CONTRAST else QUALITY))
     return out
 
 
@@ -108,6 +152,7 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
                     viewport={"width": width, "height": height},
                     device_scale_factor=1,
                     is_mobile=size == "phone",
+                    reduced_motion="reduce",  # entrance animations measured at their end, not half faded
                     java_script_enabled=False,
                     service_workers="block",
                 )
@@ -117,7 +162,7 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
                     page.set_default_timeout(TIMEOUT_MS)
                     for path in pages:
                         page.goto(_ORIGIN + path, wait_until="load")
-                        data = page.evaluate(_MEASURE, {"icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE})
+                        data = page.evaluate(_MEASURE, _LIMITS)
                         # A phone browser widens its own window to fit a page that sticks out, which would
                         # hide the sideways scroll: always compare with the real screen width.
                         data["width"] = width
@@ -162,6 +207,8 @@ def black_share(png: bytes, screen_height: int) -> float:
     return worst
 
 
+_LIMITS = {"icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE, "overlay": OVERLAY_ALPHA,
+           "offcentre": OFF_CENTRE}
 _BLACK_LEVEL = 6  # 0-255: darker than this on every channel counts as solid black
 
 
@@ -227,6 +274,156 @@ _MEASURE = """
     if (kept.length === 3) break;
   }
   out.wide = kept.map((el) => ({ where: label(el), px: Math.round(Math.max(el.getBoundingClientRect().right - W, -el.getBoundingClientRect().left)) }));
+  // An icon off the middle of its .icon box (a tile drawn with the glyph in a corner).
+  out.offcentre = [];
+  for (const box of document.querySelectorAll('.icon')) {
+    const svg = box.querySelector(':scope > svg');
+    if (!svg || !shown(box)) continue;
+    const b = box.getBoundingClientRect(), r = svg.getBoundingClientRect();
+    if (!b.width || !b.height || !r.width) continue;
+    const dx = (r.left + r.width / 2) - (b.left + b.width / 2), dy = (r.top + r.height / 2) - (b.top + b.height / 2);
+    const size = Math.max(b.width, b.height);
+    if (Math.abs(dx) > limits.offcentre * size || Math.abs(dy) > limits.offcentre * size) {
+      out.offcentre.push({ where: label(svg), dx: Math.round(dx), dy: Math.round(dy) });
+      if (out.offcentre.length === 3) break;
+    }
+  }
+
+  // Text contrast. Any CSS colour (rgb, color(srgb ...), color-mix) is read by painting it on a canvas.
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const colours = new Map();
+  const rgba = (css) => {
+    if (colours.has(css)) return colours.get(css);
+    ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = 'rgba(0,0,0,0)'; ctx.fillStyle = css; ctx.fillRect(0, 0, 1, 1);
+    const d = ctx.getImageData(0, 0, 1, 1).data;
+    const c = [d[0], d[1], d[2], d[3] / 255];
+    colours.set(css, c);
+    return c;
+  };
+  const over = (top, under) => {  // top (with alpha) blended over an opaque colour
+    const a = top[3];
+    return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)).concat(1);
+  };
+  const lum = (c) => {
+    const ch = c.slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const hex = (c) => '#' + c.slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+  const COLOUR = /rgba?\\([^)]*\\)|color\\([^)]*\\)|#[0-9a-f]{3,8}\\b|\\btransparent\\b/gi;
+  // One painted layer of an element (or its ::before/::after): a colour, a shade (gradient) or a photo.
+  const layers = (s) => {
+    const out = [];
+    const img = s.backgroundImage || 'none';
+    if (img !== 'none') {
+      if (/url\\(/i.test(img)) {
+        // Gradients listed before the url() are painted on top of it.
+        const first = img.search(/url\\(/i);
+        const shades = img.slice(0, first).match(COLOUR) || [];
+        const stops = shades.map(rgba);
+        if (stops.length && Math.min(...stops.map((c) => c[3])) >= limits.overlay) out.push({ shade: true, stops });
+        out.push({ photo: true });
+      } else {
+        const stops = (img.match(COLOUR) || []).map(rgba);
+        if (stops.length) out.push({ gradient: true, stops });
+      }
+    }
+    const bg = rgba(s.backgroundColor);
+    if (bg[3] > 0) out.push({ colour: bg });
+    return out;
+  };
+  const pseudo = (el) => ['::after', '::before'].map((p) => getComputedStyle(el, p))
+    .filter((s) => s.content !== 'none' && s.content !== 'normal' && (s.position === 'absolute' || s.position === 'fixed')
+                   && s.display !== 'none' && parseFloat(s.opacity || '1') > 0);
+  const MEDIA = new Set(['IMG', 'VIDEO', 'PICTURE', 'CANVAS']);
+  const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION', 'TITLE']);
+  out.contrast = []; out.photo_text = [];
+  const seen = new Set();
+  const startY = window.scrollY;
+  for (const el of document.querySelectorAll('body *')) {
+    if (skipTags.has(el.tagName) || el.closest('svg')) continue;
+    const node = [...el.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+    if (!node) continue;
+    const s = getComputedStyle(el);
+    if (!shown(el)) continue;
+    const range = document.createRange(); range.selectNodeContents(node);
+    const rects = [...range.getClientRects()].filter((r) => r.width >= 2 && r.height >= 2);
+    if (!rects.length) continue;
+    const r0 = rects[0];
+    if (r0.right <= 0 || r0.left >= W) continue;  // a skip link placed off screen
+    let fg = rgba(s.webkitTextFillColor || s.color);
+    if (fg[3] === 0) continue;  // gradient text (background-clip: text): not measured
+    // The point in the middle of the text's first line, brought to the middle of the screen.
+    const pageY = r0.top + window.scrollY + r0.height / 2;
+    window.scrollTo(0, Math.max(0, pageY - H / 2));
+    const x = Math.min(W - 1, Math.max(0, r0.left + Math.min(r0.width, 40) / 2));
+    const y = pageY - window.scrollY;
+    const stack = document.elementsFromPoint(x, y);
+    const at = stack.findIndex((e) => e === el || el.contains(e) || e.contains(el));
+    if (at < 0 || !(stack[at] === el || el.contains(stack[at]))) continue;  // covered by something else
+    // Walk down from the text: shades and colours until the first opaque colour or a photo.
+    const below = [];  // top first
+    let photo = false, shaded = false;
+    // Positioned ::before/::after of the elements under the text (e.g. a hero's shade) lie above the
+    // element's own background and children that come before them.
+    for (const e of stack.slice(at)) {
+      for (const ps of pseudo(e)) {
+        for (const l of layers(ps)) {
+          if ((l.colour && l.colour[3] >= limits.overlay) || (l.gradient && Math.min(...l.stops.map((c) => c[3])) >= limits.overlay)) shaded = true;
+        }
+      }
+      if (MEDIA.has(e.tagName) && e !== el) { photo = true; break; }
+      let done = false;
+      for (const l of layers(getComputedStyle(e))) {
+        if (l.photo) { photo = true; done = true; break; }
+        if (l.shade) { shaded = true; below.push(...l.stops.map((c) => ({ colour: c }))); continue; }
+        if (l.gradient) {
+          if (Math.min(...l.stops.map((c) => c[3])) >= limits.overlay) shaded = true;
+          // A gradient counts as the average of its stops.
+          const n = l.stops.length;
+          below.push({ colour: [0, 1, 2, 3].map((i) => l.stops.reduce((t, c) => t + c[i], 0) / n) });
+          continue;
+        }
+        below.push(l);
+        if (l.colour[3] >= 0.999) { done = true; break; }
+      }
+      if (done) break;
+    }
+    // A shade drawn by an ancestor's ::before/::after (base.css's .hero--photo::after) covers the photo too.
+    if (photo && !shaded) {
+      for (const e of stack.slice(at)) {
+        if (!e.contains(el)) continue;
+        for (const ps of pseudo(e)) {
+          for (const l of layers(ps)) {
+            if ((l.colour && l.colour[3] >= limits.overlay) || (l.gradient && Math.min(...l.stops.map((c) => c[3])) >= limits.overlay)) shaded = true;
+          }
+        }
+      }
+    }
+    const text = node.textContent.trim().replace(/\\s+/g, ' ').slice(0, 40);
+    const where = label(el);
+    if (photo) {
+      if (!shaded) {
+        const key = 'photo|' + where;
+        if (!seen.has(key)) { seen.add(key); out.photo_text.push({ where, text }); }
+      }
+      continue;
+    }
+    let bg = [255, 255, 255, 1];  // the canvas under everything
+    for (const l of below.slice().reverse()) bg = over(l.colour, bg);
+    if (fg[3] < 1) fg = over(fg, bg);
+    const size = parseFloat(s.fontSize), bold = parseInt(s.fontWeight, 10) >= 700;
+    const need = size >= 24 || (size >= 18.66 && bold) ? 3 : 4.5;
+    const got = ratio(fg, bg);
+    if (got < need) {
+      const key = [where, hex(fg), hex(bg)].join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.contrast.push({ where, text, fg: hex(fg), bg: hex(bg), ratio: Math.floor(got * 100) / 100, need });
+    }
+  }
+  window.scrollTo(0, startY);
   return out;
 }
 """

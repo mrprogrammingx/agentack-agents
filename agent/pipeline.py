@@ -21,6 +21,7 @@ from agent import autofix, checks, i18n, quality, render
 from agent.agents import builder, planner, reviewer
 from agent.events import clip, clip_list
 from agent.llm import FallbackLLM, LLMClient, LLMError
+from agent.stock import photo_checker
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.schemas import Issue, MadeUp, MasterPlan, Review, SiteFile, SiteFiles
 
@@ -202,7 +203,8 @@ def _run(
     own_photos = any(n.role.strip().lower() != "logo" for _, n in images)
     if stock is not None and not follow_up and not own_photos and plan.photo_queries:
         with _timed("stock"):
-            images = [*images, *stock.photos(plan.photo_queries, limits, [f for f, _ in images])]
+            fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name)
+            images = [*images, *stock.photos(plan.photo_queries, limits, [f for f, _ in images], fits=fits)]
 
     # Binary files ride along unchanged: the site's current ones, replaced or joined by new images.
     image_files = [f for f, _ in images]

@@ -8,6 +8,7 @@ without it, and then `on_text` gets the whole text at once.
 Logs only model names, timings, token counts and error codes; never keys, prompts or outputs.
 """
 
+import base64
 import json
 import logging
 import time
@@ -23,6 +24,34 @@ OnText = Callable[[str, bool], None]
 # What to fall back to when the provider rejects a response_format with HTTP 400.
 _FALLBACK = {"json_schema": "json_object", "json_object": "none"}
 _QUOTA_MARKERS = ("resource_exhausted", "insufficient_quota", "quota")
+
+
+IMAGE_FORMATS = ("png", "jpeg", "gif", "webp")
+
+
+def image_block(data: bytes, fmt: str) -> dict:
+    """A picture inside a message: content may be a string or a list of blocks, {"text": ...} or this
+    (Bedrock Converse's own shape; LLMClient sends it as an OpenAI-style data URL)."""
+    if fmt not in IMAGE_FORMATS:
+        raise ValueError(f"unsupported image format: {fmt}")
+    return {"image": {"format": fmt, "source": {"bytes": data}}}
+
+
+def _openai_content(content):
+    """A message's content for an OpenAI-compatible API: text as is, blocks as text and image_url parts."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in content:
+        if "text" in block:
+            parts.append({"type": "text", "text": block["text"]})
+        elif "image" in block:
+            image = block["image"]
+            data = base64.b64encode(image["source"]["bytes"]).decode()
+            parts.append({"type": "image_url", "image_url": {"url": f"data:image/{image['format']};base64,{data}"}})
+        else:
+            raise ValueError("unknown message block")
+    return parts
 
 
 class LLMError(Exception):
@@ -65,7 +94,8 @@ class LLMClient:
         """Run one completion and return its output validated against `schema` (as a dict)."""
 
         def complete(system: str, convo: list[dict], schema_json: dict) -> str:
-            convo = [{"role": "system", "content": system}, *convo]
+            convo = [{"role": "system", "content": system},
+                     *({**m, "content": _openai_content(m["content"])} for m in convo)]
             return self._complete(model, convo, schema.__name__, schema_json, on_text)
 
         return structured_chat(model, system, messages, schema, complete)

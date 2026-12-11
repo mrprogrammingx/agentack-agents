@@ -66,11 +66,12 @@ def test_only_pexels_photo_host_and_failures_mean_no_photos():
 
 def test_pipeline_adds_stock_photos_to_a_new_site_without_own_photos():
     agentack = FakeAgenTack().client()
-    llm = FakeLLM([(MasterPlan, plan(photo_queries=["bread"])), (SiteFiles, site()), (Review, review())])
+    llm = FakeLLM([(MasterPlan, plan(photo_queries=["bread"])), (PhotoFit, {"fits": True}),
+                   (SiteFiles, site()), (Review, review())])
     events = list(run_pipeline("a bakery", llm=llm, agentack=agentack, models=Models("p", "b", "r"), stock=pexels()))
     published = next(e for e in events if e.type == "published")
     assert "images/stock-bread.webp" in {f.path for f in published.files}
-    builder_prompt = llm.calls[1].prompt
+    builder_prompt = llm.calls[2].prompt
     assert "stock photo of A bread" in builder_prompt
 
 
@@ -141,3 +142,80 @@ def test_the_same_picture_at_two_addresses_is_used_once():
 
     found = Pexels("k", transport=httpx.MockTransport(handler)).photos(["a", "b"], ACCOUNT_LIMITS)
     assert len(found) == 1
+
+
+# ---- does the photo fit the business? ------------------------------------------------------------
+
+from agent.schemas import PhotoFit  # noqa: E402
+from agent.stock import photo_checker  # noqa: E402
+
+
+def two_hits(q):
+    return [{"alt": f"{q} {n}", "src": {"large2x": f"https://images.pexels.com/photos/{q}-{n}/a.jpeg"}} for n in (1, 2)]
+
+
+def test_a_photo_that_does_not_fit_is_skipped_for_the_next_candidate():
+    asked = []
+
+    def fits(data, query):
+        asked.append(query)
+        return len(asked) > 1  # the first candidate (makeup brushes) doesn't fit
+
+    found = pexels(results={"dentist": two_hits("dentist")}).photos(["dentist"], ACCOUNT_LIMITS, fits=fits)
+    assert [n.role for _, n in found] == ["stock photo of dentist 2"] and asked == ["dentist", "dentist"]
+
+
+def test_no_fitting_photo_means_fewer_photos():
+    found = pexels(results={"dentist": two_hits("dentist"), "smile": two_hits("smile")}).photos(
+        ["dentist", "smile"], ACCOUNT_LIMITS, fits=lambda data, q: q == "smile")
+    assert [f.path for f, _ in found] == ["images/stock-smile.webp"]
+
+
+def test_the_checker_asks_one_question_with_the_photo_and_reads_the_answer():
+    llm = FakeLLM([(PhotoFit, {"fits": False}), (PhotoFit, {"fits": True})])
+    check = photo_checker(llm, "r-model", "A family dental clinic in Yerevan")
+    webp = io.BytesIO()
+    Image.new("RGB", (1200, 800), (10, 20, 30)).save(webp, "WEBP")
+    assert check(webp.getvalue(), "dentist treating patient") is False
+    assert check(webp.getvalue(), "dentist treating patient") is True
+    call = llm.calls[0]
+    assert call.model == "r-model" and call.schema == "PhotoFit"
+    text, image = call.prompt
+    assert "A family dental clinic in Yerevan" in text["text"] and "dentist treating patient" in text["text"]
+    assert image["image"]["format"] == "jpeg"
+    with Image.open(io.BytesIO(image["image"]["source"]["bytes"])) as small:
+        assert max(small.size) <= 512
+
+
+def test_an_erroring_model_is_asked_once_and_all_photos_are_kept(caplog):
+    llm = FakeLLM([(PhotoFit, RuntimeError("boom"))])
+    check = photo_checker(llm, "r", "a bakery")
+    found = pexels().photos(["bread", "rolls", "cakes"], ACCOUNT_LIMITS, fits=check)
+    assert len(found) == 3 and len(llm.calls) == 1
+    assert caplog.text.count("stock.fit_error") == 1 and caplog.text.count("stock.fit_off") == 1
+
+
+def test_a_real_no_still_skips_to_the_next_candidate():
+    llm = FakeLLM([(PhotoFit, {"fits": False}), (PhotoFit, {"fits": True})])
+    check = photo_checker(llm, "r", "a dentist")
+    found = pexels(results={"dentist": two_hits("dentist")}).photos(["dentist"], ACCOUNT_LIMITS, fits=check)
+    assert [n.role for _, n in found] == ["stock photo of dentist 2"] and len(llm.calls) == 2
+
+
+def test_at_most_six_checks_per_build_then_photos_count_as_fitting():
+    from agent.stock import MAX_FIT_CHECKS
+
+    assert MAX_FIT_CHECKS == 6
+    llm = FakeLLM([(PhotoFit, {"fits": False})] * 6)
+    check = photo_checker(llm, "r", "a dentist")
+    assert [check(jpeg(), "q") for _ in range(8)] == [False] * 6 + [True] * 2
+    assert len(llm.calls) == 6
+
+
+def test_pipeline_asks_the_reviewer_model_whether_each_photo_fits():
+    agentack = FakeAgenTack().client()
+    llm = FakeLLM([(MasterPlan, plan(photo_queries=["bread"])), (PhotoFit, {"fits": True}),
+                   (SiteFiles, site()), (Review, review())])
+    list(run_pipeline("a bakery", llm=llm, agentack=agentack, models=Models("p", "b", "r"), stock=pexels()))
+    assert [c.schema for c in llm.calls] == ["MasterPlan", "PhotoFit", "SiteFiles", "Review"]
+    assert llm.calls[1].model == "r"
