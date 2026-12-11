@@ -54,8 +54,8 @@ a { color: var(--accent); text-underline-offset: .2em; }
 a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
 
-.skip-link { position: absolute; left: -999px; top: var(--space-1); background: var(--surface); color: var(--ink); padding: var(--space-1) var(--space-2); z-index: 10; }
-.skip-link:focus { left: var(--space-1); }
+.skip-link { position: absolute; inset-inline-start: -999px; top: var(--space-1); background: var(--surface); color: var(--ink); padding: var(--space-1) var(--space-2); z-index: 10; }
+.skip-link:focus { inset-inline-start: var(--space-1); }
 .container { width: min(100% - 2.5rem, var(--max)); margin-inline: auto; }
 .eyebrow { font-size: .8rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin-bottom: var(--space-1); }
 .lead { font-size: clamp(1.1rem, 2vw, 1.3rem); color: var(--muted); max-width: 38rem; }
@@ -192,6 +192,21 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 .gallery { display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .gallery img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius); }
 
+/* Questions and answers: the question, then a + at the end of its row (a − when open), the answer under it.
+   Logical sides only, so a right-to-left page mirrors it with no JavaScript.
+   <div class="faq"><details><summary>Question?</summary><div class="faq__answer"><p>Answer.</p></div></details>…</div> */
+.faq { display: grid; gap: var(--space-2); max-width: 48rem; }
+.center .faq, .section__head.center ~ .faq { margin-inline: auto; }
+.faq details { background: var(--surface); color: var(--ink); border-radius: var(--radius); box-shadow: var(--shadow); }
+.faq summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 48px;
+  padding: var(--space-2) var(--space-3); cursor: pointer; list-style: none; font-weight: 700; text-align: start; border-radius: var(--radius); }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; flex: none; margin-inline-start: auto; font-size: 1.5rem; font-weight: 400; line-height: 1; color: var(--accent); }
+.faq details[open] > summary::after { content: "\2212"; }
+.faq summary:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+.faq details > :not(summary) { padding: 0 var(--space-3) var(--space-3); margin: 0; color: var(--muted); }
+.faq details > :not(summary) > :last-child { margin-bottom: 0; }
+
 /* Footer: columns side by side that start at the same height (brand and a short line, a nav list, a
    contact list), then a copyright row across the whole width under a line. One column on phones.
    <footer class="site-footer"><div class="container"><div>…</div><nav>…</nav><ul class="contact-list">…</ul>
@@ -242,8 +257,8 @@ bdi { color: inherit !important; }
 /* Right to left (Persian, Arabic, Urdu): mirror what has a direction, and never space out letters:
    in Arabic script they are joined, and letter-spacing breaks the joins. */
 [dir="rtl"] .hero--photo::after { background: linear-gradient(270deg, rgba(0,0,0,.72), rgba(0,0,0,.35)) !important; }
-[dir="rtl"] .skip-link { left: auto; right: -999px; }
-[dir="rtl"] .skip-link:focus { right: var(--space-1); }
+/* Icons that point somewhere (an arrow, a chevron) point the other way. */
+[dir="rtl"] :is(.icon--arrow, [data-icon^="arrow"], [data-icon*="chevron"]) { transform: scaleX(-1); }
 :is([dir="rtl"], :lang(fa), :lang(ar), :lang(ur)) :is(h1, h2, h3, h4, .eyebrow, .brand, .button, .site-nav a) {
   letter-spacing: 0 !important; text-transform: none !important;
 }
