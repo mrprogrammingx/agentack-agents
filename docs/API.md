@@ -375,6 +375,7 @@ The build stopped. The stream ends.
 | --- | --- | --- | --- | --- | --- |
 | `code` | string | 64 | | yes | See "Failure codes". |
 | `status` | integer | | | no | AgenTack's HTTP status, when AgenTack refused the upload. |
+| `problems` | string[] | 160 | 5 | no | With `broken_layout`: what was still drawn broken on the best attempt, one line each, like `checks.problems`. |
 
 ### Objects
 
@@ -415,8 +416,11 @@ The build stopped. The stream ends.
 `failed.code` is one of: `quota_exhausted` (the LLM provider's quota), `llm_timeout`,
 `llm_unreachable`, `llm_invalid_output`, `llm_http_<status>`, `rate_limited` (the build allowance ran
 out between planning and building), `broken_layout` (every attempt was still drawn broken after the last
-fix round, for example icons covering the screen, text too faint to read against its background, text on a
-photo with no shade behind it, or an icon not centred in its box, so nothing was published), `render_unavailable` (the
+fix round, for example icons covering the screen, text on a photo with no shade behind it, or an icon not
+centred in its box, so nothing was published; `problems` lists what was left). Text too faint to read
+against a plain background never causes it on its own: before each check the service recolours that text in
+code (a generated block at the end of the site's styles.css), so a site whose only problems were colours is
+published, `render_unavailable` (the
 browser that checks the drawn page could not run; nothing was published), `internal_error`, `shutdown`
 (the service restarted mid-build),
 or AgenTack's own code when it refused the upload (for example `site_limit_reached`, `trial_limit`,

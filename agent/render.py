@@ -27,14 +27,18 @@ Skip links and visually hidden text are never on screen on purpose and are not m
 The browser has JavaScript off and no network: the site's own files are served from memory, every
 other request is refused. Problems are Issues of category "broken": they go back to the Builder, and a
 site that still has one after the last fix round is not published (agent/pipeline.py).
+check_and_fix_pages first recolours text that is hard to read against a plain background, in code
+(agent/contrast_fix.py), and draws those pages once more: only text on an unshaded photo goes back.
 """
 
 import base64
 import io
 import logging
 import threading
+from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
+from agent import contrast_fix
 from agent.checks import extension
 from agent.preview import CONTENT_TYPES
 from agent.schemas import Issue, SiteFile
@@ -68,17 +72,89 @@ class RenderError(Exception):
 
 def check_pages(files: list[SiteFile], pages: list[str] | None = None) -> list[Issue]:
     """Issues for the HTML `pages` (default: all, index.html first) as drawn in a real browser."""
-    html = [f.path for f in files if f.encoding == "utf8" and extension(f.path) == "html"]
-    chosen = [p for p in (pages if pages is not None else html) if p in html]
-    chosen = sorted(chosen, key=lambda p: (p != "index.html", p))[:MAX_PAGES]
+    chosen = _pages(files, pages)
     if not chosen:
         return []
+    measured = _measure(files, chosen)
+    return _issues(measured)
+
+
+@dataclass
+class Drawn:
+    """What check_and_fix_pages found: the files (with colours fixed in code), the issues still left, and how
+    many texts were recoloured."""
+
+    files: list[SiteFile]
+    issues: list[Issue]
+    fixed: int = 0
+
+
+def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -> Drawn:
+    """check_pages, then text too faint to read recoloured in code (agent/contrast_fix.py, sites with base.css
+    only): the pages given a colour are drawn once more, and a colour that didn't make its text easier to read
+    is taken back. The issues are those of the final drawing; text on an unshaded photo stays for the Builder."""
+    chosen = _pages(files, pages)
+    if not chosen:
+        return Drawn(files, [])
+    first = _measure(files, chosen)
+    if not contrast_fix.has_base(files):
+        return Drawn(files, _issues(first))
+    rules = contrast_fix.plan_rules(first)
+    fixed_files = contrast_fix.apply(files, rules, drawn=set(chosen))
+    written = {p: r for p, r in rules.items() if any(
+        contrast_fix.rule(p, s, c) in f.content for f in fixed_files if f.path == contrast_fix.STYLES for s, c in r.items())}
+    if not written:
+        return Drawn(fixed_files, _issues(first))
+    again = {(p, size): d for p, size, d in _measure(fixed_files, sorted(written, key=_page_order))}
+    # Take back a colour that made its text, or text inside it, no easier to read.
+    before = {(p, size, t["selector"]): t["ratio"] for p, size, d in first for t in d.get("contrast", [])}
+    dropped: dict[str, set[str]] = {}
+    for (p, size), d in again.items():
+        for t in d.get("contrast", []):
+            sel = t.get("selector", "")
+            owner = sel if sel in written[p] else next((s for s in written[p] if sel.startswith(s + " > ")), None)
+            if owner is None:
+                continue
+            was = before.get((p, size, sel))
+            if was is None or t["ratio"] <= was:
+                dropped.setdefault(p, set()).add(owner)
+    kept = {p: {s: c for s, c in r.items() if s not in dropped.get(p, set())} for p, r in written.items()}
+    final_files = contrast_fix.apply(files, {p: r for p, r in kept.items() if r}, drawn=set(chosen))
+    final = []
+    for p, size, d in first:
+        if (p, size) not in again:
+            final.append((p, size, d))
+            continue
+        gone = dropped.get(p, set())
+        under = lambda sel: any(sel == s or sel.startswith(s + " > ") for s in gone)  # noqa: E731
+        d2 = dict(again[(p, size)])
+        d2["contrast"] = [t for t in d2.get("contrast", []) if not under(t.get("selector", ""))] + [
+            t for t in d.get("contrast", []) if under(t.get("selector", ""))]
+        final.append((p, size, d2))
+    count = sum(len(r) for r in kept.values())
+    return Drawn(final_files, _issues(final), count)
+
+
+def _page_order(p: str) -> tuple[bool, str]:
+    return (p != "index.html", p)
+
+
+def _pages(files: list[SiteFile], pages: list[str] | None) -> list[str]:
+    html = [f.path for f in files if f.encoding == "utf8" and extension(f.path) == "html"]
+    chosen = [p for p in (pages if pages is not None else html) if p in html]
+    return sorted(chosen, key=_page_order)[:MAX_PAGES]
+
+
+def _measure(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]]:
     with _LOCK:
         try:
-            measured = _draw(files, chosen)
+            return _draw(files, pages)
         except Exception as exc:  # Playwright's own errors, a missing browser, a timeout
             log.warning("render.error error=%s", type(exc).__name__)
             raise RenderError(str(exc)) from exc
+
+
+def _issues(measured: list[tuple[str, str, dict]]) -> list[Issue]:
     issues: list[Issue] = []
     unreadable: dict[str, int] = {}
     for page, size, data in measured:
@@ -546,6 +622,43 @@ _MEASURE = """
     pinnedMemo.set(e, v);
     return v;
   };
+  // A selector for exactly this element: tag:nth-of-type steps from the nearest ancestor with an id, or body.
+  // A selector for exactly this element that survives a page script adding elements (the check draws with
+  // JavaScript off): its id; else its tag and classes if only it has them; else the nearest ancestor that
+  // can be named that way, plus the element's tag and classes or a short path from it; a full
+  // nth-of-type path from body only as a last resort.
+  const only = (sel, el) => { try { const m = document.querySelectorAll(sel); return m.length === 1 && m[0] === el; } catch (e) { return false; } };
+  const named = (e) => {
+    const tag = e.tagName.toLowerCase();
+    if (e.id && only('#' + CSS.escape(e.id), e)) return '#' + CSS.escape(e.id);
+    const cls = typeof e.className === 'string' ? e.className.trim().split(/\\s+/).filter((c) => c && !c.startsWith('ac-page--')) : [];
+    if (cls.length) { const sel = tag + cls.map((c) => '.' + CSS.escape(c)).join(''); if (only(sel, e)) return sel; }
+    return null;
+  };
+  const nth = (e) => {
+    let n = 1;
+    for (let s = e.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === e.tagName) n++;
+    return e.tagName.toLowerCase() + ':nth-of-type(' + n + ')';
+  };
+  const path = (el) => {
+    const own = named(el);
+    if (own) return own;
+    const tag = el.tagName.toLowerCase();
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean) : [];
+    const self = tag + cls.map((c) => '.' + CSS.escape(c)).join('');
+    const steps = [nth(el)];
+    for (let e = el.parentElement, depth = 0; e && e !== document.body && depth < 6; e = e.parentElement, depth++) {
+      const anchor = named(e);
+      if (anchor) {
+        if (only(anchor + ' ' + self, el)) return anchor + ' ' + self;
+        return anchor + ' > ' + steps.join(' > ');
+      }
+      steps.unshift(nth(e));
+    }
+    const full = [];
+    for (let e = el; e && e !== document.body; e = e.parentElement) full.unshift(nth(e));
+    return ['body', ...full].join(' > ');
+  };
   const seen = new Set();
   const startY = window.scrollY;
   for (const el of document.querySelectorAll('body *')) {
@@ -650,13 +763,21 @@ _MEASURE = """
     const need = size >= 24 || (size >= 18.66 && bold) ? 3 : 4.5;
     const got = ratio(fg, bg);
     if (got < need) {
-      const key = [where, hex(fg), hex(bg)].join('|');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.contrast.push({ where, text, fg: hex(fg), bg: hex(bg), ratio: Math.floor(got * 100) / 100, need });
+      const selector = path(el);
+      if (seen.has(selector) || out.contrast.length >= 80) continue;
+      seen.add(selector);
+      out.contrast.push({ where, text, fg: hex(fg), bg: hex(bg), ratio: Math.floor(got * 100) / 100, need,
+                          selector, large: need === 3 });
     }
   }
   window.scrollTo(0, startY);
+  // The page's own text colours (base.css tokens), for colours fixed in code (agent/contrast_fix.py).
+  const root = getComputedStyle(document.documentElement);
+  out.colours = {};
+  for (const [k, v] of [['ink', '--ink'], ['on_dark', '--on-dark']]) {
+    const css = root.getPropertyValue(v).trim();
+    if (css && rgba(css)[3] > 0.99) out.colours[k] = hex(rgba(css));
+  }
   return out;
 }
 """

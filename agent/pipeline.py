@@ -121,7 +121,8 @@ def run_pipeline(
     done and before building; a code it returns ends the run with failed(code). `stock` (a
     `stock.Stock`) adds stock photos to a new site whose person sent no images. `draw` (usually
     render.check_pages) draws the changed pages of a site we built (one with base.css) in a real
-    browser; a site still drawn broken after the last fix round ends with failed("broken_layout").
+    browser (render.check_and_fix_pages also fixes text colours in code and returns the fixed files); a site
+    still drawn broken after the last fix round ends with failed("broken_layout"), its problems listed.
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
     try:
@@ -232,7 +233,13 @@ def _run(
         if not changed:
             return []
         with _timed("drawing"):
-            return draw(attempt.files, changed)
+            result = draw(attempt.files, changed)
+        if isinstance(result, render.Drawn):  # render.check_and_fix_pages: colours fixed in code
+            attempt.files = result.files
+            if result.fixed:
+                log.info("pipeline.contrast_fix round=%d fixes=fixed the colour of %d texts", attempt.round, result.fixed)
+            return result.issues
+        return result
 
     # Only the person's own uploads may be a logo; only https addresses they gave may load as pictures.
     logos = quality.logo_paths(notes) | {
@@ -334,7 +341,9 @@ def _run(
             if chosen is None:
                 # Never publish a site that would be drawn broken (icons covering the screen, no styles).
                 log.warning("pipeline.broken_layout attempts=%d", len(attempts))
-                yield Event("failed", {"code": "broken_layout"})
+                best = min((a for a in attempts if not a.rejected), key=lambda a: (*a.score(), -attempts.index(a)))
+                left = [i for i in best.check_issues if i.category == quality.BROKEN]
+                yield Event("failed", {"code": "broken_layout", "problems": clip_list(map(_issue_text, left), 160, 5)})
                 return
             if chosen.review is None:
                 # Never publish anything the Reviewer has not seen (safety gate).

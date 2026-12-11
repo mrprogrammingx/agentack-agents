@@ -203,6 +203,13 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 .section--dark .card .brand { color: var(--ink); }
 .section--dark .card :is(.muted, .lead) { color: var(--muted); }
 .section--dark .card .eyebrow { color: var(--accent); }
+/* Whatever a page writes: in a dark section, the footer and a photo hero, links and contact lines (a phone
+   number, an address) are light, and a <bdi> (a phone number on a right-to-left page) always takes the
+   colour of the text around it. Buttons and cards (light boxes) keep their own colours. */
+bdi { color: inherit !important; }
+:is(.section--dark, .site-footer, .hero--photo) :is(a:not(.button), address, .contact-list li, [class*="contact-link"], [class*="contact-item"]):not(.card, .card *, .button *) {
+  color: var(--on-dark) !important;
+}
 /* Columns at least 13rem wide share a row and start at its top; a page's own wrapper around its columns
    takes the whole row. Phones have room for one column, so each takes its own line. */
 .site-footer .container { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4); align-items: flex-start; justify-content: flex-start; }
