@@ -41,7 +41,11 @@ h1, h2, h3, h4 { font-family: var(--font-heading); line-height: 1.15; margin: 0 
 h1 { font-size: clamp(2.4rem, 6vw, 4.5rem); }
 h2 { font-size: clamp(1.8rem, 4vw, 2.75rem); }
 h3 { font-size: clamp(1.2rem, 2vw, 1.4rem); }
-p { margin: 0 0 var(--space-2); }
+/* Headlines break into lines of even length (never one word alone on the last line); text avoids orphans. */
+h1, h2, h3 { text-wrap: balance; }
+p { margin: 0 0 var(--space-2); text-wrap: pretty; }
+/* <br class="br-wide"> breaks a two-part headline only on wide screens. */
+@media (max-width: 640px) { br.br-wide { display: none; } }
 a { color: var(--accent); text-underline-offset: .2em; }
 a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
@@ -106,7 +110,6 @@ a:hover { text-decoration-thickness: 2px; }
 .section { padding-block: var(--space-5); background: var(--bg); color: var(--ink); }
 .section--tint { background: var(--tint); color: var(--ink); }
 .section--dark { background: var(--dark); color: var(--on-dark); }
-.section--dark .lead, .section--dark .muted { color: var(--on-dark-muted); }
 .section--dark a:not(.button) { color: var(--on-dark); }
 .section__head { margin-bottom: var(--space-4); max-width: 44rem; }
 .section__head.center { margin-inline: auto; }
@@ -136,6 +139,9 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 .icon { display: inline-grid; place-items: center; width: 3rem; height: 3rem; border-radius: 12px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); flex: none; }
 .icon svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .section--dark .icon { background: color-mix(in srgb, var(--on-dark) 14%, transparent); color: var(--on-dark); }
+/* An icon inside a button is a plain inline glyph, never the boxed tile: no background, centred with the words. */
+.button .icon, .section--dark .button .icon { display: inline-flex; align-items: center; justify-content: center; width: 1.25em; height: 1.25em; padding: 0; margin: 0; border-radius: 0; background: none; color: currentColor; box-shadow: none; flex: none; }
+.button .icon svg, .button > svg { width: 1.25em; height: 1.25em; margin: 0; flex: none; }
 .feature-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
 .feature-list li { display: flex; gap: var(--space-2); align-items: flex-start; }
 .feature-list h3 { font-size: 1.1rem; margin: .2rem 0 .25rem; }
@@ -153,6 +159,15 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 .site-footer { background: var(--dark); color: var(--on-dark-muted); padding-block: var(--space-4); font-size: .95rem; }
 .site-footer a { color: var(--on-dark); }
 .site-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+/* Text in the footer and in dark sections takes the light colours, links or not: a plain <div class="brand">
+   or a .muted line never stays dark on dark. */
+.site-footer .brand, .section--dark .brand { color: var(--on-dark); }
+.site-footer .muted, .site-footer .lead, .site-footer .eyebrow,
+.section--dark .muted, .section--dark .lead, .section--dark .eyebrow { color: var(--on-dark-muted); }
+/* ...but a card inside a dark section is light: its text keeps the card's colours. */
+.section--dark .card .brand { color: var(--ink); }
+.section--dark .card :is(.muted, .lead) { color: var(--muted); }
+.section--dark .card .eyebrow { color: var(--accent); }
 .site-footer .container { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); justify-content: space-between; align-items: center; }
 
 /* A little life, only for people who don't mind motion. */

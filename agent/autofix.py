@@ -10,7 +10,8 @@
 - on right-to-left pages, phone numbers are wrapped in <bdi dir="ltr"> so "+374 98765432" is not
   shown as "98765432 374+";
 - on a site we built (one that has base.css), every page links base.css before its own stylesheets,
-  so the header, menu, sections and icons never depend on the Builder remembering the link.
+  so the header, menu, sections and icons never depend on the Builder remembering the link;
+- on a site we built, the header's .brand (the site name or logo) links to the home page.
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
@@ -21,10 +22,10 @@ from urllib.parse import quote_plus
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
-from agent.quality import _LOGO_WORD, BASE_CSS
+from agent.quality import _LOGO_WORD, BASE_CSS, find_brand, home_href
 from agent.schemas import SiteFile
 
-__all__ = ["BASE_CSS", "autofix", "font_link", "link_base_css", "ltr_numbers"]
+__all__ = ["BASE_CSS", "autofix", "font_link", "link_base_css", "link_brand", "ltr_numbers"]
 _GENERIC = {
     "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif", "ui-serif",
     "ui-monospace", "-apple-system", "blinkmacsystemfont", "segoe ui", "roboto", "helvetica", "helvetica neue",
@@ -77,6 +78,10 @@ def autofix(
             html = link_base_css(html, f.path)
             if html != f.content:
                 notes.append("linked base.css")
+            before = html
+            html = link_brand(html, f.path)
+            if html != before:
+                notes.append("linked the site name to the home page")
         before = html
         html = _YEAR.sub(lambda m: m.group(1) + str(year), html)
         if html != before:
@@ -107,6 +112,30 @@ def autofix(
     if swap:
         out = _use_fonts(out, fonts)
     return out, list(dict.fromkeys(notes))
+
+
+def link_brand(html: str, page: str) -> str:
+    """The page with its header .brand made a link to the home page: a <div>/<span> brand becomes an
+    <a> (its contents, a logo included, kept), an <a> without href gets one. A brand that already
+    links somewhere, or sits in or holds a link home, is left alone."""
+    brand = find_brand(html, page)
+    if brand is None or brand.linked_home or brand.end is None or brand.start_end == brand.end and brand.tag != "a":
+        return html
+    start_tag = html[brand.start:brand.start_end]
+    href = f' href="{home_href(page)}"'
+    if brand.tag == "a":
+        if brand.href is not None and brand.href.strip():
+            return html  # links elsewhere on purpose: quality reports it
+        new = re.sub(r"""\s+href\s*=\s*(["']?)\s*\1""", "", start_tag, flags=re.I)
+        new = re.sub(r"\s*/?>$", href + ">", new)
+        return html[:brand.start] + new + html[brand.start_end:]
+    new = re.sub(r"^<" + brand.tag, "<a", start_tag, flags=re.I)
+    new = re.sub(r"\s*/?>$", href + ">", new)
+    close = re.match(r"</" + brand.tag + r"\s*>", html[brand.end:], re.I)
+    if not close:
+        return html
+    return (html[:brand.start] + new + html[brand.start_end:brand.end] + "</a>"
+            + html[brand.end + close.end():])
 
 
 _STYLESHEET = re.compile(r"""<link\b[^>]*\brel\s*=\s*["']?stylesheet\b[^>]*>""", re.I)

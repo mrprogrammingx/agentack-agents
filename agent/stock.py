@@ -5,25 +5,35 @@ unaltered, not implying endorsement). Pixabay's API terms ask apps to download i
 hotlink them, which is what happens here: the code picks real photos from the API (the model never
 guesses an address); each is downloaded, stripped of metadata, resized and saved as WebP in the site
 like the person's own images, so nothing loads from the stock site at visit time.
+Before a photo is used, a vision model (the Reviewer's) is asked whether it fits the business and the
+search (a dentist site once got a photo of makeup brushes): one that doesn't is skipped for the next
+candidate, and with none that fit the site gets fewer photos, never a wrong one. If the model errors, the
+check is off for the rest of the build (photos are used as before); at most MAX_FIT_CHECKS per build.
 Off when no key is set. Any failure means fewer photos, never a failed build.
 """
 
 import base64
 import hashlib
 import logging
+import io
 import re
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 import httpx
 
 from agent.checks import Limits, file_bytes
 from agent.images import ImageError, ImageNote, _encode, _safe_name
-from agent.schemas import SiteFile
+from agent.llm import image_block
+from agent.schemas import PhotoFit, SiteFile
 
 log = logging.getLogger(__name__)
 
 MAX_STOCK = 3
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
+MAX_FIT_CHECKS = 6  # photos shown to the vision model per build; after that, photos count as fitting
+CHECK_PX = 512  # the photo is shown to the vision model this large (longest side)
+Fits = Callable[[bytes, str], bool]  # (encoded photo, search) -> does it fit the site?
 # Never a stock logo, a brand or a person's likeness standing in for the business's own.
 _BLOCKED = re.compile(r"\b(logo|brand|trademark|selfie|portrait of)\b", re.I)
 
@@ -42,9 +52,10 @@ class Stock:
         raise NotImplementedError
 
     def photos(
-        self, queries: list[str], limits: Limits, existing: list[SiteFile] | None = None
+        self, queries: list[str], limits: Limits, existing: list[SiteFile] | None = None, fits: Fits | None = None
     ) -> list[tuple[SiteFile, ImageNote]]:
-        """Up to MAX_STOCK photos, one per query, as images/stock-<query>.webp within the images budget."""
+        """Up to MAX_STOCK photos, one per query, as images/stock-<query>.webp within the images budget.
+        With `fits`, a photo it turns down is skipped for the query's next candidate."""
         queries = [q.strip()[:60] for q in queries if q.strip() and not _BLOCKED.search(q)][:MAX_STOCK]
         budget = limits.max_images_bytes - sum(file_bytes(f) for f in existing or [] if f.encoding == "base64")
         out: list[tuple[SiteFile, ImageNote]] = []
@@ -56,7 +67,7 @@ class Stock:
             if share < 10_000:
                 break
             try:
-                found = self._one(query, share, used_urls, used_data)
+                found = self._one(query, share, used_urls, used_data, fits)
             except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
                 log.info("stock.skip reason=%s", type(exc).__name__)
                 continue
@@ -77,7 +88,7 @@ class Stock:
             )
         return out
 
-    def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str]):
+    def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None):
         for url, alt in self._find(query):
             if url in used_urls:
                 continue
@@ -99,8 +110,53 @@ class Stock:
                         continue
                     used_data.add(digest)
                     data, dims = _encode(raw, "photo", max_bytes)
+                    if fits is not None and not fits(data, query):
+                        log.info("stock.unfit")
+                        continue
                     return data, dims, re.sub(r"\s+", " ", alt).strip()[:60]
         return None
+
+
+def photo_checker(llm, model: str, summary: str) -> Fits:
+    """A `fits` for Stock.photos, made once per build: asks `llm` (a vision model) one yes/no question per
+    photo, at most MAX_FIT_CHECKS times. A "no" skips the photo. After the first error (the model can't
+    see images, a timeout, a bad answer) the check is off for the rest of the build and photos count as
+    fitting, as before the check existed: an outage never costs the site its photos."""
+    system = (
+        "You check stock photos for a small business's website. Answer whether the photo fits: it must "
+        "plainly show something this business and the search are about. A photo of an unrelated trade or "
+        "product (makeup brushes on a dentist's site, a pizza on a bakery's) does not fit; nor does a "
+        "logo, a brand or text."
+    )
+    state = {"asked": 0, "off": False}
+
+    def fits(data: bytes, query: str) -> bool:
+        if state["off"] or state["asked"] >= MAX_FIT_CHECKS:
+            return True
+        state["asked"] += 1
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(data)) as img:
+                small = img.convert("RGB")
+                small.thumbnail((CHECK_PX, CHECK_PX))
+                buffer = io.BytesIO()
+                small.save(buffer, "JPEG", quality=80)
+            question = (
+                f"The business: {summary.strip()[:400] or 'a small business'}\n"
+                f"The photo was found by searching: {query}\n"
+                "Does this photo fit this business's website and this topic?"
+            )
+            content = [{"text": question}, image_block(buffer.getvalue(), "jpeg")]
+            answer = llm.chat(model, system, [{"role": "user", "content": content}], PhotoFit)
+            return bool(answer.get("fits"))
+        except Exception as exc:  # never a failed build, never a site without photos
+            state["off"] = True
+            log.warning("stock.fit_error error=%s", type(exc).__name__)
+            log.warning("stock.fit_off")
+            return True
+
+    return fits
 
 
 class Pixabay(Stock):

@@ -37,6 +37,11 @@ SCRIPTS: dict[str, Script] = {
     ),
 }
 
+# Families known to carry the zero-width non-joiner (U+200C), which Persian uses inside words
+# ("تجربه‌ای"): the browser's shaper stops the join at it in any font, but a font made for Persian also
+# spaces it correctly. The Persian defaults must be on this list (tests/test_fonts.py).
+ZWNJ_FONTS = frozenset({"Vazirmatn", "Noto Naskh Arabic", "Noto Sans Arabic", "IBM Plex Sans Arabic"})
+
 _LANGUAGES = {
     "arabic": {"fa", "ar", "ur", "ps", "ckb", "persian", "farsi", "arabic", "urdu", "pashto"},
     "armenian": {"hy", "armenian"},

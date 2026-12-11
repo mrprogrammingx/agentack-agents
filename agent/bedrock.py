@@ -278,11 +278,12 @@ def _messages(messages: list[dict]) -> list[dict]:
     joined into one message with several text blocks."""
     out: list[dict] = []
     for message in messages:
-        block = {"text": message["content"]}
+        content = message["content"]
+        blocks = [{"text": content}] if isinstance(content, str) else [dict(b) for b in content]
         if out and out[-1]["role"] == message["role"]:
-            out[-1]["content"].append(block)
+            out[-1]["content"].extend(blocks)
         else:
-            out.append({"role": message["role"], "content": [block]})
+            out.append({"role": message["role"], "content": blocks})
     return out
 
 

@@ -123,6 +123,12 @@ class Issue(BaseModel):
     detail: str = Field(description="What is wrong and what the fix should be")
 
 
+class PhotoFit(BaseModel):
+    """The answer to: does this stock photo fit the business? (agent/stock.py)"""
+
+    fits: bool = Field(description="true only if the photo plainly shows something this business and topic is about")
+
+
 class Review(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
