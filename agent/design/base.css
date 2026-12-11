@@ -14,6 +14,7 @@
   --dark: #2b2420;        /* dark section background */
   --on-dark: #fbf8f3;     /* text on dark */
   --on-dark-muted: #d9cfc6;
+  --whatsapp: #167f3d;    /* WhatsApp's green, for .button--whatsapp-green only: when the person asks for it (white text 4.5:1+) */
   --line: rgba(0, 0, 0, .1);
   --font-heading: Georgia, "Times New Roman", serif;
   --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -104,6 +105,9 @@ a:hover { text-decoration-thickness: 2px; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 48px; max-width: 100%; padding: .7rem 1.4rem; line-height: 1.25; text-align: center; border-radius: 999px; border: 2px solid var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; text-decoration: none; transition: transform .15s ease, box-shadow .15s ease; }
 .button:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
 .button--ghost { background: transparent; color: var(--accent); }
+/* A WhatsApp button is a normal accent .button with the chat icon (the icon says WhatsApp). The brand green is
+   only for a person who asks for it: add .button--whatsapp-green; no page writes a green of its own. */
+.button--whatsapp-green { background: var(--whatsapp); border-color: var(--whatsapp); color: #fff; }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
 .center .actions { justify-content: center; }
 
@@ -124,6 +128,22 @@ a:hover { text-decoration-thickness: 2px; }
 .hero--split .container { display: grid; gap: var(--space-4); align-items: center; }
 @media (min-width: 860px) { .hero--split .container { grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); } }
 .hero__media img { border-radius: var(--radius); box-shadow: var(--shadow); aspect-ratio: 4 / 5; object-fit: cover; width: 100%; }
+/* Phones: the first screen shows the text, the main button and the top of the picture, not text alone. The hero
+   is as tall as its content (a photo hero keeps a little more), its padding and headline are smaller, the
+   buttons sit side by side when they fit and wrap at their own width when not (never two full-width bars,
+   unless there is only one), and a side picture is short and wide. These override what a page adds. */
+@media (max-width: 640px) {
+  .hero { min-height: 0 !important; padding-block: var(--space-2) var(--space-3) !important; gap: var(--space-2); }
+  .hero--photo { min-height: min(60svh, 30rem) !important; }
+  :is(.hero, .hero--split) > .container { padding-block: var(--space-2) !important; }
+  .hero--split .container { gap: var(--space-3); }
+  .hero h1 { font-size: clamp(1.75rem, 8vw, 2.25rem) !important; max-width: none; margin-bottom: var(--space-1); }
+  .hero .lead, .hero p { font-size: 1rem; margin-bottom: var(--space-1); }
+  .hero .actions { flex-direction: row !important; flex-wrap: wrap !important; gap: var(--space-1) !important; margin-top: var(--space-2) !important; }
+  .hero .actions .button { flex: 0 1 auto !important; width: auto !important; min-width: 0; padding: .6rem 1.1rem; }
+  .hero .actions .button:only-child { flex: 1 1 100% !important; }
+  .hero__media img, .hero--split img { aspect-ratio: 16 / 10 !important; max-height: 15rem; }
+}
 
 /* Sections: give each one a job and alternate the look. */
 .section { padding-block: var(--space-5); background: var(--bg); color: var(--ink); }

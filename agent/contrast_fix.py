@@ -2,11 +2,12 @@
 reads, so a colour never costs a whole build. Sites with base.css only: the person's own uploaded sites are
 theirs.
 
-For each failing element the drawn check returns a selector that survives a page script adding elements
-(the check draws with JavaScript off): the element's id, or its tag and classes when only it has them, or
-the nearest ancestor named that way plus a short path; a full nth-of-type path from body only as a last
-resort. It also returns the background it sits on and the contrast it needs (3:1 for large
-text, else 4.5:1). The colour chosen is, in this order:
+For each failing element the drawn check returns a selector that survives sections being added, removed or
+reordered: the element's id, or its tag and classes when only it has them, or the nearest ancestor named that
+way plus its own tag and classes; an element that can't be named like that gets a generated hook instead,
+a data-ac="n" attribute added to the page's HTML in the same pass (add_hooks), and the rule is written against
+[data-ac="n"]. Never a position (nth-of-type). It also returns the background it sits on and the contrast it
+needs (3:1 for large text, else 4.5:1). The colour chosen is, in this order:
   a) the page's own --ink or --on-dark, whichever passes on every background measured for it;
   b) otherwise #ffffff or #111111, whichever passes;
   c) otherwise the best of those four, if it is better than the colour the page had.
@@ -20,13 +21,17 @@ text recoloured as above.
 The rules go into one generated block at the end of styles.css, replacing any earlier block:
     /* agentack:contrast */
     body.ac-page--index #contact a.contact-link-phone { color: #fbf8f3 !important; }
+    body.ac-page--index [data-ac="3"] { color: #fbf8f3 !important; }
     body.ac-page--index header a.button { background-color: #2f746b !important; border-color: #2f746b !important; }
     /* end agentack:contrast */
 Each rule is scoped to its page by a class on that page's <body> (added if missing), so the same path on
-another page keeps its own colour.
+another page keeps its own colour. Pages drawn again start from their HTML and CSS without their earlier
+rules and hooks (clear), so the result depends only on what is drawn: running the fix twice changes
+nothing, and a hook no rule uses is taken out again (apply).
 """
 
 import re
+from html.parser import HTMLParser
 
 from agent.checks import extension
 from agent.quality import BASE_CSS
@@ -192,7 +197,9 @@ def apply(
     files: list[SiteFile], rules: dict[str, dict[str, str]], drawn: set[str] | None = None
 ) -> list[SiteFile]:
     """The files with the generated block in styles.css: `rules` for their pages, earlier rules kept only
-    for pages not in `drawn` (default: the pages in `rules`). Unchanged without base.css."""
+    for pages not in `drawn` (default: the pages in `rules`). Hooks (data-ac) that no rule of a drawn page
+    uses are taken out of its HTML. Unchanged without base.css, and files that need no change are returned
+    as they were."""
     if not has_base(files):
         return files
     drawn = set(rules) if drawn is None else drawn | set(rules)
@@ -208,24 +215,161 @@ def apply(
             continue
         out_html[page] = marked
         lines += [rule(page, s, c) for s, c in chosen.items()]
+    for page in drawn:  # a hook no rule uses is not left behind
+        f = pages.get(page)
+        if f is None:
+            continue
+        used = {m for s in (rules.get(page) or {}) for m in _HOOK_USE.findall(s)}
+        html = _drop_hooks(out_html.get(page, f.content), used)
+        if html != f.content:
+            out_html[page] = html
     styles = next((f for f in files if f.path == STYLES and f.encoding == "utf8"), None)
     css = styles.content if styles else ""
     redrawn = {page_class(p) for p in drawn}
     kept = [r for r in current_rules(css) if _RULE.match(r.strip()).group(1) not in redrawn]
-    body = _BLOCK.sub("\n", css).rstrip()
     all_rules = kept + lines
-    if all_rules:
-        body = (body + "\n\n" if body else "") + START + "\n" + "\n".join(all_rules) + "\n" + END + "\n"
-    elif body:
-        body += "\n"
+    if _BLOCK.search(css) or all_rules:
+        body = _BLOCK.sub("\n", css).rstrip()
+        if all_rules:
+            body = (body + "\n\n" if body else "") + START + "\n" + "\n".join(all_rules) + "\n" + END + "\n"
+        elif body:
+            body += "\n"
+    else:
+        body = css  # no block before, none now: styles.css stays byte for byte
     if styles is None and not all_rules:
-        return files
+        if not out_html:
+            return files
     out = [
-        f.model_copy(update={"content": out_html[f.path]}) if f.path in out_html
-        else f.model_copy(update={"content": body}) if f is styles
+        f.model_copy(update={"content": out_html[f.path]}) if f.path in out_html and out_html[f.path] != f.content
+        else f.model_copy(update={"content": body}) if f is styles and body != f.content
         else f
         for f in files
     ]
-    if styles is None:
+    if styles is None and all_rules:
         out.append(SiteFile(path=STYLES, content=body, encoding="utf8"))
     return out
+
+
+def clear(files: list[SiteFile], pages: set[str]) -> list[SiteFile]:
+    """The files as they are without the generated rules and hooks of `pages`: what the drawn check measures,
+    so a fix is always planned from the page itself and never from an earlier fix."""
+    return apply(files, {}, drawn=pages)
+
+
+# ---- hooks: a stable name for an element that has no id or class of its own ----------------------------
+
+HOOK = "data-ac"
+_HOOK_USE = re.compile(r"""\[data-ac="(\d+)"\]""")
+_HOOK_ATTR = re.compile(r"""\sdata-ac\s*=\s*(["']?)(\d+)\1""", re.I)
+_PLACE = re.compile(r"^@([a-z][a-z0-9-]*):(\d+)$")  # what the drawn check returns for an element it can't name
+
+
+class _Tags(HTMLParser):
+    """The start tags of a page in order, with where each begins and ends in the text."""
+
+    def __init__(self, text: str):
+        super().__init__(convert_charrefs=False)
+        self.text = text
+        self.lines = [0]
+        for m in re.finditer("\n", text):
+            self.lines.append(m.end())
+        self.found: list[tuple[str, int, int]] = []
+        self.feed(text)
+        self.close()
+
+    def _at(self) -> int:
+        line, col = self.getpos()
+        return self.lines[line - 1] + col
+
+    def handle_starttag(self, tag, attrs):
+        start = self._at()
+        self.found.append((tag, start, start + len(self.get_starttag_text() or "")))
+
+    handle_startendtag = handle_starttag
+
+
+def hook_selector(n: int | str) -> str:
+    return f'[{HOOK}="{n}"]'
+
+
+def add_hooks(
+    files: list[SiteFile], measured: list[tuple[str, str, dict]]
+) -> tuple[list[SiteFile], list[tuple[str, str, dict]]]:
+    """For each element the drawn check could not name (selector "@tag:k": the k-th <tag> of the page), a
+    data-ac="n" attribute in that page's HTML (n one more than the page's largest, an existing hook reused),
+    and the measurements with its selector now [data-ac="n"]. Pages and measurements are returned as given
+    when nothing needs a hook."""
+    wanted: dict[str, set[tuple[str, int]]] = {}
+    for page, _size, data in measured:
+        for t in data.get("contrast", []):
+            for sel in (t.get("selector"), (t.get("button") or {}).get("selector")):
+                m = _PLACE.match(sel or "")
+                if m:
+                    wanted.setdefault(page, set()).add((m.group(1), int(m.group(2))))
+    if not wanted:
+        return files, measured
+    names: dict[str, dict[tuple[str, int], str]] = {}
+    out = list(files)
+    for i, f in enumerate(files):
+        if f.path not in wanted or f.encoding != "utf8":
+            continue
+        tags = _Tags(f.content).found
+        by_tag: dict[str, list[tuple[int, int]]] = {}
+        for tag, a, b in tags:
+            by_tag.setdefault(tag, []).append((a, b))
+        used = [int(m.group(2)) for m in _HOOK_ATTR.finditer(f.content)]
+        nxt = max(used, default=0) + 1
+        edits: list[tuple[int, str]] = []
+        names[f.path] = {}
+        for tag, k in sorted(wanted[f.path]):
+            spans = by_tag.get(tag, [])
+            if k >= len(spans):
+                continue
+            a, b = spans[k]
+            have = _HOOK_ATTR.search(f.content[a:b])
+            if have:
+                names[f.path][(tag, k)] = have.group(2)
+                continue
+            names[f.path][(tag, k)] = str(nxt)
+            end = b - 2 if f.content[a:b].endswith("/>") else b - 1
+            edits.append((end, f' {HOOK}="{nxt}"'))
+            nxt += 1
+        html = f.content
+        for at, text in sorted(edits, reverse=True):
+            html = html[:at] + text + html[at:]
+        out[i] = f.model_copy(update={"content": html}) if html != f.content else f
+
+    def swap(page: str, sel: str | None) -> str | None:
+        m = _PLACE.match(sel or "")
+        if not m:
+            return sel
+        n = names.get(page, {}).get((m.group(1), int(m.group(2))))
+        return hook_selector(n) if n else None  # no tag found to mark: the text is left for the Builder
+
+    fixed: list[tuple[str, str, dict]] = []
+    for page, size, data in measured:
+        rows = []
+        for t in data.get("contrast", []):
+            sel = swap(page, t.get("selector"))
+            if sel is None:
+                continue
+            row = dict(t, selector=sel)
+            if t.get("button"):
+                bsel = swap(page, t["button"].get("selector"))
+                row["button"] = dict(t["button"], selector=bsel) if bsel else None
+            rows.append(row)
+        fixed.append((page, size, dict(data, contrast=rows)))
+    return out, fixed
+
+
+def _drop_hooks(html: str, keep: set[str]) -> str:
+    """The page without the data-ac attributes whose number is not in `keep`."""
+    if HOOK not in html:
+        return html
+    spans = [(a, b) for _tag, a, b in _Tags(html).found]
+    for a, b in reversed(spans):
+        text = html[a:b]
+        new = _HOOK_ATTR.sub(lambda m: m.group(0) if m.group(2) in keep else "", text)
+        if new != text:
+            html = html[:a] + new + html[b:]
+    return html
