@@ -4,19 +4,26 @@
 - a logo the person did not upload (any logo file, <img> or inline SVG marked as a logo);
 - a copyright year other than the current one;
 - a page without a real typeface (a web-font stylesheet, or @font-face with the site's own font files);
-- on a new site, a phone number, email address or price that is not in the person's request (made up).
+- on a new site, a phone number, email address or price that is not in the person's request (made up);
+- a page that uses base.css's class names or unsized icons without loading base.css (category "broken":
+  drawn without those styles, icons fill the screen; see BROKEN).
 
-Problems come back as Issues (category "quality") that go to the Builder in a fix round, like the code checks.
+Problems come back as Issues (category "quality", or "broken") that go to the Builder in a fix round, like
+the code checks. A site that still has a "broken" issue after the last round is not published.
 """
 
 import re
 from datetime import date
 from html.parser import HTMLParser
+from pathlib import Path
 
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design.icons import ICONS
 from agent.schemas import Issue, SiteFile
 
+BASE_CSS = "base.css"
+# The Issue category that blocks publishing: the page would be drawn broken (also agent/render.py).
+BROKEN = "broken"
 FONT_FILE_EXTENSIONS = {"woff2", "woff", "ttf", "otf"}
 _PICTURE_WORD = re.compile(r"(?:^|[-_\s])(img|image|photo|picture|pic|thumb|thumbnail|placeholder|media)(?:$|[-_\s])", re.I)
 _LOGO_WORD = re.compile(r"logo", re.I)
@@ -56,16 +63,18 @@ def is_logo_path(path: str) -> bool:
 
 def check_quality(
     files: list[SiteFile], *, logos: set[str] = frozenset(), uploaded: set[str] = frozenset(),
-    today: date | None = None, request: str | None = None,
+    today: date | None = None, request: str | None = None, before: dict[str, str] | None = None,
 ) -> list[Issue]:
     """`logos`: paths the person uploaded as their logo; `uploaded`: all their uploaded image paths.
     `request`: everything the person wrote, for a new site; facts the site states must come from it.
+    `before`: on a follow-up, each page's HTML before this build; on a site without base.css, only
+    class names and unsized icons this build added are reported (the person's own pages are theirs).
     """
     year = (today or date.today()).year
     issues: list[Issue] = []
 
-    def add(path: str, detail: str) -> None:
-        issue = Issue(category="quality", path=path, detail=detail)
+    def add(path: str, detail: str, category: str = "quality") -> None:
+        issue = Issue(category=category, path=path, detail=detail)
         if issue not in issues:
             issues.append(issue)
 
@@ -123,6 +132,8 @@ def check_quality(
                 add(f.path, f'shows the {kind} "{found}", which the person did not give; remove it (do not invent it)')
         linked_css = [css.get(resolve(f.path, ref) or "", "") for ref in scan.stylesheets]
         all_css = "\n".join([*scan.styles, *linked_css])
+        for detail in _unstyled(f.path, scan, all_css, BASE_CSS in paths, before):
+            add(f.path, detail, BROKEN)
         web_font = scan.font_link or _IMPORT_FONT.search(all_css)
         own_font = has_font_files and _FONT_FACE.search(all_css)
         if not (web_font or own_font):
@@ -132,6 +143,50 @@ def check_quality(
                 "one for text) and use them in the CSS",
             )
     return issues
+
+
+def _css_classes(css: str) -> set[str]:
+    """Class names a stylesheet defines (in selectors; numbers like 1.5rem don't count)."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return set(re.findall(r"\.(-?[A-Za-z_][\w-]*)", css))
+
+
+BASE_CLASSES = frozenset(_css_classes((Path(__file__).parent / "design" / BASE_CSS).read_text(encoding="utf-8")))
+_SVG_SIZED_BY_CSS = re.compile(r"(?:^|[\s,>{}])svg\b[^{]*{[^}]*\b(?:width|height)\s*:", re.I)
+
+
+def _unstyled(page: str, scan: "_Scan", css: str, site_has_base: bool, before: dict[str, str] | None) -> list[str]:
+    """Why the page would be drawn without the styles it relies on: base.css not loaded although the site
+    has it, or (on a site without base.css) unsized icons or base.css's class names with nothing to style
+    them. Class names are judged only in a build (`before` given) and only if this build added them: a
+    class with no style is plain text, while base.css's names mean the Builder expected base.css."""
+    if any(resolve(page, ref) == BASE_CSS for ref in scan.stylesheets):
+        return []
+    up = "../" * page.count("/")
+    if site_has_base:
+        return [
+            f'does not load base.css, so its header, menu, sections and icons are drawn without styles '
+            f'(icons fill the screen); add <link rel="stylesheet" href="{up}base.css"> before styles.css'
+        ]
+    old = _Scan()
+    if before and before.get(page):
+        old.feed(before[page])
+        old.close()
+    defined = _css_classes(css)
+    names = sorted(c for c in scan.classes if c in BASE_CLASSES and c not in defined and c not in old.classes)
+    out = []
+    if names and before is not None:
+        out.append(
+            "uses class names that nothing on this page styles: "
+            + ", ".join("." + n for n in names[:8])
+            + "; this site has no base.css, so style them in the site's own CSS or use its existing classes"
+        )
+    if scan.unsized_svgs > old.unsized_svgs and not _SVG_SIZED_BY_CSS.search(css):
+        out.append(
+            "has icons (<svg>) with no width or height and no CSS that sizes them, so they fill the screen; "
+            'give each <svg> width="24" height="24" or size them in the site\'s CSS'
+        )
+    return out
 
 
 _PHOTO_EXTENSIONS = {"webp", "jpg", "jpeg", "png", "avif", "gif"}
@@ -164,6 +219,8 @@ class _Scan(HTMLParser):
         self.empty_contact: list[str] = []  # mailto:/tel: links with no address: dead buttons
         self.dead_messaging: list[str] = []  # WhatsApp/Telegram links with no number or name
         self.icons: list[str] = []  # data-icon names of .icon elements ("" = the model drew its own)
+        self.classes: set[str] = set()  # every class name used on the page
+        self.unsized_svgs = 0  # outermost <svg>s with neither width nor height
         self.styles: list[str] = []
         self.text = ""
         self._stack: list[dict] = []  # open elements: {"tag", "label", "filled"}
@@ -176,6 +233,9 @@ class _Scan(HTMLParser):
         if a.get("style"):
             self.styles.append(a["style"])
         marks = " ".join([a.get("class", ""), a.get("id", "")])
+        self.classes.update(a.get("class", "").split())
+        if tag == "svg" and self._svg is None and not (a.get("width") or a.get("height")):
+            self.unsized_svgs += 1
         if tag == "link" and "stylesheet" in a.get("rel", "").lower():
             href = a.get("href", "")
             if any(href.lower().startswith(f"https://{h}/") for h in FONT_HOSTS):

@@ -44,6 +44,17 @@ WORKDIR /app
 # The venv points at /app for the (editable) project. Both stay owned by root: the
 # service user can't modify its own code. No time zones are used, so no tzdata check.
 COPY --from=builder /app/.venv /app/.venv
+
+# Chromium's headless shell and the system libraries and fonts it needs, for the drawn-page check
+# (agent/render.py). Installed by root into a shared folder the service user can read; before the
+# code, so a code change doesn't download it again.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+# libatomic1: Playwright's bundled driver needs it and the slim image lacks it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && /app/.venv/bin/playwright install --with-deps --only-shell chromium \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY agent ./agent
 
 ENV PATH=/app/.venv/bin:$PATH \
