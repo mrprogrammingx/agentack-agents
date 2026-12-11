@@ -29,7 +29,10 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
 Skip links and visually hidden text are never on screen on purpose and are not measured.
 
 The browser has JavaScript off and no network: the site's own files are served from memory, every
-other request is refused. Problems are Issues of category "broken": they go back to the Builder, and a
+other request is refused, except the web fonts we bundle (agent/design/fonts/): a font stylesheet asked of
+Google Fonts or Bunny Fonts is answered with @font-face rules for the bundled families, and their files
+are served from disk, so text is measured in the font the site will really use. A family not bundled
+gets no rule (the browser falls back, as it always did). Problems are Issues of category "broken": they go back to the Builder, and a
 site that still has one after the last fix round is not published (agent/pipeline.py).
 check_and_fix_pages first recolours text that is hard to read against a plain background, in code
 (agent/contrast_fix.py), and draws those pages once more: only text on an unshaded photo goes back.
@@ -40,10 +43,12 @@ import io
 import logging
 import os
 import signal
+import re
 import threading
 import time
 from dataclasses import dataclass
-from urllib.parse import unquote, urlsplit
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from agent import contrast_fix
 from agent.checks import extension
@@ -75,6 +80,14 @@ BROWSER_ARGS = ["--disable-dev-shm-usage", "--disable-gpu", "--renderer-process-
                 "--disable-background-networking", "--no-first-run", "--disable-site-isolation-trials",
                 "--disable-features=site-per-process,IsolateOrigins,Translate,BackForwardCache,MediaRouter,OptimizationHints"]
 _ORIGIN = "https://site.render.invalid/"
+FONT_DIR = Path(__file__).parent / "design" / "fonts"
+FONT_STYLE_HOSTS = ("fonts.googleapis.com", "fonts.bunny.net")
+_FONT_FILE_ORIGIN = "https://fonts.bundle.invalid/"  # where the generated @font-face rules point
+# Bundled families: {family: {weight: file name in FONT_DIR}} (woff2, SIL Open Font License, see the licence file there).
+BUNDLED_FONTS: dict[str, dict[int, str]] = {
+    "Vazirmatn": {400: "Vazirmatn-Regular.woff2", 500: "Vazirmatn-Medium.woff2",
+                  600: "Vazirmatn-SemiBold.woff2", 700: "Vazirmatn-Bold.woff2"},
+}
 # One browser at a time: the container has a small memory and process limit.
 _LOCK = threading.Lock()
 
@@ -383,6 +396,8 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
 
 def _serve(route, served: dict[str, SiteFile]) -> None:
     url = route.request.url
+    if _serve_font(route, url):
+        return
     if not url.startswith(_ORIGIN):
         route.abort()  # no network: fonts, trackers and anything else stay out
         return
@@ -393,6 +408,47 @@ def _serve(route, served: dict[str, SiteFile]) -> None:
         return
     body = f.content.encode("utf-8") if f.encoding == "utf8" else base64.b64decode(f.content)
     route.fulfill(status=200, body=body, content_type=CONTENT_TYPES.get(extension(path), "application/octet-stream"))
+
+
+def font_css(url: str) -> str:
+    """The @font-face rules for the bundled families a Google Fonts / Bunny Fonts stylesheet `url` asks for
+    (css2 `family=Name:wght@400;700` or css `family=Name:400,700|Other`), limited to the weights asked for
+    (all bundled weights when none is given). Families not bundled get nothing."""
+    query = parse_qs(urlsplit(url).query)
+    rules = []
+    for spec in query.get("family", []):
+        for part in spec.split("|"):
+            name, _, axes = part.partition(":")
+            name = name.replace("+", " ").strip()
+            files = BUNDLED_FONTS.get(name)
+            if not files:
+                continue
+            wanted: set[int] = set()
+            for lo, hi in re.findall(r"(\d{3})(?:\.\.(\d{3}))?", axes):
+                wanted.update(w for w in files if int(lo) <= w <= int(hi or lo))
+            for weight in sorted(wanted or files):
+                rules.append(
+                    f"@font-face{{font-family:'{name}';font-style:normal;font-weight:{weight};font-display:swap;"
+                    f"src:url({_FONT_FILE_ORIGIN}{files[weight]}) format('woff2');}}")
+    return "\n".join(rules)
+
+
+def _serve_font(route, url: str) -> bool:
+    """Answer a font stylesheet or a bundled font file request; False for anything else (it stays blocked)."""
+    parts = urlsplit(url)
+    if parts.scheme == "https" and parts.hostname in FONT_STYLE_HOSTS:
+        route.fulfill(status=200, body=font_css(url), content_type="text/css",
+                      headers={"access-control-allow-origin": "*"})
+        return True
+    if url.startswith(_FONT_FILE_ORIGIN):
+        name = unquote(parts.path).lstrip("/")
+        if name in {n for files in BUNDLED_FONTS.values() for n in files.values()}:  # only the bundle, never a path
+            route.fulfill(status=200, body=(FONT_DIR / name).read_bytes(), content_type="font/woff2",
+                          headers={"access-control-allow-origin": "*"})
+            return True
+        route.abort()
+        return True
+    return False
 
 
 def _black(page, width: int, height: int) -> float:
