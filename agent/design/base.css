@@ -266,6 +266,29 @@ bdi { color: inherit !important; }
 .site-footer .container > * { flex: 1 1 13rem; min-width: 0; }
 @media (max-width: 640px) { .site-footer .container > * { flex-basis: 100%; } }
 
+/* The quick-contact bar (written in code from the page's own contact links, agent/action_bar.py): phones only, at most
+   three links fixed to the bottom. 44 to 52 px high and never over 6.5% of the screen (the drawn check allows 56 px and 8%;
+   it counts the bar together with a pinned header against 15%). Shown only where the screen is at least 560 px high, so
+   44 px stays under 8%. The page gets bottom padding, so the footer and the last lines are never under it. */
+.action-bar { display: none; }
+@media (max-width: 640px) and (min-height: 560px) {
+  :root { --action-bar-h: clamp(44px, 6.5vh, 52px); }
+  body:has(> .action-bar) { padding-bottom: calc(var(--action-bar-h) + .5rem); }
+  .action-bar { display: flex; position: fixed; inset-inline: 0; bottom: 0; z-index: 6; height: var(--action-bar-h);
+    background: var(--surface); border-top: 1px solid var(--line); }
+  .action-bar a { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+    padding-inline: .5rem; color: var(--ink); font-size: .95rem; font-weight: 600; line-height: 1.2; text-decoration: none; white-space: nowrap; }
+  .action-bar a:first-child { background: var(--accent); color: var(--on-accent); }
+  .action-bar .icon { display: inline-flex; width: 1.25rem; height: 1.25rem; padding: 0; margin: 0; border-radius: 0;
+    background: none; color: currentColor; box-shadow: none; flex: none; }
+  .action-bar .icon svg { width: 1.25rem; height: 1.25rem; }
+}
+@media (max-width: 640px) and (min-height: 560px) and (prefers-reduced-motion: no-preference) {
+  .action-bar { animation: bar-in .3s ease-out both; }
+}
+@keyframes bar-in { from { transform: translateY(100%); } to { transform: none; } }
+@media print { .action-bar { display: none !important; } }
+
 /* A little life, only for people who don't mind motion. */
 @media (prefers-reduced-motion: no-preference) {
   .reveal { animation: rise .7s ease both; }

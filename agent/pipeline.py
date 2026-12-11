@@ -293,7 +293,8 @@ def _run(
             )
         files = [f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry
         files, fixed = autofix.autofix(
-            files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language
+            files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
+            allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules,
         )
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))

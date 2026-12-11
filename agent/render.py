@@ -7,9 +7,12 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
 - a shape covering the screen: any <svg> over COVER_SHARE of the screen's area;
 - something sticking out past the side of the screen (cut off, or the page scrolls sideways);
 - something fixed on screen (position: fixed or sticky) covering more than FIXED_SHARE of it;
-- a sticky or fixed header taller than HEADER_SHARE of the screen's height (on phone and desktop);
-- on a phone, a first screen too tall: the hero's main button must end above the fold, and some part (FOLD_VISIBLE
-  px) of the hero's picture, or of the next section's heading when the hero has no picture, must show above it;
+- a sticky or fixed header taller than HEADER_SHARE of the screen's height (on phone and desktop), and the same
+  for a pinned header and the full-width bar fixed to the bottom of the screen taken together (BAR_MAX_PX and
+  BAR_SHARE limit the bar alone; the quick-contact bar must not show on desktop; at the end of the page no text, picture
+  or control may lie under a bottom bar);
+- on a phone, a first screen too tall: the hero's main button must end above the fold (above the bottom bar, if the page has one),
+  and some part (FOLD_VISIBLE px) of the hero's picture, or of the next section's heading when the hero has no picture, must show above it;
 - a large solid black area in the screenshot (BLACK_SHARE of one screen), which is how an unstyled
   shape shows;
 - text that is hard to read: below 4.5:1 contrast with the colour drawn behind it (3:1 for large text,
@@ -65,6 +68,8 @@ ICON_MAX_PX = 96
 COVER_SHARE = 0.5
 FIXED_SHARE = 0.3
 HEADER_SHARE = 0.15  # the most of the screen's height a sticky or fixed header may take
+BAR_MAX_PX = 56  # a full-width bar fixed to the bottom of the screen (the quick-contact bar): at most this high ...
+BAR_SHARE = 0.08  # ... and under this share of the screen's height
 FOLD_VISIBLE = 48  # px of the hero's picture (or the next heading) that must be above the fold on a phone
 BLACK_SHARE = 0.25
 OVERLAY_ALPHA = 0.4  # the least opacity of a shade between a photo and the text on it
@@ -294,8 +299,33 @@ def problems(data: dict, size: str) -> list[str]:
     for t in data.get("fold", []) if size == "phone" else []:
         out.append(
             f"the first screen is too tall {at}: {t['what']} ({t['where']}) is {t['px']} px too low, below the fold; "
-            "shorten the hero (a shorter headline and text, a smaller picture) and don't set a min-height or large "
+            + (f"(the bottom bar takes the last {t['bar']} px of the screen, so it counts as the fold) " if t.get("bar") else "")
+            + "shorten the hero (a shorter headline and text, a smaller picture) and don't set a min-height or large "
             "padding on .hero or its buttons: base.css sizes the first screen on phones"
+        )
+    height = data.get("height") or 1
+    bars = data.get("bars", [])
+    for b in bars:
+        if b["px"] > BAR_MAX_PX or b["px"] > BAR_SHARE * height:
+            out.append(
+                f"the bar fixed to the bottom ({b['where']}) is {b['px']} px high, {round(100 * b['px'] / height)}% of the "
+                f"{size} screen {at}; keep it to at most {BAR_MAX_PX} px and {round(BAR_SHARE * 100)}% of the screen"
+            )
+    pinned = data.get("header_pinned_px", 0)
+    if bars and pinned <= HEADER_SHARE * height and pinned + sum(b["px"] for b in bars) > HEADER_SHARE * height:
+        total = pinned + sum(b["px"] for b in bars)
+        out.append(
+            f"the header and the bar fixed to the bottom together stay on {round(100 * total / height)}% of the {size} "
+            f"screen ({round(pinned)} + {sum(b['px'] for b in bars)} px, {at}); together they may take at most "
+            f"{round(HEADER_SHARE * 100)}%: don't make the header sticky or fixed on phones"
+        )
+    for b in data.get("bar_on_desktop", []):
+        out.append(f"the phone-only action bar ({b['where']}) shows {at}; it is for phones only (base.css hides it above 640 px)")
+    for c in data.get("bar_covers", []):
+        out.append(
+            f"the bar fixed to the bottom covers the end of the page {at}: {c['where']}"
+            + (f" (\"{c['text']}\")" if c.get("text") else "")
+            + f" lies {c['px']} px under it when scrolled to the end; leave room at the bottom of the page (padding on the body)"
         )
     if data.get("black", 0) >= BLACK_SHARE:
         out.append(
@@ -516,7 +546,7 @@ _MEASURE = """
     return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
   };
   const out = { width: W, height: H, scroll_width: document.documentElement.scrollWidth,
-                icons: [], covers: [], fixed: [], wide: [], headers: [] };
+                icons: [], covers: [], fixed: [], wide: [], headers: [], bars: [], header_pinned_px: 0 };
   for (const svg of document.querySelectorAll('svg')) {
     if (svg.parentElement && svg.parentElement.closest('svg')) continue;
     if (!shown(svg)) continue;
@@ -538,9 +568,14 @@ _MEASURE = """
     if (w * h > limits.fixed * screen) out.fixed.push({ where: label(el), share: Math.round(100 * w * h / screen) });
     // A header that stays on screen: the page's header (or a full-width bar at the top) pinned there.
     const isHeader = el.matches('header, .site-header, [role="banner"]') || (r.top <= 1 && w >= 0.9 * W);
-    if (isHeader && !el.parentElement.closest('header, .site-header, [role="banner"]') && r.top < H / 2
-        && h > limits.header * H) {
-      out.headers.push({ where: label(el), share: Math.round(100 * h / H), px: Math.round(h) });
+    if (isHeader && !el.parentElement.closest('header, .site-header, [role="banner"]') && r.top < H / 2) {
+      out.header_pinned_px += h;
+      if (h > limits.header * H) out.headers.push({ where: label(el), share: Math.round(100 * h / H), px: Math.round(h) });
+    }
+    // A full-width bar fixed to the bottom edge (the quick-contact bar, a cookie strip): its height is judged alone
+    // and, with a pinned header, together.
+    if (!isHeader && h > 0 && w >= 0.9 * W && r.bottom >= H - 1 && r.top > H / 2 && !el.parentElement.closest('.action-bar')) {
+      out.bars.push({ where: label(el), px: Math.round(h), ours: el.classList.contains('action-bar') });
     }
   }
   // The header's height and its buttons, whether pinned or not (for tests and reports).
@@ -559,18 +594,56 @@ _MEASURE = """
   if (W <= 640 && hero0 && shown(hero0)) {
     const y0 = window.scrollY;
     const topOf = (el) => el.getBoundingClientRect().top + y0, bottomOf = (el) => el.getBoundingClientRect().bottom + y0;
+    // A bar fixed to the bottom takes the last of the screen: the fold is its top edge.
+    const barPx = Math.max(0, ...out.bars.map((b) => b.px));
+    const F = H - barPx;
     const btn = [...hero0.querySelectorAll('.button')].find((b) => shown(b) && b.getBoundingClientRect().height > 0);
-    if (btn && bottomOf(btn) > H) out.fold.push({ what: 'the main button', where: label(btn), px: Math.round(bottomOf(btn) - H) });
+    if (btn && bottomOf(btn) > F) out.fold.push({ what: 'the main button', where: label(btn), px: Math.round(bottomOf(btn) - F), bar: barPx });
     const pic = [...hero0.querySelectorAll('img, picture, video')].find((m) => {
       const r = m.getBoundingClientRect(); return shown(m) && r.width >= 64 && r.height >= 64; });
     if (pic) {
-      if (topOf(pic) > H - limits.fold) out.fold.push({ what: 'the picture', where: label(pic), px: Math.round(topOf(pic) - (H - limits.fold)) });
+      if (topOf(pic) > F - limits.fold) out.fold.push({ what: 'the picture', where: label(pic), px: Math.round(topOf(pic) - (F - limits.fold)), bar: barPx });
     } else {
       let n = hero0.nextElementSibling;
       while (n && !n.matches('h1, h2, h3') && !n.querySelector('h1, h2, h3')) n = n.nextElementSibling;
       const h = n && (n.matches('h1, h2, h3') ? n : n.querySelector('h1, h2, h3'));
-      if (h && topOf(h) > H - limits.fold) out.fold.push({ what: 'the next heading', where: label(h), px: Math.round(topOf(h) - (H - limits.fold)) });
+      if (h && topOf(h) > F - limits.fold) out.fold.push({ what: 'the next heading', where: label(h), px: Math.round(topOf(h) - (F - limits.fold)), bar: barPx });
     }
+  }
+  // The quick-contact bar is for phones only; and with a bar fixed to the bottom, scrolled to the very end of the page
+  // nothing (text, picture, control) may lie under it: the footer and the last lines stay clear.
+  out.bar_on_desktop = W > 640 ? [...document.querySelectorAll('.action-bar')].filter(shown).map((b) => ({ where: label(b) })) : [];
+  out.bar_covers = [];
+  if (out.bars.length) {
+    const y0 = window.scrollY;
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+    const barEls = [...document.querySelectorAll('body *')].filter((e) => {
+      const p = getComputedStyle(e).position, r = e.getBoundingClientRect();
+      return (p === 'fixed' || p === 'sticky') && shown(e) && r.height > 0 && r.width >= 0.9 * W && r.bottom >= H - 1 && r.top > H / 2
+        && !e.matches('header, .site-header, [role="banner"]');
+    });
+    const barTop = Math.min(H, ...barEls.map((e) => e.getBoundingClientRect().top));
+    const inBar = (e) => barEls.some((b) => b === e || b.contains(e));
+    const under = (e) => { for (let p = e; p && p !== document.documentElement; p = p.parentElement) {
+      const ps = getComputedStyle(p).position; if (ps === 'fixed' || ps === 'sticky') return true; } return false; };
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n && out.bar_covers.length < 3; n = walker.nextNode()) {
+      const e = n.parentElement;
+      if (!n.textContent.trim() || !e || e.closest('script, style, svg, noscript, template') || !shown(e) || inBar(e) || under(e)) continue;
+      const range = document.createRange(); range.selectNodeContents(n);
+      const r = range.getBoundingClientRect();
+      if (r.width >= 2 && r.height >= 2 && r.top < H && r.bottom > barTop + 1) {
+        out.bar_covers.push({ where: label(e), px: Math.round(r.bottom - barTop), text: n.textContent.trim().replace(/\\s+/g, ' ').slice(0, 40) });
+      }
+    }
+    for (const e of document.querySelectorAll('img, video, button, input, select, textarea')) {
+      if (out.bar_covers.length >= 3) break;
+      const r = e.getBoundingClientRect();
+      if (shown(e) && !inBar(e) && !under(e) && r.width >= 2 && r.height >= 2 && r.top < H && r.bottom > barTop + 1) {
+        out.bar_covers.push({ where: label(e), px: Math.round(r.bottom - barTop), text: '' });
+      }
+    }
+    window.scrollTo({ top: y0, behavior: 'instant' });
   }
   // Something sticking out past the side of the screen: cut off (base.css clips the page sideways) or,
   // without base.css, making the page scroll sideways. Skipped: anything inside a box that clips or
@@ -876,9 +949,11 @@ _MEASURE = """
     if (fg[3] === 0) continue;  // gradient text (background-clip: text): not measured
     // The point in the middle of the text's first line, brought to the middle of the screen.
     const pageY = r0.top + window.scrollY + r0.height / 2;
-    window.scrollTo(0, Math.max(0, pageY - H / 2));
+    // Text in the quick-contact bar stays where it is on screen, wherever the page is scrolled: look there.
+    const stuck = !!el.closest('.action-bar');
+    if (!stuck) window.scrollTo(0, Math.max(0, pageY - H / 2));
     const x = Math.min(W - 1, Math.max(0, r0.left + Math.min(r0.width, 40) / 2));
-    const y = pageY - window.scrollY;
+    const y = stuck ? r0.top + r0.height / 2 : pageY - window.scrollY;
     // Covered: at points along the text's lines, something else drawn on top of it (a picture, or a box
     // with a solid background), other than the header or a button fixed on screen.
     if (!coverSeen.has(el) && s.pointerEvents !== 'none' && !hiddenText(el)) {

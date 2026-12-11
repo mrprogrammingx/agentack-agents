@@ -17,7 +17,13 @@
   blocks, no row-reverse that undoes the mirroring, logical sides instead of left/right (agent/rtl_fix.py);
 - on a site we built (one that has base.css), every page links base.css before its own stylesheets,
   so the header, menu, sections and icons never depend on the Builder remembering the link;
-- on a site we built, the header's .brand (the site name or logo) links to the home page.
+- on a site we built, the header's .brand (the site name or logo) links to the home page;
+- on a site we built, each page with a WhatsApp/Telegram/email, tel: or map link gets the small phone-only action bar
+  (agent/action_bar.py), every page gets Open Graph and Twitter share tags and the site an SVG icon drawn from its
+  accent colour and the first letter of its name (agent/share.py), and the home page gets schema.org JSON-LD for a local
+  business from the facts the text states (agent/jsonld.py). Each is rewritten on every run and left alone where the
+  page has its own. `allow_svg` and `allow_scripts` are False for guest sites, whose upload rules forbid .svg files and
+  every <script>; `site_url` (not known before publishing) makes the share image absolute.
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
@@ -26,7 +32,7 @@ import unicodedata
 from datetime import date
 from urllib.parse import quote_plus
 
-from agent import dead_css, rtl_fix
+from agent import action_bar, dead_css, jsonld, rtl_fix, share
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
@@ -56,7 +62,7 @@ _HAS_FONT_LINK = re.compile(r"<link\b[^>]*https://(?:%s)/" % "|".join(map(re.esc
 
 def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
-    language: str = "en",
+    language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log)."""
     year = (today or date.today()).year
@@ -122,6 +128,11 @@ def autofix(
         html = link_phones(html)
         if html != before:
             notes.append("linked phone numbers with tel:")
+        if has_base:
+            before = html
+            html = action_bar.add_bar(html, language)
+            if html != before:
+                notes.append("added the phone action bar")
         out.append(f.model_copy(update={"content": html}) if html != f.content else f)
     if swap:
         out = _use_fonts(out, fonts)
@@ -131,6 +142,14 @@ def autofix(
     out, pruned = dead_css.remove_dead_css(out)
     if pruned:
         notes.append("removed CSS rules no page uses")
+    if has_base:
+        out, share_notes = share.apply(
+            out, site_name=site_name, language=language, uploaded=uploaded, allow_svg=allow_svg, site_url=site_url
+        )
+        notes += share_notes
+        if allow_scripts:
+            out, ld_notes = jsonld.apply(out, site_name=site_name)
+            notes += ld_notes
     if has_base and not any(f.path == ROBOTS for f in out):
         out.append(SiteFile(path=ROBOTS, content=ROBOTS_TEXT, encoding="utf8"))
         notes.append("added robots.txt")
