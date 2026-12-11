@@ -23,6 +23,9 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
 - no space: a heading, paragraph or button within MIN_GAP of the header's bottom or of a picture;
 - in a card: anything placed outside the card's box, and an icon or badge within MIN_GAP of its edge;
 - footer columns side by side whose tops differ by more than MIN_GAP (desktop only).
+- on a right-to-left page: text in Arabic script whose computed direction is ltr (not in a <bdi>), and a
+  question row (a summary or button holding words and an icon-only sibling) whose words are drawn to the
+  left of the icon.
 Skip links and visually hidden text are never on screen on purpose and are not measured.
 
 The browser has JavaScript off and no network: the site's own files are served from memory, every
@@ -35,7 +38,10 @@ check_and_fix_pages first recolours text that is hard to read against a plain ba
 import base64
 import io
 import logging
+import os
+import signal
 import threading
+import time
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
@@ -60,7 +66,14 @@ MAX_CONTRAST = 3  # unreadable-text problems reported per page
 BLOCKING_CONTRAST = 3.0  # below this, text blocks publishing; up to 4.5:1 (3:1 large) it goes back as "quality"
 QUALITY = "quality"
 MAX_PAGES = 8
-TIMEOUT_MS = 20_000
+TIMEOUT_MS = 20_000  # one browser step (launch, load, screenshot)
+DEADLINE_S = 120  # one whole check_pages / check_and_fix_pages call: past it, RenderError (never a hang)
+MAX_BANDS = 12  # screens of a long page looked at for solid black (one screen-high screenshot at a time)
+# Small and few processes: the service draws in a container of 512 MB and 256 processes. One site, one origin,
+# so no site isolation; never --single-process (a crash there takes the whole browser down mid-call).
+BROWSER_ARGS = ["--disable-dev-shm-usage", "--disable-gpu", "--renderer-process-limit=2", "--disable-extensions",
+                "--disable-background-networking", "--no-first-run", "--disable-site-isolation-trials",
+                "--disable-features=site-per-process,IsolateOrigins,Translate,BackForwardCache,MediaRouter,OptimizationHints"]
 _ORIGIN = "https://site.render.invalid/"
 # One browser at a time: the container has a small memory and process limit.
 _LOCK = threading.Lock()
@@ -77,7 +90,7 @@ def check_pages(files: list[SiteFile], pages: list[str] | None = None) -> list[I
     chosen = _pages(files, pages)
     if not chosen:
         return []
-    measured = _measure(files, chosen)
+    measured = _measure(files, chosen, time.monotonic() + DEADLINE_S)
     return _issues(measured)
 
 
@@ -98,7 +111,8 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
     chosen = _pages(files, pages)
     if not chosen:
         return Drawn(files, [])
-    first = _measure(files, chosen)
+    deadline = time.monotonic() + DEADLINE_S
+    first = _measure(files, chosen, deadline)
     if not contrast_fix.has_base(files):
         return Drawn(files, _issues(first))
     rules = contrast_fix.plan_rules(first)
@@ -107,7 +121,7 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
         contrast_fix.rule(p, s, c) in f.content for f in fixed_files if f.path == contrast_fix.STYLES for s, c in r.items())}
     if not written:
         return Drawn(fixed_files, _issues(first))
-    again = {(p, size): d for p, size, d in _measure(fixed_files, sorted(written, key=_page_order))}
+    again = {(p, size): d for p, size, d in _measure(fixed_files, sorted(written, key=_page_order), deadline)}
     # Take back a colour that made its text, or text inside it, no easier to read.
     before = {(p, size, t["selector"]): t["ratio"] for p, size, d in first for t in d.get("contrast", [])}
     dropped: dict[str, set[str]] = {}
@@ -149,13 +163,67 @@ def _pages(files: list[SiteFile], pages: list[str] | None) -> list[str]:
     return sorted(chosen, key=_page_order)[:MAX_PAGES]
 
 
-def _measure(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]]:
-    with _LOCK:
+def _measure(files: list[SiteFile], pages: list[str], deadline: float) -> list[tuple[str, str, dict]]:
+    """_draw in a worker thread, bounded by `deadline` (time.monotonic()). Past it, the browser and its
+    driver (this process's new child processes) are killed and RenderError is raised: a crashed or stuck
+    renderer never holds the build, or the lock the next build waits on."""
+    if not _LOCK.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        raise RenderError("another drawing is still running")
+    result: dict = {}
+    children = _children()
+
+    def work() -> None:
         try:
-            return _draw(files, pages)
-        except Exception as exc:  # Playwright's own errors, a missing browser, a timeout
-            log.warning("render.error error=%s", type(exc).__name__)
-            raise RenderError(str(exc)) from exc
+            result["out"] = _draw(files, pages)
+        except BaseException as exc:  # noqa: BLE001 - reported by the waiting thread
+            result["error"] = exc
+        finally:
+            _LOCK.release()
+
+    worker = threading.Thread(target=work, name="render", daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if worker.is_alive():
+        _kill(_children() - children)
+        worker.join(5)
+        log.warning("render.timeout seconds=%d", DEADLINE_S)
+        raise RenderError(f"drawing the pages took longer than {DEADLINE_S} s")
+    if "error" in result:
+        exc = result["error"]  # Playwright's own errors, a missing browser, a crash, a timeout
+        log.warning("render.error error=%s", type(exc).__name__)
+        raise RenderError(str(exc)) from exc
+    return result["out"]
+
+
+def _children() -> set[int]:
+    """Process ids descended from this one (Linux /proc; empty elsewhere)."""
+    try:
+        parents = {}
+        for entry in os.listdir("/proc"):
+            if entry.isdigit():
+                try:
+                    with open(f"/proc/{entry}/stat", "rb") as fh:
+                        parents[int(entry)] = int(fh.read().rsplit(b")", 1)[1].split()[1])
+                except (OSError, IndexError, ValueError):
+                    continue
+    except OSError:
+        return set()
+    found, todo = set(), [os.getpid()]
+    while todo:
+        pid = todo.pop()
+        for child, parent in parents.items():
+            if parent == pid and child not in found:
+                found.add(child)
+                todo.append(child)
+    return found
+
+
+def _kill(pids: set[int]) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 def _issues(measured: list[tuple[str, str, dict]]) -> list[Issue]:
@@ -243,6 +311,16 @@ def problems(data: dict, size: str) -> list[str]:
             f"{c['where']} touches the edge of its card ({c['card']}, {c['px']} px away) {at}; put icons and badges "
             "inside the card's padding (base.css .card), not in its corner"
         )
+    for t in data.get("ltr_text", []):
+        out.append(
+            f"text runs left to right on a right-to-left page: {t['where']} (\"{t['text']}\") {at}; remove "
+            "direction: ltr and unicode-bidi from it and its boxes (a phone number stays in order inside <bdi dir=\"ltr\">)"
+        )
+    for t in data.get("faq_rows", []):
+        out.append(
+            f"a question row runs left to right on a right-to-left page: {t['where']} (\"{t['text']}\") is drawn to "
+            f"the left of its icon {at}; use base.css's .faq (<details><summary>) and no row-reverse or direction: ltr"
+        )
     for c in data.get("footer", []):
         out.append(
             f"footer columns are misaligned {at}: {c['low']} starts {c['dy']} px lower than {c['high']}; use the "
@@ -270,7 +348,7 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
     served = {f.path: f for f in files}
     out: list[tuple[str, str, dict]] = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(timeout=TIMEOUT_MS, args=["--disable-dev-shm-usage", "--disable-gpu"])
+        browser = p.chromium.launch(timeout=TIMEOUT_MS, args=BROWSER_ARGS)
         try:
             for size, width, height in VIEWPORTS:
                 context = browser.new_context(
@@ -283,15 +361,18 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
                 )
                 try:
                     context.route("**/*", lambda route: _serve(route, served))
-                    page = context.new_page()
-                    page.set_default_timeout(TIMEOUT_MS)
+                    context.set_default_timeout(TIMEOUT_MS)
                     for path in pages:
-                        page.goto(_ORIGIN + path, wait_until="load")
-                        data = page.evaluate(_MEASURE, _LIMITS)
-                        # A phone browser widens its own window to fit a page that sticks out, which would
-                        # hide the sideways scroll: always compare with the real screen width.
-                        data["width"] = width
-                        data["black"] = black_share(page.screenshot(full_page=True, type="png"), height)
+                        page = context.new_page()  # a fresh tab per page: the last page's pictures are let go
+                        try:
+                            page.goto(_ORIGIN + path, wait_until="load")
+                            data = page.evaluate(_MEASURE, _LIMITS)
+                            # A phone browser widens its own window to fit a page that sticks out, which would
+                            # hide the sideways scroll: always compare with the real screen width.
+                            data["width"] = width
+                            data["black"] = _black(page, width, height)
+                        finally:
+                            page.close()
                         out.append((path, size, data))
                 finally:
                     context.close()
@@ -312,6 +393,17 @@ def _serve(route, served: dict[str, SiteFile]) -> None:
         return
     body = f.content.encode("utf-8") if f.encoding == "utf8" else base64.b64decode(f.content)
     route.fulfill(status=200, body=body, content_type=CONTENT_TYPES.get(extension(path), "application/octet-stream"))
+
+
+def _black(page, width: int, height: int) -> float:
+    """black_share of the page, one screen-high screenshot at a time (at most MAX_BANDS screens), so a long
+    page never becomes one huge image in the browser or here."""
+    total = page.evaluate("() => Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)")
+    worst = 0.0
+    for top in range(0, min(int(total), MAX_BANDS * height), height):
+        clip = {"x": 0, "y": top, "width": width, "height": min(height, int(total) - top)}
+        worst = max(worst, black_share(page.screenshot(full_page=True, clip=clip, type="png"), height))
+    return worst
 
 
 def black_share(png: bytes, screen_height: int) -> float:
@@ -798,6 +890,36 @@ _MEASURE = """
     }
   }
   window.scrollTo(0, startY);
+  // Right-to-left pages: text in Arabic script drawn left to right (not in a <bdi>), and a question row
+  // (a summary or button holding words and an icon) whose words are drawn to the left of the icon.
+  out.ltr_text = []; out.faq_rows = [];
+  if (getComputedStyle(document.body).direction === 'rtl') {
+    const arabic = /[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF]/;
+    const visible = (el) => { const r = el.getBoundingClientRect(); return shown(el) && r.width > 0 && r.height > 0; };
+    for (const el of document.body.querySelectorAll('*')) {
+      if (out.ltr_text.length >= 5) break;
+      if (el.closest('bdi, script, style, noscript, svg') || !visible(el)) continue;
+      const own = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').trim();
+      if (!own || !arabic.test(own) || getComputedStyle(el).direction !== 'ltr') continue;
+      out.ltr_text.push({ where: label(el), text: own.replace(/\\s+/g, ' ').slice(0, 40) });
+    }
+    const iconOnly = (el) => !/[\\p{L}\\p{N}]/u.test(el.textContent) &&
+      (el.querySelector('svg') || el.textContent.trim().length > 0 && el.textContent.trim().length <= 2);
+    for (const row of document.body.querySelectorAll('summary, button')) {
+      if (out.faq_rows.length >= 3) break;
+      const s = getComputedStyle(row);
+      if (!visible(row) || !s.display.includes('flex') || s.direction !== 'rtl') continue;
+      const kids = [...row.children].filter(visible);
+      const words = kids.findIndex(k => /\\p{L}/u.test(k.textContent) && !iconOnly(k));
+      if (words < 0) continue;
+      const icon = kids.slice(words + 1).find(iconOnly);
+      if (!icon) continue;
+      const a = kids[words].getBoundingClientRect(), b = icon.getBoundingClientRect();
+      if (a.left + a.width / 2 < b.left + b.width / 2) {
+        out.faq_rows.push({ where: label(row), text: kids[words].textContent.trim().replace(/\\s+/g, ' ').slice(0, 40) });
+      }
+    }
+  }
   // The page's own text colours (base.css tokens), for colours fixed in code (agent/contrast_fix.py).
   const root = getComputedStyle(document.documentElement);
   out.colours = {};

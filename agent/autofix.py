@@ -9,6 +9,8 @@
   swapped for the script's pair from agent/design/fonts.py, and right-to-left pages get dir="rtl";
 - on right-to-left pages, phone numbers are wrapped in <bdi dir="ltr"> so "+374 98765432" is not
   shown as "98765432 374+";
+- on a right-to-left site we built, the Builder's CSS follows the text direction: no direction: ltr on
+  blocks, no row-reverse that undoes the mirroring, logical sides instead of left/right (agent/rtl_fix.py);
 - on a site we built (one that has base.css), every page links base.css before its own stylesheets,
   so the header, menu, sections and icons never depend on the Builder remembering the link;
 - on a site we built, the header's .brand (the site name or logo) links to the home page.
@@ -19,6 +21,7 @@ import re
 from datetime import date
 from urllib.parse import quote_plus
 
+from agent import rtl_fix
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
@@ -111,6 +114,9 @@ def autofix(
         out.append(f.model_copy(update={"content": html}) if html != f.content else f)
     if swap:
         out = _use_fonts(out, fonts)
+    if has_base and script.rtl:
+        out, rtl_notes = rtl_fix.fix_files(out)
+        notes += rtl_notes
     return out, list(dict.fromkeys(notes))
 
 
