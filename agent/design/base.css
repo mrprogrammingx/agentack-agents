@@ -69,11 +69,26 @@ a:hover { text-decoration-thickness: 2px; }
 .site-nav ul { display: flex; flex-wrap: wrap; gap: .25rem; list-style: none; margin: 0; padding: 0; }
 .site-nav a { display: inline-block; padding: .6rem .85rem; min-height: 44px; border-radius: 999px; color: var(--ink); text-decoration: none; font-weight: 600; font-size: .95rem; }
 .site-nav a:hover { background: var(--tint); }
-/* Phones: the nav is one row under the name that scrolls sideways inside itself. No menu button,
-   no slide-in panel: these override anything a page adds, so the header always fits. */
+/* Phones: row 1 is the name at the start and at most one compact button (the main action) at the end;
+   row 2 is the nav, one row that scrolls sideways inside itself. No menu button, no slide-in panel.
+   The header scrolls away with the page (not sticky), so it never covers the content. These override
+   anything a page adds, so the header always fits in about 120px. */
 @media (max-width: 640px) {
-  .site-header .container { flex-direction: column; align-items: flex-start; gap: .25rem; }
-  .site-nav { width: 100%; }
+  .site-header { position: static !important; }
+  .site-header .container { flex-direction: row !important; flex-wrap: wrap !important; align-items: center; gap: .25rem .5rem; padding-block: .5rem; }
+  .site-header .brand { order: 1; flex: 1 1 0; min-width: 0; font-size: 1.15rem; line-height: 1.25;
+    white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .site-header .brand img { height: 32px; }
+  .site-header .container > :not(.brand):not(.site-nav) { order: 2; flex: none; margin: 0 !important; }
+  .site-nav { order: 3; width: 100%; flex: 1 0 100%; }
+  /* The one header button: compact, about 40px high; a long label is cut, an icon-only one keeps its aria-label. */
+  .site-header .button { min-height: 40px !important; padding: .4rem .9rem !important; font-size: .9rem; gap: .35rem;
+    max-width: 11rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: none; }
+  .site-header .button svg { width: 1.15em; height: 1.15em; }
+  /* At most one button in the header: any after the first is hidden on phones. */
+  .site-header .button ~ .button, .site-header .container > :is(.button, :not(.site-nav):has(.button)) ~ * .button,
+  .site-header .container:has(> :not(.site-nav) .button, > .button) .site-nav .button,
+  .site-nav li:has(.button) ~ li:has(.button) { display: none !important; }
   .site-nav ul { position: static !important; transform: none !important; flex-direction: row !important;
     flex-wrap: nowrap !important; width: auto !important; height: auto !important; max-height: none !important;
     background: none !important; border: 0 !important; padding: 0 0 .25rem !important; box-shadow: none !important;

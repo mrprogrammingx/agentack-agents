@@ -1,0 +1,238 @@
+/* AgenTack starter design system (base.css). Added to every new site by the builder service.
+   The site's own styles.css sets the tokens below (palette, fonts) and adds what is specific to it.
+   Every surface sets its own text colour, so text never inherits a colour meant for another
+   background (no white text on a white card inside a dark section). */
+
+:root {
+  --bg: #fbf8f3;          /* page background */
+  --surface: #ffffff;     /* cards */
+  --tint: #f3ebe0;        /* alternate section background */
+  --ink: #2b2420;         /* text on bg, surface and tint */
+  --muted: #6b5f57;       /* secondary text on bg, surface and tint (keep 4.5:1) */
+  --accent: #a4581f;      /* buttons, links, highlights: the one accent */
+  --on-accent: #ffffff;   /* text on accent */
+  --dark: #2b2420;        /* dark section background */
+  --on-dark: #fbf8f3;     /* text on dark */
+  --on-dark-muted: #d9cfc6;
+  --line: rgba(0, 0, 0, .1);
+  --font-heading: Georgia, "Times New Roman", serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --radius: 14px;
+  --space-1: .5rem; --space-2: 1rem; --space-3: 1.5rem; --space-4: 3rem; --space-5: clamp(4rem, 9vw, 7rem);
+  /* The same scale under the names pages often reach for: a page that writes var(--space-xl) gets space,
+     not 0 (an undefined token makes the whole declaration void: no padding, no gap). */
+  --space-2xs: .25rem; --space-xs: .5rem; --space-s: .75rem; --space-sm: .75rem; --space-md: 1rem; --space-m: 1rem;
+  --space-lg: 1.5rem; --space-l: 1.5rem; --space-xl: 2rem; --space-2xl: 3rem; --space-3xl: 4rem; --space-4xl: 6rem;
+  --max: 72rem;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .06);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+/* Never a sideways scroll on phones, whatever a page adds. */
+html, body { overflow-x: hidden; }
+@supports (overflow-x: clip) { html, body { overflow-x: clip; } }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font-family: var(--font-body); font-size: 1.0625rem; line-height: 1.65;
+  text-rendering: optimizeLegibility;
+}
+img, svg, video { max-width: 100%; height: auto; display: block; }
+/* An SVG with no size of its own is an icon, not a page-wide shape. */
+svg:not([width]):not([height]) { width: 1.5em; height: 1.5em; flex: none; }
+svg:not([width]):not([height]) :is(path, circle, rect, ellipse, polygon, polyline, line):not([fill]) { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+h1, h2, h3, h4 { font-family: var(--font-heading); line-height: 1.15; margin: 0 0 var(--space-2); letter-spacing: -.01em; }
+h1 { font-size: clamp(2.4rem, 6vw, 4.5rem); }
+h2 { font-size: clamp(1.8rem, 4vw, 2.75rem); }
+h3 { font-size: clamp(1.2rem, 2vw, 1.4rem); }
+/* Headlines break into lines of even length (never one word alone on the last line); text avoids orphans. */
+h1, h2, h3 { text-wrap: balance; }
+p { margin: 0 0 var(--space-2); text-wrap: pretty; }
+/* <br class="br-wide"> breaks a two-part headline only on wide screens. */
+@media (max-width: 640px) { br.br-wide { display: none; } }
+a { color: var(--accent); text-underline-offset: .2em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+
+.skip-link { position: absolute; left: -999px; top: var(--space-1); background: var(--surface); color: var(--ink); padding: var(--space-1) var(--space-2); z-index: 10; }
+.skip-link:focus { left: var(--space-1); }
+.container { width: min(100% - 2.5rem, var(--max)); margin-inline: auto; }
+.eyebrow { font-size: .8rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin-bottom: var(--space-1); }
+.lead { font-size: clamp(1.1rem, 2vw, 1.3rem); color: var(--muted); max-width: 38rem; }
+.center { text-align: center; } .center .lead { margin-inline: auto; }
+
+/* Header: the name in type (or the person's uploaded logo), and a nav that wraps on phones. */
+.site-header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+.site-header .container { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); padding-block: .75rem; }
+.brand { font-family: var(--font-heading); font-size: 1.35rem; font-weight: 700; color: var(--ink); text-decoration: none; display: inline-flex; align-items: center; gap: .6rem; }
+.brand img { height: 40px; width: auto; }
+.site-nav ul { display: flex; flex-wrap: wrap; gap: .25rem; list-style: none; margin: 0; padding: 0; }
+.site-nav a { display: inline-block; padding: .6rem .85rem; min-height: 44px; border-radius: 999px; color: var(--ink); text-decoration: none; font-weight: 600; font-size: .95rem; }
+.site-nav a:hover { background: var(--tint); }
+/* Phones: the nav is one row under the name that scrolls sideways inside itself. No menu button,
+   no slide-in panel: these override anything a page adds, so the header always fits. */
+@media (max-width: 640px) {
+  .site-header .container { flex-direction: column; align-items: flex-start; gap: .25rem; }
+  .site-nav { width: 100%; }
+  .site-nav ul { position: static !important; transform: none !important; flex-direction: row !important;
+    flex-wrap: nowrap !important; width: auto !important; height: auto !important; max-height: none !important;
+    background: none !important; border: 0 !important; padding: 0 0 .25rem !important; box-shadow: none !important;
+    overflow-x: auto; display: flex !important; visibility: visible !important; opacity: 1 !important; }
+  .site-nav li { width: auto !important; flex: none; }
+  .site-nav a { padding: .5rem .75rem !important; white-space: nowrap; }
+  .site-header button, .menu-toggle, .nav-toggle, .site-header input[type="checkbox"] { display: none !important; }
+}
+/* The current page is underlined, not filled: it stays readable whatever colour a site gives its links. */
+.site-nav a[aria-current="page"] { color: var(--accent); box-shadow: inset 0 -3px 0 -1px currentColor; border-radius: 0; background: none; }
+
+/* Buttons */
+.button { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 48px; max-width: 100%; padding: .7rem 1.4rem; line-height: 1.25; text-align: center; border-radius: 999px; border: 2px solid var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; text-decoration: none; transition: transform .15s ease, box-shadow .15s ease; }
+.button:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
+.button--ghost { background: transparent; color: var(--accent); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.center .actions { justify-content: center; }
+
+/* First screen. With a photo: <section class="hero hero--photo"><img class="hero__bg" ...><div class="container">... */
+/* The first screen fills the screen under the header (svh: the phone's visible height). */
+.hero { position: relative; display: grid; align-items: center; gap: var(--space-4); min-height: calc(100vh - 4.5rem); min-height: calc(100svh - 4.5rem); padding-block: var(--space-5); background: var(--tint); color: var(--ink); overflow: hidden; }
+.hero h1 { max-width: 16ch; }
+.hero.center h1 { margin-inline: auto; }
+.hero--photo { background: var(--dark); color: var(--on-dark); }
+.hero--photo .hero__bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* The shade under the text is fixed: a page can't lighten it, so white text on a photo stays readable. */
+.hero--photo::after { content: ""; position: absolute; inset: 0; opacity: 1 !important; mix-blend-mode: normal !important;
+  background: linear-gradient(90deg, rgba(0,0,0,.72), rgba(0,0,0,.35)) !important; }
+.hero--photo h1, .hero--photo .lead, .hero--photo .eyebrow, .hero--photo p { color: var(--on-dark) !important; text-shadow: 0 1px 12px rgba(0,0,0,.45); }
+.hero--photo .container { position: relative; z-index: 1; }
+.hero--photo .lead { color: var(--on-dark-muted); }
+.hero--photo .button--ghost { color: var(--on-dark); border-color: var(--on-dark); }
+.hero--split .container { display: grid; gap: var(--space-4); align-items: center; }
+@media (min-width: 860px) { .hero--split .container { grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); } }
+.hero__media img { border-radius: var(--radius); box-shadow: var(--shadow); aspect-ratio: 4 / 5; object-fit: cover; width: 100%; }
+
+/* Sections: give each one a job and alternate the look. */
+.section { padding-block: var(--space-5); background: var(--bg); color: var(--ink); }
+.section--tint { background: var(--tint); color: var(--ink); }
+.section--dark { background: var(--dark); color: var(--on-dark); }
+.section--dark a:not(.button) { color: var(--on-dark); }
+.section__head { margin-bottom: var(--space-4); max-width: 44rem; }
+.section__head.center { margin-inline: auto; }
+.muted { color: var(--muted); }
+
+/* Space. Content never touches the header, a picture or the next block: a hero or section keeps some
+   space inside even when a page sets its padding to 0, stacked blocks get an even gap (flow spacing),
+   and a button or a row of buttons followed by a picture gets room before it. */
+:is(.hero, .section) > .container { padding-block: var(--space-3); }
+:where(.hero__content, .split > *, .hero:not(.hero--split) > .container, .section__head, .section > .container) > * + * { margin-top: var(--space-2); }
+:where(.hero__content, .split > *) > :is(.actions, .button) { margin-top: var(--space-3); }
+:is(.button, .actions) + :is(img, picture, video, figure, .hero__media, [class*="media"], [class*="image"], [class*="photo"]) { margin-top: var(--space-4); }
+
+/* Layouts. Rows of cards wrap (each at least --grid-min wide) rather than run off the side: a page may
+   change --grid-min, not the columns. */
+.grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--grid-min, 16rem)), 1fr)) !important; }
+.grid > * { min-width: 0; }
+/* A split is two columns side by side, each in its own space: neither is lifted out of the grid
+   (position) or forced wider than its column (min-width: 0), so text wraps instead of running under the picture. */
+.split { display: grid !important; gap: var(--space-4); align-items: center; }
+.split > *, .hero--split .container > * { min-width: 0; max-width: 100%; position: relative !important; inset: auto !important; overflow-wrap: break-word; }
+@media (min-width: 860px) { .split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .split--reverse > :first-child { order: 2; } }
+.split img { border-radius: var(--radius); box-shadow: var(--shadow); width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+
+/* Cards always carry their own colours, also inside a dark section. */
+.card { background: var(--surface); color: var(--ink); border-radius: var(--radius); padding: var(--space-3); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; transition: transform .2s ease; }
+/* Icon tiles, step numbers and badges sit inside the card's padding, in the flow: never lifted out to
+   hang over its edge or pushed into its corner. A step number is a round badge: <span class="badge">1</span>. */
+.card > :is(.icon, .badge, .step, [class*="badge"], [class*="step-num"], [class*="__num"], [class*="__step"]) {
+  position: static !important; inset: auto !important; transform: none !important; margin: 0 0 var(--space-1) !important; align-self: flex-start; }
+.badge { display: inline-grid; place-items: center; min-width: 2.25rem; height: 2.25rem; padding-inline: .5rem; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-weight: 700; line-height: 1; }
+.card:hover { transform: translateY(-3px); }
+.card a:not(.button) { color: var(--accent); }
+.card .muted { color: var(--muted); }
+.card__media { margin: calc(var(--space-3) * -1) calc(var(--space-3) * -1) var(--space-1); }
+.card__media img, img.card__media { width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: var(--radius) var(--radius) 0 0; }
+/* The picture itself may carry the class: then it spans the card edge to edge too. */
+img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; height: auto; display: block; }
+.card h3 { margin-bottom: .25rem; }
+/* A card's button sits at the bottom, as wide as its words, level across a row of cards. */
+.card .button { margin-top: auto; align-self: flex-start; }
+.card > p:last-of-type { margin-bottom: var(--space-2); }
+
+/* Icons beside items: <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true">...</svg></span> */
+.icon { display: inline-grid; place-items: center; width: 3rem; height: 3rem; border-radius: 12px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); flex: none; }
+.icon svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.section--dark .icon { background: color-mix(in srgb, var(--on-dark) 14%, transparent); color: var(--on-dark); }
+/* An icon inside a button is a plain inline glyph, never the boxed tile: no background, centred with the words. */
+.button .icon, .section--dark .button .icon { display: inline-flex; align-items: center; justify-content: center; width: 1.25em; height: 1.25em; padding: 0; margin: 0; border-radius: 0; background: none; color: currentColor; box-shadow: none; flex: none; }
+.button .icon svg, .button > svg { width: 1.25em; height: 1.25em; margin: 0; flex: none; }
+.feature-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+.feature-list li { display: flex; gap: var(--space-2); align-items: flex-start; }
+.feature-list h3 { font-size: 1.1rem; margin: .2rem 0 .25rem; }
+.feature-list p { margin: 0; color: var(--muted); }
+.section--dark .feature-list p { color: var(--on-dark-muted); }
+
+/* Quote, contact, gallery */
+.quote { font-family: var(--font-heading); font-size: clamp(1.4rem, 3vw, 2rem); line-height: 1.35; max-width: 40rem; margin: 0 auto; }
+.contact-list { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
+.contact-list li { display: flex; gap: var(--space-2); align-items: center; }
+.gallery { display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.gallery img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius); }
+
+/* Footer: columns side by side that start at the same height (brand and a short line, a nav list, a
+   contact list), then a copyright row across the whole width under a line. One column on phones.
+   <footer class="site-footer"><div class="container"><div>…</div><nav>…</nav><ul class="contact-list">…</ul>
+   <p class="footer-bottom">© …</p></div></footer> */
+.site-footer { background: var(--dark); color: var(--on-dark-muted); padding-block: var(--space-4) var(--space-3); font-size: .95rem; }
+.site-footer a { color: var(--on-dark); }
+.site-footer ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.site-footer :is(h2, h3, h4) { font-size: 1.05rem; margin: 0 0 var(--space-2); color: var(--on-dark); }
+.site-footer p { margin: 0 0 var(--space-1); }
+.site-footer .brand { margin-bottom: var(--space-1); }
+/* An icon and its words on one line, centred with each other. */
+.site-footer li, .site-footer .contact-list li { display: flex; align-items: center; gap: .6rem; }
+.site-footer a:has(> .icon, > svg), .site-footer p:has(> .icon, > svg) { display: inline-flex; align-items: center; gap: .6rem; }
+.site-footer li > .icon, .site-footer a > .icon, .site-footer p > .icon { width: 2.25rem; height: 2.25rem; border-radius: 10px; }
+.site-footer .icon { background: color-mix(in srgb, var(--on-dark) 12%, transparent); color: var(--on-dark); }
+.site-footer :is(.footer-bottom, .copyright, [class*="copyright"], [class*="legal"], [class*="__bottom"], [class*="-bottom"]) {
+  flex-basis: 100% !important; grid-column: 1 / -1; border-top: 1px solid color-mix(in srgb, var(--on-dark) 18%, transparent); padding-top: var(--space-3); margin: var(--space-2) 0 0; width: 100%; }
+/* Text in the footer and in dark sections takes the light colours, links or not: a plain <div class="brand">
+   or a .muted line never stays dark on dark. */
+.site-footer .brand, .section--dark .brand { color: var(--on-dark); }
+.site-footer .muted, .site-footer .lead, .site-footer .eyebrow,
+.section--dark .muted, .section--dark .lead, .section--dark .eyebrow { color: var(--on-dark-muted); }
+/* ...but a card inside a dark section is light: its text keeps the card's colours. */
+.section--dark .card .brand { color: var(--ink); }
+.section--dark .card :is(.muted, .lead) { color: var(--muted); }
+.section--dark .card .eyebrow { color: var(--accent); }
+/* Whatever a page writes: in a dark section, the footer and a photo hero, links and contact lines (a phone
+   number, an address) are light, and a <bdi> (a phone number on a right-to-left page) always takes the
+   colour of the text around it. Buttons and cards (light boxes) keep their own colours. */
+bdi { color: inherit !important; }
+:is(.section--dark, .site-footer, .hero--photo) :is(a:not(.button), address, .contact-list li, [class*="contact-link"], [class*="contact-item"]):not(.card, .card *, .button *) {
+  color: var(--on-dark) !important;
+}
+/* Columns at least 13rem wide share a row and start at its top; a page's own wrapper around its columns
+   takes the whole row. Phones have room for one column, so each takes its own line. */
+.site-footer .container { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4); align-items: flex-start; justify-content: flex-start; }
+.site-footer .container > * { flex: 1 1 13rem; min-width: 0; }
+@media (max-width: 640px) { .site-footer .container > * { flex-basis: 100%; } }
+
+/* A little life, only for people who don't mind motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .reveal { animation: rise .7s ease both; }
+  .hero .reveal:nth-child(2) { animation-delay: .08s; } .hero .reveal:nth-child(3) { animation-delay: .16s; }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+/* Right to left (Persian, Arabic, Urdu): mirror what has a direction, and never space out letters:
+   in Arabic script they are joined, and letter-spacing breaks the joins. */
+[dir="rtl"] .hero--photo::after { background: linear-gradient(270deg, rgba(0,0,0,.72), rgba(0,0,0,.35)) !important; }
+[dir="rtl"] .skip-link { left: auto; right: -999px; }
+[dir="rtl"] .skip-link:focus { right: var(--space-1); }
+:is([dir="rtl"], :lang(fa), :lang(ar), :lang(ur)) :is(h1, h2, h3, h4, .eyebrow, .brand, .button, .site-nav a) {
+  letter-spacing: 0 !important; text-transform: none !important;
+}
+:is(:lang(fa), :lang(ar), :lang(ur)) body { line-height: 1.85; }
+:is(:lang(fa), :lang(ar), :lang(ur)) :is(h1, h2, h3, h4) { line-height: 1.4; }
+/* Armenian and Cyrillic: no capital-letter tracking on long words. */
+:is(:lang(hy), :lang(ru), :lang(uk)) .eyebrow { letter-spacing: .06em; }
