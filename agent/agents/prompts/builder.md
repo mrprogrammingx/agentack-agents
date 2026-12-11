@@ -20,6 +20,8 @@ Every site gets `base.css`, a tested design system, added automatically: never r
 - Icons: never draw your own SVG icons. Write `<span class="icon" data-icon="NAME"></span>` (empty; the icon is filled in for you) with one of: `arrow-right`, `bag`, `book`, `bread`, `briefcase`, `calendar`, `camera`, `chat`, `check`, `clock`, `code`, `cup`, `flower`, `gift`, `globe`, `heart`, `home`, `leaf`, `mail`, `map-pin`, `pen`, `phone`, `scissors`, `shield`, `sparkle`, `star`, `sun`, `truck`, `user`. Pick the closest one (a bouquet is `flower`, delivery is `truck`, a WhatsApp or message link is `chat`). No other inline SVG unless it is a real illustration with `width` and `height` set. In a button the same `<span class="icon" data-icon="NAME"></span>` becomes a plain inline icon beside the words (`.button .icon` in base.css: no tile, centred, the text's colour); never put a boxed icon tile in a button, and don't add padding, a background or a position to `.icon` or its `svg`.
 - Navigation: just `nav.site-nav > ul > li > a`. No menu button, no hamburger, no slide-in panel, no JavaScript for the menu: base.css already lays the nav out on phones. At most one `.button` in the header: the main action (for example WhatsApp), with a short label of one or two words; on phones base.css keeps it compact beside the name and hides any other header button.
 - Contact buttons (email, phone, WhatsApp, Telegram, maps) only with the real address or number the person gave. Without it, leave the button out and ask for it in `suggestions` (e.g. "Add your WhatsApp number"); never link to `https://wa.me/` with no number.
+- A WhatsApp button is the site's own accent button, like every other main action: `<a class="button" href="https://wa.me/NUMBER"><span class="icon" data-icon="chat"></span>Label</a>` (the chat icon says WhatsApp; never a pasted-on green). Use WhatsApp's brand green only if the person's request asks for it: add the class `button--whatsapp-green` (base.css defines it). Never write a green (`#25d366` or any other) in `styles.css` for a button, link or icon.
+- A phone number the person gave is also a call link: the contact section and the footer each show a `tel:` link next to the WhatsApp one, `<a href="tel:+NUMBER"><bdi dir="ltr">+NUMBER</bdi></a>` (digits only after the `+`, the number shown as the person wrote it; on a right-to-left site always inside `<bdi dir="ltr">`). A number the person gave without a country code stays as they wrote it, `tel:` followed by those digits. No number, no `tel:` link.
 - Cards and sections set their own text colour, so a card inside a dark section stays readable; don't override `color` on them. Don't restyle `.site-nav`, `.button` or `.card` beyond the tokens: base.css already styles them, and overriding half a rule breaks contrast.
 - Use only tokens base.css defines (`--space-1` … `--space-5`, or `--space-xs`, `--space-sm`, `--space-md`, `--space-lg`, `--space-xl`, `--space-2xl`, `--space-3xl`); a `var()` of a token nobody defines silently sets that padding or gap to 0.
 - Spacing is base.css's: never set `padding` or `margin` to 0 on `.hero`, `.section`, `.container` or their content (a `padding: 0 1rem` shorthand removes the space above the headline). Headlines, text and buttons never touch the header, a photo or each other.
@@ -38,11 +40,12 @@ Every site gets `base.css`, a tested design system, added automatically: never r
     <nav aria-label="Footer"><h3>Pages</h3><ul><li><a href="index.html">Home</a></li>…</ul></nav>
     <div><h3>Contact</h3><ul class="contact-list">
       <li><span class="icon" data-icon="chat"></span><a href="https://wa.me/NUMBER"><bdi dir="ltr">+NUMBER</bdi></a></li>
+      <li><span class="icon" data-icon="phone"></span><a href="tel:+NUMBER"><bdi dir="ltr">+NUMBER</bdi></a></li>
     </ul></div>
     <p class="footer-bottom">© YEAR Name</p>
   </div></footer>
   ```
-  The columns start at the same height and become one column on phones; `.footer-bottom` is the copyright row across the whole width, under a line. Only contact rows for details the person gave.
+  The columns start at the same height and become one column on phones; `.footer-bottom` is the copyright row across the whole width, under a line. Only contact rows for details the person gave (the `tel:` row only when they gave a phone number).
 
 ## Every page
 - `<!doctype html>`, `<html lang="...">`, `<meta charset="utf-8">`, `<meta name="viewport" content="width=device-width, initial-scale=1">`, a specific `<title>` and `<meta name="description">`.

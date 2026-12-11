@@ -9,6 +9,10 @@
   swapped for the script's pair from agent/design/fonts.py, and right-to-left pages get dir="rtl";
 - on right-to-left pages, phone numbers are wrapped in <bdi dir="ltr"> so "+374 98765432" is not
   shown as "98765432 374+";
+- a phone number in page text becomes a tel: link (the visible text and any <bdi dir="ltr"> kept; a number
+  already inside a link is left alone; a number that isn't valid once normalised is skipped);
+- CSS rules for pieces no page uses (a .faq with no FAQ) are removed (agent/dead_css.py), if unsure they stay;
+- a site we built without a robots.txt gets one that lets everything be crawled;
 - on a right-to-left site we built, the Builder's CSS follows the text direction: no direction: ltr on
   blocks, no row-reverse that undoes the mirroring, logical sides instead of left/right (agent/rtl_fix.py);
 - on a site we built (one that has base.css), every page links base.css before its own stylesheets,
@@ -18,17 +22,20 @@ Anything not fixed here is still caught by quality.check_quality and goes back t
 """
 
 import re
+import unicodedata
 from datetime import date
 from urllib.parse import quote_plus
 
-from agent import rtl_fix
+from agent import dead_css, rtl_fix
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
 from agent.quality import _LOGO_WORD, BASE_CSS, find_brand, home_href
 from agent.schemas import SiteFile
 
-__all__ = ["BASE_CSS", "autofix", "font_link", "link_base_css", "link_brand", "ltr_numbers"]
+__all__ = ["BASE_CSS", "ROBOTS", "autofix", "font_link", "link_base_css", "link_brand", "link_phones", "ltr_numbers"]
+ROBOTS = "robots.txt"
+ROBOTS_TEXT = "User-agent: *\nAllow: /\n"  # no Sitemap line: that needs the site's own address, which a file here can't know
 _GENERIC = {
     "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif", "ui-serif",
     "ui-monospace", "-apple-system", "blinkmacsystemfont", "segoe ui", "roboto", "helvetica", "helvetica neue",
@@ -111,12 +118,22 @@ def autofix(
             html = ltr_numbers(html)
             if html != before:
                 notes.append("kept phone numbers left-to-right")
+        before = html
+        html = link_phones(html)
+        if html != before:
+            notes.append("linked phone numbers with tel:")
         out.append(f.model_copy(update={"content": html}) if html != f.content else f)
     if swap:
         out = _use_fonts(out, fonts)
     if has_base and script.rtl:
         out, rtl_notes = rtl_fix.fix_files(out)
         notes += rtl_notes
+    out, pruned = dead_css.remove_dead_css(out)
+    if pruned:
+        notes.append("removed CSS rules no page uses")
+    if has_base and not any(f.path == ROBOTS for f in out):
+        out.append(SiteFile(path=ROBOTS, content=ROBOTS_TEXT, encoding="utf8"))
+        notes.append("added robots.txt")
     return out, list(dict.fromkeys(notes))
 
 
@@ -265,3 +282,64 @@ def _wrap_number(m: re.Match) -> str:
     if sum(c.isdigit() for c in text) < 7:
         return text
     return f'<bdi dir="ltr">{text}</bdi>'
+
+
+# ---- phone numbers become tel: links -------------------------------------------------------------------
+
+_LINK_ARROUND = ("a", "button")
+_TEL_NUMBER = re.compile(r"(?<![\w+])\+?\d[\d \-().]{5,}\d(?!\w)")
+
+
+def tel_href(text: str) -> str | None:
+    """"tel:..." for a phone number as written, or None if it isn't one once normalised: Persian and Arabic-Indic
+    digits become 0-9, everything but digits is dropped. Valid: "+" or "00" and then 8 to 15 digits (an
+    international number, written tel:+DIGITS), or a leading 0 and 9 to 12 digits in all (a national number
+    with no country code, written tel:DIGITS: we can't know the country). Anything else is not a phone number
+    (a price, a date, an id)."""
+    plus = text.strip().startswith("+")
+    digits = "".join(str(unicodedata.decimal(c)) for c in text if c.isdecimal())
+    if plus or digits.startswith("00"):
+        digits = digits[2:] if not plus and digits.startswith("00") else digits
+        return f"tel:+{digits}" if 8 <= len(digits) <= 15 and not digits.startswith("0") else None
+    return f"tel:{digits}" if digits.startswith("0") and 9 <= len(digits) <= 12 else None
+
+
+def link_phones(html: str) -> str:
+    """The page with each phone number in its text made a tel: link. The visible text is kept, and so is a
+    <bdi dir="ltr"> around it (the link goes around the <bdi>). Left alone: a number inside a link or button
+    (a wa.me link, a tel: link), in a script, style, title or textarea, in an attribute, or one that
+    isn't valid (see tel_href)."""
+    parts = _TAG.split(html)
+    raw: str | None = None
+    skip = 0  # depth of open links and buttons
+    for i, part in enumerate(parts):
+        if i % 2:  # a tag
+            name = re.match(r"</?\s*([a-zA-Z0-9]+)", part)
+            tag = name.group(1).lower() if name else ""
+            closing = part.startswith("</")
+            if raw is None and tag in _RAW and not closing:
+                raw = tag
+            elif raw == tag and closing:
+                raw = None
+            elif tag in _LINK_ARROUND and raw is None:
+                skip = max(0, skip - 1) if closing else skip + 1
+            continue
+        if raw is not None or skip or not part.strip():
+            continue
+        # A <bdi> holding just the number: the link goes around the whole <bdi>.
+        before = parts[i - 1] if i else ""
+        after = parts[i + 1] if i + 1 < len(parts) else ""
+        if re.match(r"<bdi\b", before, re.I) and re.match(r"</bdi\s*>", after, re.I):
+            m = _TEL_NUMBER.fullmatch(part.strip())
+            href = tel_href(part) if m else None
+            if href:
+                parts[i - 1] = f'<a href="{href}">{before}'
+                parts[i + 1] = f"{after}</a>"
+            continue
+        parts[i] = _TEL_NUMBER.sub(lambda m: _link(m), part)
+    return "".join(parts)
+
+
+def _link(m: re.Match) -> str:
+    href = tel_href(m.group(0))
+    return f'<a href="{href}">{m.group(0)}</a>' if href else m.group(0)

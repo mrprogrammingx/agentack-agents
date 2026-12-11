@@ -165,7 +165,7 @@ def test_real_a_two_part_persian_headline_breaks_into_balanced_lines(real_browse
         '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><style>'
         + base_css().content
         + '</style></head><body><section class="hero"><div class="container">'
-        '<h1 id="h">لبخندی سالم، تجربه‌ای آرام</h1></div></section></body></html>'
+        '<h1 id="h">لبخندی سالم، تجربه‌ای آرام و بی‌دغدغه</h1></div></section></body></html>'
     )
     with sync_playwright() as p:
         browser = p.chromium.launch()

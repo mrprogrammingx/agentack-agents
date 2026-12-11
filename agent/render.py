@@ -8,6 +8,8 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
 - something sticking out past the side of the screen (cut off, or the page scrolls sideways);
 - something fixed on screen (position: fixed or sticky) covering more than FIXED_SHARE of it;
 - a sticky or fixed header taller than HEADER_SHARE of the screen's height (on phone and desktop);
+- on a phone, a first screen too tall: the hero's main button must end above the fold, and some part (FOLD_VISIBLE
+  px) of the hero's picture, or of the next section's heading when the hero has no picture, must show above it;
 - a large solid black area in the screenshot (BLACK_SHARE of one screen), which is how an unstyled
   shape shows;
 - text that is hard to read: below 4.5:1 contrast with the colour drawn behind it (3:1 for large text,
@@ -63,6 +65,7 @@ ICON_MAX_PX = 96
 COVER_SHARE = 0.5
 FIXED_SHARE = 0.3
 HEADER_SHARE = 0.15  # the most of the screen's height a sticky or fixed header may take
+FOLD_VISIBLE = 48  # px of the hero's picture (or the next heading) that must be above the fold on a phone
 BLACK_SHARE = 0.25
 OVERLAY_ALPHA = 0.4  # the least opacity of a shade between a photo and the text on it
 OFF_CENTRE = 0.2  # an icon's centre may be off its box's centre by this share of the box
@@ -125,11 +128,16 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
     if not chosen:
         return Drawn(files, [])
     deadline = time.monotonic() + DEADLINE_S
-    first = _measure(files, chosen, deadline)
-    if not contrast_fix.has_base(files):
+    ours = contrast_fix.has_base(files)
+    # Drawn without the rules and hooks of an earlier fix: a fix is planned from the page itself, so drawing
+    # the same site again gives the same rules and changes nothing.
+    base = contrast_fix.clear(files, set(chosen)) if ours else files
+    first = _measure(base, chosen, deadline)
+    if not ours:
         return Drawn(files, _issues(first))
+    base, first = contrast_fix.add_hooks(base, first)  # a stable data-ac hook for an element with no id or class
     rules = contrast_fix.plan_rules(first)
-    fixed_files = contrast_fix.apply(files, rules, drawn=set(chosen))
+    fixed_files = contrast_fix.apply(base, rules, drawn=set(chosen))
     written = {p: r for p, r in rules.items() if any(
         contrast_fix.rule(p, s, c) in f.content for f in fixed_files if f.path == contrast_fix.STYLES for s, c in r.items())}
     if not written:
@@ -150,7 +158,7 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
             if was is None or t["ratio"] <= was:
                 dropped.setdefault(p, set()).add(owner)
     kept = {p: {s: c for s, c in r.items() if s not in dropped.get(p, set())} for p, r in written.items()}
-    final_files = contrast_fix.apply(files, {p: r for p, r in kept.items() if r}, drawn=set(chosen))
+    final_files = contrast_fix.apply(base, {p: r for p, r in kept.items() if r}, drawn=set(chosen))
     final = []
     for p, size, d in first:
         if (p, size) not in again:
@@ -282,6 +290,12 @@ def problems(data: dict, size: str) -> list[str]:
             f"the header takes {h['share']}% of the {size} screen ({h['px']} px high, {h['where']}) and stays on it "
             f"while scrolling ({data['width']} px wide); keep the header to the name, the nav and at most one short "
             "button, and don't make it sticky or fixed on phones"
+        )
+    for t in data.get("fold", []) if size == "phone" else []:
+        out.append(
+            f"the first screen is too tall {at}: {t['what']} ({t['where']}) is {t['px']} px too low, below the fold; "
+            "shorten the hero (a shorter headline and text, a smaller picture) and don't set a min-height or large "
+            "padding on .hero or its buttons: base.css sizes the first screen on phones"
         )
     if data.get("black", 0) >= BLACK_SHARE:
         out.append(
@@ -480,7 +494,7 @@ def black_share(png: bytes, screen_height: int) -> float:
     return worst
 
 
-_LIMITS = {"icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE, "header": HEADER_SHARE, "overlay": OVERLAY_ALPHA,
+_LIMITS = {"fold": FOLD_VISIBLE, "icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE, "header": HEADER_SHARE, "overlay": OVERLAY_ALPHA,
            "offcentre": OFF_CENTRE, "gap": MIN_GAP}
 _BLACK_LEVEL = 6  # 0-255: darker than this on every channel counts as solid black
 
@@ -535,6 +549,29 @@ _MEASURE = """
   out.header_buttons = hd ? [...hd.querySelectorAll('.button')].filter(shown).map((b) => {
     const r = b.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top) };
   }).filter((b) => b.w > 0) : [];
+  // The first screen on a phone: the hero's main button ends above the fold, and some of its picture (or, with
+  // no picture, the next section's heading) shows above it.
+  out.fold = [];
+  const hero0 = document.querySelector('.hero');
+  out.hero_buttons = hero0 ? [...hero0.querySelectorAll('.button')].filter(shown).map((b) => {
+    const r = b.getBoundingClientRect(); return { left: Math.round(r.left), top: Math.round(r.top + window.scrollY), w: Math.round(r.width), h: Math.round(r.height) };
+  }).filter((b) => b.w > 0) : [];
+  if (W <= 640 && hero0 && shown(hero0)) {
+    const y0 = window.scrollY;
+    const topOf = (el) => el.getBoundingClientRect().top + y0, bottomOf = (el) => el.getBoundingClientRect().bottom + y0;
+    const btn = [...hero0.querySelectorAll('.button')].find((b) => shown(b) && b.getBoundingClientRect().height > 0);
+    if (btn && bottomOf(btn) > H) out.fold.push({ what: 'the main button', where: label(btn), px: Math.round(bottomOf(btn) - H) });
+    const pic = [...hero0.querySelectorAll('img, picture, video')].find((m) => {
+      const r = m.getBoundingClientRect(); return shown(m) && r.width >= 64 && r.height >= 64; });
+    if (pic) {
+      if (topOf(pic) > H - limits.fold) out.fold.push({ what: 'the picture', where: label(pic), px: Math.round(topOf(pic) - (H - limits.fold)) });
+    } else {
+      let n = hero0.nextElementSibling;
+      while (n && !n.matches('h1, h2, h3') && !n.querySelector('h1, h2, h3')) n = n.nextElementSibling;
+      const h = n && (n.matches('h1, h2, h3') ? n : n.querySelector('h1, h2, h3'));
+      if (h && topOf(h) > H - limits.fold) out.fold.push({ what: 'the next heading', where: label(h), px: Math.round(topOf(h) - (H - limits.fold)) });
+    }
+  }
   // Something sticking out past the side of the screen: cut off (base.css clips the page sideways) or,
   // without base.css, making the page scroll sideways. Skipped: anything inside a box that clips or
   // scrolls on purpose (a carousel, the hero), and anything placed wholly off screen (a skip link).
@@ -793,11 +830,11 @@ _MEASURE = """
     pinnedMemo.set(e, v);
     return v;
   };
-  // A selector for exactly this element: tag:nth-of-type steps from the nearest ancestor with an id, or body.
-  // A selector for exactly this element that survives a page script adding elements (the check draws with
-  // JavaScript off): its id; else its tag and classes if only it has them; else the nearest ancestor that
-  // can be named that way, plus the element's tag and classes or a short path from it; a full
-  // nth-of-type path from body only as a last resort.
+  // A selector for exactly this element that survives sections being added, removed or reordered (and a page
+  // script adding elements: the check draws with JavaScript off): its id; else its tag and classes if only it
+  // has them; else the page's own hook ([data-ac="n"], added to the HTML by contrast_fix); else the nearest
+  // ancestor named by id or classes plus the element's tag and classes. Never a position: an element that
+  // can't be named is returned as "@tag:k" (it is the k-th <tag> in the page) for the code to give a hook.
   const only = (sel, el) => { try { const m = document.querySelectorAll(sel); return m.length === 1 && m[0] === el; } catch (e) { return false; } };
   const named = (e) => {
     const tag = e.tagName.toLowerCase();
@@ -806,29 +843,21 @@ _MEASURE = """
     if (cls.length) { const sel = tag + cls.map((c) => '.' + CSS.escape(c)).join(''); if (only(sel, e)) return sel; }
     return null;
   };
-  const nth = (e) => {
-    let n = 1;
-    for (let s = e.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === e.tagName) n++;
-    return e.tagName.toLowerCase() + ':nth-of-type(' + n + ')';
+  const hooked = (e) => {
+    const v = e.getAttribute('data-ac');
+    return v && /^\\d+$/.test(v) && only('[data-ac="' + v + '"]', e) ? '[data-ac="' + v + '"]' : null;
   };
   const path = (el) => {
-    const own = named(el);
+    const own = named(el) || hooked(el);
     if (own) return own;
     const tag = el.tagName.toLowerCase();
-    const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean) : [];
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter((c) => c && !c.startsWith('ac-page--')) : [];
     const self = tag + cls.map((c) => '.' + CSS.escape(c)).join('');
-    const steps = [nth(el)];
     for (let e = el.parentElement, depth = 0; e && e !== document.body && depth < 6; e = e.parentElement, depth++) {
       const anchor = named(e);
-      if (anchor) {
-        if (only(anchor + ' ' + self, el)) return anchor + ' ' + self;
-        return anchor + ' > ' + steps.join(' > ');
-      }
-      steps.unshift(nth(e));
+      if (anchor && only(anchor + ' ' + self, el)) return anchor + ' ' + self;
     }
-    const full = [];
-    for (let e = el; e && e !== document.body; e = e.parentElement) full.unshift(nth(e));
-    return ['body', ...full].join(' > ');
+    return '@' + tag + ':' + Array.prototype.indexOf.call(document.getElementsByTagName(tag), el);
   };
   const seen = new Set();
   const startY = window.scrollY;
