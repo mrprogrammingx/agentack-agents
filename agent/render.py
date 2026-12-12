@@ -31,7 +31,10 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
   sideways check above skips such boxes on purpose, so this one covers them (boxes that scroll are fine);
 - no space: a heading, paragraph or button within MIN_GAP of the header's bottom or of a picture;
 - in a card: anything placed outside the card's box, and an icon or badge within MIN_GAP of its edge;
-- footer columns side by side whose tops differ by more than MIN_GAP (desktop only).
+- footer columns side by side whose tops differ by more than MIN_GAP (desktop only);
+- a picture that is mostly text (quality.heavy_images) cropped anywhere: object-fit cover (or none) on a box of
+  another shape cuts more than CROP_SHARE of it off, and its words with it (only a "quality" issue: autofix shows
+  these pictures whole, and text_heavy can take a product photo on white for one, so it never blocks publishing).
 - on a right-to-left page: text in Arabic script whose computed direction is ltr (not in a <bdi>), and a
   question row (a summary or button holding words and an icon-only sibling) whose words are drawn to the
   left of the icon.
@@ -62,7 +65,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agent import contrast_fix
+from agent import contrast_fix, quality
 from agent.checks import extension
 from agent.design import styles
 from agent.preview import CONTENT_TYPES
@@ -86,6 +89,7 @@ MIN_EDGE = 8  # px: the least space between text and the side of the screen
 MIN_FIT = 18  # px: a heading is not shrunk below this to keep a word whole
 FIT_START, FIT_END = "/* agentack:fit */", "/* end agentack:fit */"
 MIN_GAP = 8  # px: the least space between text and the header, a picture, or the edge of its card
+CROP_SHARE = 0.02  # the most of a picture with text in it that may be cut off by its box
 MAX_CONTRAST = 3  # unreadable-text problems reported per page
 BLOCKING_CONTRAST = 3.0  # below this, text blocks publishing; up to 4.5:1 (3:1 large) it goes back as "quality"
 QUALITY = "quality"
@@ -257,6 +261,9 @@ def _measure(files: list[SiteFile], pages: list[str], deadline: float) -> list[t
         exc = result["error"]  # Playwright's own errors, a missing browser, a crash, a timeout
         log.warning("render.error error=%s", type(exc).__name__)
         raise RenderError(str(exc)) from exc
+    sizes = _heavy_sizes(files)
+    for _page, _size, data in result["out"]:
+        data["cropped"] = cropped(data.pop("images", []), sizes)
     if not styles.of_site(files):  # a site from before styles: no code here adds its containers, so it isn't blocked
         for _page, _size, data in result["out"]:
             data["edge"] = []
@@ -299,7 +306,8 @@ def _issues(measured: list[tuple[str, str, dict]]) -> list[Issue]:
     unreadable: dict[str, int] = {}
     for page, size, data in measured:
         for detail, category in [*((d, BROKEN) for d in problems(data, size)), *contrast_problems(data),
-                                 *((d, QUALITY) for d in orphan_problems(data, size))]:
+                                 *((d, QUALITY) for d in orphan_problems(data, size)),
+                                 *((d, QUALITY) for d in cropped_problems(data, size))]:
             issue = Issue(category=category, path=page, detail=detail)
             if issue in issues:
                 continue
@@ -312,6 +320,16 @@ def _issues(measured: list[tuple[str, str, dict]]) -> list[Issue]:
 
 
 _UNREADABLE = ("text is hard to read", "text sits on a photo")
+
+
+def cropped_problems(data: dict, size: str) -> list[str]:
+    """Pictures with text in them cut off by their box: worth fixing, never blocking (see the module notes)."""
+    return [
+        f"{c['path']} has large text in it and is cropped at {size} size ({data['width']} px wide): {c['share']}% "
+        f"of it is cut off ({c['where']}, object-fit: {c['fit']}), so its words are cut; show it whole "
+        "(object-fit: contain, or a box of its own shape) or don't use it there"
+        for c in data.get("cropped", [])
+    ]
 
 
 def orphan_problems(data: dict, size: str) -> list[str]:
@@ -488,6 +506,7 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
                         try:
                             page.goto(_ORIGIN + path, wait_until="load")
                             data = page.evaluate(_MEASURE, _LIMITS)
+                            data["images"] = page.evaluate(_IMAGES)
                             # A phone browser widens its own window to fit a page that sticks out, which would
                             # hide the sideways scroll: always compare with the real screen width.
                             data["width"] = width
@@ -558,6 +577,57 @@ def _serve_font(route, url: str) -> bool:
         route.abort()
         return True
     return False
+
+
+# Every <img> drawn with a size: its file's path, its box and how it fills the box (pictures not loaded yet,
+# lazy ones below the fold, still have their box).
+_IMAGES = """() => [...document.images].map((img) => {
+  const r = img.getBoundingClientRect(), cs = getComputedStyle(img);
+  if (r.width < 1 || r.height < 1 || cs.visibility === 'hidden') return null;
+  let path = '';
+  try { path = decodeURIComponent(new URL(img.getAttribute('src') || '', document.baseURI).pathname).replace(/^\\//, ''); } catch (e) { return null; }
+  const box = img.closest('[class]');
+  return { path, fit: cs.objectFit, w: r.width, h: r.height,
+           where: box ? box.tagName.toLowerCase() + '.' + String(box.className).trim().split(/\\s+/).join('.') : 'img' };
+}).filter(Boolean)"""
+
+
+def _heavy_sizes(files: list[SiteFile]) -> dict[str, tuple[int, int]]:
+    """Width and height of each picture that is mostly text."""
+    from PIL import Image
+
+    heavy = quality.heavy_images(files)
+    out = {}
+    for f in files:
+        if f.path in heavy:
+            try:
+                with Image.open(io.BytesIO(base64.b64decode(f.content))) as img:
+                    out[f.path] = img.size
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def cropped(images: list[dict], sizes: dict[str, tuple[int, int]]) -> list[dict]:
+    """The pictures with text in them (`sizes`) whose box cuts off more than CROP_SHARE of them."""
+    out = []
+    for i in images:
+        size = sizes.get(i["path"])
+        if not size or not all(size):
+            continue
+        (nw, nh), w, h = size, i["w"], i["h"]
+        if i["fit"] == "cover":
+            scale = max(w / nw, h / nh)
+        elif i["fit"] == "none":
+            scale = 1.0
+        else:  # fill, contain and scale-down show all of it
+            continue
+        share = 1 - min(1.0, w / (nw * scale)) * min(1.0, h / (nh * scale))
+        if share > CROP_SHARE:
+            entry = {"path": i["path"], "where": i["where"], "fit": i["fit"], "share": round(share * 100)}
+            if entry not in out:
+                out.append(entry)
+    return out
 
 
 _OPENED = " (with its question opened)"

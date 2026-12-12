@@ -1,17 +1,24 @@
-"""Agent 1: user request -> MasterPlan (and, for a new chat, maybe questions); answers -> revised plan."""
+"""Agent 1: user request -> MasterPlan (and, for a new chat, maybe questions); answers -> revised plan.
 
+Code has the last word on languages (`settle_language`, after every Planner call): the person's language
+comes from their letters where those are plain (agent/i18n.py), and the site follows it unless the request
+asks for another language. An answer about the questions that asks for a language changes both."""
+
+import logging
+import re
 from pathlib import Path
 
 from agent.agents.builder import today_line
 from agent.design import fonts
 from agent import i18n
-from agent.questions import clean_questions, ensure_name_question, localize
-from agent.schemas import MasterPlan, PlanWithQuestions, SiteFile
+from agent.questions import about_the_questions, clean_questions, ensure_name_question, localize
+from agent.schemas import InterfaceTexts, MasterPlan, PlanWithQuestions, SiteFile
 
 PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8") + (
     "\n## Fonts by script\n" + fonts.describe() + "\n" + i18n.planner_instructions()
 )
 _INDEX_PREVIEW_CHARS = 12_000
+log = logging.getLogger(__name__)
 
 
 def plan(
@@ -21,8 +28,8 @@ def plan(
     if current_files and style is not None:
         content += (f"\n\n## Existing site: design style\n{style or 'classic (from before styles)'}\n"
                     "Return `style` empty unless the person clearly asks for a different look.")
-    data = llm.chat(model, PROMPT, [{"role": "user", "content": content}], MasterPlan)
-    return MasterPlan.model_validate(data)
+    # A follow-up keeps the site's language (the Planner sees the site); only the person's is settled.
+    return _ask(llm, model, content, MasterPlan, request, keep_site=bool(current_files))
 
 
 def plan_or_ask(llm, model: str, request: str) -> tuple[MasterPlan, list[dict]]:
@@ -31,41 +38,129 @@ def plan_or_ask(llm, model: str, request: str) -> tuple[MasterPlan, list[dict]]:
         "\n\n## Task\nWrite the complete plan. You may ask questions (see \"Questions\"): only if the "
         "request is vague; a detailed request gets an empty `questions` list."
     )
-    data = llm.chat(model, PROMPT, [{"role": "user", "content": content}], PlanWithQuestions)
-    result = PlanWithQuestions.model_validate(data)
+    result = _ask(llm, model, content, PlanWithQuestions, request)
     questions = []
     if not result.refusal.strip():
-        questions = clean_questions(result.questions)
-        questions = ensure_name_question(questions, request, result.site_name, result.name_suggestions)
-        language = i18n.resolve_language(request, result.request_language, result.language)
+        language = result.request_language
+        # A question the Planner wrote in another language than the person's is not asked.
+        own = [q for q in result.questions if not i18n.written_in_other(q.text, language)]
+        if len(own) < len(result.questions):
+            log.info("planner.questions_other_language dropped=%d", len(result.questions) - len(own))
+        names = [n for n in [result.site_name, *result.name_suggestions]
+                 if n.strip() and not i18n.written_in_other(n, language)]
+        questions = clean_questions(own)
+        questions = ensure_name_question(questions, request, names[0] if names else "", names[1:])
         questions = localize(questions, language, result.interface_texts)
     return MasterPlan.model_validate(result.model_dump(exclude={"questions", "name_suggestions"})), questions
 
 
 def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]) -> MasterPlan:
     """The plan after the person answered (or skipped) the questions: one more Planner call."""
-    lines = [
-        f"- {a['question']} -> {a['answer']}" + (" (the person's own words)" if a["own"] else "") for a in answers
+    before = draft.request_language or i18n.resolve_language(request, "", draft.language)
+    asked = answered_language(answers, before)
+    lines = []
+    for a in answers:
+        if a["own"] and about_the_questions(a["answer"]):
+            lines.append(f"- {a['question']} -> (no answer: the person wrote about the questions themselves"
+                         + (f" and asked for `{asked}`" if asked else "") + "; this is not a fact for the site)")
+        else:
+            lines.append(f"- {a['question']} -> {a['answer']}" + (" (the person's own words)" if a["own"] else ""))
+    parts = [
+        f"## User request\n{request}",
+        today_line(),
+        f"## Your draft plan\n{draft.model_dump_json(indent=2, exclude=_KEPT)}",
+        "## The person's answers to your questions\n" + "\n".join(lines),
     ]
-    content = "\n\n".join(
-        [
-            f"## User request\n{request}",
-            today_line(),
-            f"## Your draft plan\n{draft.model_dump_json(indent=2, exclude=_KEPT)}",
-            "## The person's answers to your questions\n" + "\n".join(lines),
-            "## Task\nUpdate the draft plan so it follows every answer (names, goal, style) and return the "
-            "complete plan. Keep the rest of the draft unless an answer changes it. Details the person wrote "
-            "(WhatsApp or phone number, address, opening hours, prices) are facts: put them in `content_notes` exactly "
-            "as written, so the site shows them and uses them for its buttons. Do not ask anything.",
-        ]
+    if asked:
+        parts.append(_language_note(asked, answered=True))
+    parts.append(
+        "## Task\nUpdate the draft plan so it follows every answer (names, goal, style) and return the "
+        "complete plan. Keep the rest of the draft unless an answer changes it. Details the person wrote "
+        "(WhatsApp or phone number, address, opening hours, prices) are facts: put them in `content_notes` exactly "
+        "as written, so the site shows them and uses them for its buttons. Do not ask anything."
     )
-    data = llm.chat(model, PROMPT, [{"role": "user", "content": content}], MasterPlan)
-    revised = MasterPlan.model_validate(data)
-    # The person's language and its texts come from the first call: answers don't change them.
-    return revised.model_copy(update={k: getattr(draft, k) for k in _KEPT})
+    revised = _ask(llm, model, "\n\n".join(parts), MasterPlan, request, person=asked or before, asked=bool(asked))
+    if asked:
+        # A new language: our own texts where we have them, else the Planner's translation from this call.
+        texts = InterfaceTexts() if asked in i18n.TEXTS else revised.interface_texts
+        revised = revised.model_copy(update={"interface_texts": texts})
+    else:
+        # The person's language and its texts come from the first call when no answer changes them.
+        revised = revised.model_copy(update={k: getattr(draft, k) for k in _KEPT})
+    notes = revised.content_notes
+    for a in answers:
+        if a["own"] and about_the_questions(a["answer"]) and a["answer"].strip():
+            notes = _without(notes, a["answer"])
+    return revised.model_copy(update={"content_notes": notes})
 
 
 _KEPT = {"request_language", "interface_texts"}
+
+
+def answered_language(answers: list[dict], current: str) -> str:
+    """The language an own-words answer about the questions asks for ("ask in english", "به فارسی"), or the
+    one such a complaint is plainly written in ("I don't understand"); "" when no answer changes it. An answer
+    that is just written in another language ("Instagram: @shop, we are open from 9 to 5") changes nothing."""
+    for a in answers:
+        if not a["own"] or not about_the_questions(a["answer"]):
+            continue
+        named = i18n.named_languages(a["answer"])
+        if named:
+            return named[0]
+        seen = i18n.evident_language(a["answer"])
+        if seen and i18n.written_in_other(a["answer"], current):
+            return seen
+    return ""
+
+
+def settle_language(
+    plan: MasterPlan, request: str, person: str | None = None, *, asked: bool = False, keep_site: bool = False,
+) -> MasterPlan:
+    """The one place the languages are decided after a Planner call: `request_language` is the person's
+    (`person`, else from their letters and the Planner's code), and the site's `language` follows it unless
+    the request explicitly asks for a language ("in Persian", "به فارسی"; then the Planner's choice stands). `asked`: the person asked for `person`
+    in an answer, so the site uses it too. `keep_site`: a follow-up to an existing site, whose language stays."""
+    person = person or i18n.resolve_language(request, plan.request_language, plan.language)
+    update = {"request_language": person}
+    follow = asked or not (keep_site or i18n.requested_languages(request))
+    if i18n.code_of(plan.language) != person and follow:
+        log.info("planner.language site=%s person=%s", plan.language, person)
+        update["language"] = person
+    return plan.model_copy(update=update)
+
+
+def _ask(llm, model: str, content: str, schema, request: str, person: str | None = None, *, asked: bool = False,
+         keep_site: bool = False):
+    """One Planner call, asked once more when it names another language than the person's, then settled."""
+    result = schema.model_validate(llm.chat(model, PROMPT, [{"role": "user", "content": content}], schema))
+    expected = person or i18n.resolve_language(request, result.request_language, result.language)
+    said = i18n.code_of(result.request_language)
+    if said and said != expected and not result.refusal.strip():
+        log.info("planner.language_retry said=%s person=%s", said, expected)
+        again = content + "\n\n" + _language_note(expected)
+        result = schema.model_validate(llm.chat(model, PROMPT, [{"role": "user", "content": again}], schema))
+    return settle_language(result, request, expected, asked=asked, keep_site=keep_site)
+
+
+def _language_note(code: str, *, answered: bool = False) -> str:
+    why = (f"In their answers the person asked for `{code}`" if answered
+           else f"The person wrote their request in `{code}`")
+    return (
+        f"## The person's language\n{why}. Set `request_language` to `{code}` and write everything the person "
+        f"reads in it: the questions, `summary`, page titles and `interface_texts`. The site's `language` is `{code}` "
+        "too, unless the person asked for the site in another language."
+    )
+
+
+def _without(notes: str, answer: str) -> str:
+    """`notes` with the sentences that hold `answer` (or the answer itself) taken out."""
+    key = " ".join(answer.split()).casefold()
+    kept = [s for s in _sentences(notes) if key not in " ".join(s.split()).casefold()]
+    return re.sub(re.escape(answer.strip()), "", " ".join(kept), flags=re.I).strip()
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in re.split(r"(?<=[.!?؟\n])\s+", text or "") if s.strip()]
 
 
 def _request_parts(request: str, current_files: list[SiteFile] | None) -> str:

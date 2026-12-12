@@ -162,6 +162,41 @@ def localize(questions: list[dict], language: str, translated=None) -> list[dict
     return out
 
 
+# Words about the questions themselves rather than an answer: not understanding them, or which language.
+_ABOUT_QUESTIONS = re.compile(
+    r"\b(?:(?:don'?t|do not|can'?t|cannot) (?:understand|read|speak)|which language|what language|"
+    r"(?:ask|write)\b.{0,30}\bquestions?|questions? in\b)|"
+    r"نمی ?‌?فهمم|متوجه نمی|نفهمیدم|چه زبانی|کدوم زبان|کدام زبان|سوال(?:ها|‌ها)? را? به|"
+    r"لا أفهم|أي لغة|не понимаю|на каком языке|չեմ հասկանում|ո՞ր լեզվով",
+    re.IGNORECASE,
+)
+
+
+def about_the_questions(answer: str) -> bool:
+    """True if an own-words answer is about the questions, not an answer: a complaint ("I don't understand
+    which language it is") or a request for a language ("english please", "به فارسی"). Never a detail."""
+    text = " ".join((answer or "").split())
+    if _ABOUT_QUESTIONS.search(text.replace("’", "'")):
+        return True
+    if not i18n.named_languages(text):
+        return False
+    # Only a language and words asking for it ("english please", "make it in English", "به فارسی"):
+    # "We sell Persian rugs" keeps words of its own.
+    rest = re.sub(r"[^\w\s]", " ", text.casefold())
+    for names in i18n.LANGUAGE_NAMES.values():
+        for name in names:
+            rest = re.sub(rf"(?<!\w)(?:و|ب|بال|ال)?{re.escape(name.casefold())}(?!\w)", " ", rest)
+    return not set(rest.split()) - _ASKING_WORDS
+
+
+_ASKING_WORDS = frozenset({
+    "please", "pls", "plz", "in", "into", "to", "the", "a", "only", "just", "use", "speak", "write", "ask", "make",
+    "it", "everything", "all", "site", "website", "language", "questions", "question", "me", "us", "thanks", "thank",
+    "you", "لطفا", "لطفاً", "به", "با", "زبان", "فقط", "بنویس", "بپرس", "بپرسید", "سوال", "سوالها", "سوال\u200cها",
+    "همه", "را", "ممکنه", "بنویسید", "пожалуйста", "на", "языке", "язык", "по",
+})
+
+
 def resolve_answers(questions: list[dict], answers: dict[str, str] | str) -> list[dict]:
     """One {"question", "answer", "own"} per question. Raises ValueError with a short reason.
 

@@ -57,6 +57,7 @@ def build(
         parts.append("## Account limits\n" + limits.describe())
     if (lang_part := language_part(plan.language)) is not None:
         parts.append(lang_part)
+    parts.append(person_part(plan))
     if not base_css:
         parts.append(NO_BASE_CSS)
     if images:
@@ -126,6 +127,13 @@ def language_part(language: str) -> str | None:
            if script.rtl else '>`.')
     ]
     return "\n".join(lines)
+
+
+def person_part(plan: MasterPlan) -> str:
+    """The language the person reads: the summary, made_up and suggestions are for them, not for the site."""
+    person = plan.request_language or plan.language
+    return (f"## The person's language\n`{person}`: write `summary`, `suggestions` and each `made_up` `what` in it"
+            + (f" (the site itself is in `{plan.language}`)." if person != plan.language else "."))
 
 
 def today_line(today: date | None = None) -> str:

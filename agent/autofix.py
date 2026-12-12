@@ -34,7 +34,7 @@ import unicodedata
 from datetime import date
 from urllib.parse import quote_plus
 
-from agent import action_bar, dead_css, jsonld, rtl_fix, share, structure
+from agent import action_bar, dead_css, jsonld, quality, rtl_fix, share, structure
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design import styles
 from agent.design.fonts import covers, script_for
@@ -44,6 +44,7 @@ from agent.schemas import SiteFile
 
 __all__ = ["BASE_CSS", "ROBOTS", "autofix", "font_link", "link_base_css", "link_brand", "link_phones", "ltr_numbers"]
 ROBOTS = "robots.txt"
+STYLES = "styles.css"
 ROBOTS_TEXT = "User-agent: *\nAllow: /\n"  # no Sitemap line: that needs the site's own address, which a file here can't know
 _GENERIC = {
     "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif", "ui-serif",
@@ -66,9 +67,10 @@ _HAS_FONT_LINK = re.compile(r"<link\b[^>]*https://(?:%s)/" % "|".join(map(re.esc
 def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
-    whatsapp_green: bool = False,
+    whatsapp_green: bool = False, heavy: set[str] | None = None,
 ) -> tuple[list[SiteFile], list[str]]:
-    """The fixed files and one line per kind of fix made (for the log)."""
+    """The fixed files and one line per kind of fix made (for the log). `heavy`: the pictures that are mostly
+    text (quality.heavy_images; found here when not given)."""
     year = (today or date.today()).year
     notes: list[str] = []
     removed = {
@@ -170,6 +172,10 @@ def autofix(
     if pruned:
         notes.append("removed CSS rules no page uses")
     if has_base:
+        out, whole = show_whole(out, quality.heavy_images(out) if heavy is None else heavy)
+        if whole:
+            notes.append("showed pictures with text in them whole")
+    if has_base:
         out, share_notes = share.apply(
             out, site_name=site_name, language=language, uploaded=uploaded, allow_svg=allow_svg, site_url=site_url
         )
@@ -193,6 +199,34 @@ _GREEN_WORD = (r"(?<![^\W\d_])(?:(?:green(?:ish)?|brand(?:ed)?\s+colou?rs?|verde
                r"yeşil|سبز(?:\s?رنگ)?|зел[её]н(?:ый|ая|ое|ые|ого|ой|ому|ую|ым|ыми|ых|ом)|կանաչ(?:ը|ագույն\w*)?)(?!\w)|"
                r"رنگ\s+(?:برند|سازمانی)|(?:و|ب|لل)?(?:ال)?(?:[أا]خضر|خضراء)(?!\w)|фирменн\w+\s+цвет)")
 _ASKS_GREEN = re.compile(rf"{_WA_WORD}[^.!?\n]{{0,40}}?{_GREEN_WORD}|{_GREEN_WORD}[^.!?\n]{{0,40}}?{_WA_WORD}", re.I)
+
+
+WHOLE_START, WHOLE_END = "/* agentack:whole */", "/* end agentack:whole */"
+_WHOLE_BLOCK = re.compile(r"\n*" + re.escape(WHOLE_START) + r".*?" + re.escape(WHOLE_END) + r"\n?", re.DOTALL)
+
+
+def show_whole(files: list[SiteFile], heavy: set[str]) -> tuple[list[SiteFile], bool]:
+    """A picture that is mostly text shown whole (object-fit: contain) wherever a page puts it, instead of
+    cropped by a cover (base.css's .hero__media, a card, a section), which cuts its words. A generated block at
+    the end of the site's styles.css, never base.css; !important, so no rule of the page crops it again; written
+    again each time, so it follows the pages."""
+    css = next((f for f in files if f.path == STYLES and f.encoding == "utf8"), None)
+    if css is None:
+        return files, False
+    pages = [f.content for f in files if f.encoding == "utf8" and extension(f.path) == "html"]
+    shown = sorted(p for p in heavy if any(p.rsplit("/", 1)[-1] in html for html in pages))
+    if not shown and not _WHOLE_BLOCK.search(css.content):
+        return files, False
+    content = _WHOLE_BLOCK.sub("\n", css.content).rstrip("\n") + "\n"
+    if shown:
+        rules = "\n".join(
+            f'img[src$="{p}"] {{ object-fit: contain !important; background: var(--surface); }}'
+            for p in shown
+        )
+        content += f"\n{WHOLE_START}\n{rules}\n{WHOLE_END}\n"
+    if content == css.content:
+        return files, False
+    return [f.model_copy(update={"content": content}) if f is css else f for f in files], bool(shown)
 
 
 def asks_whatsapp_green(text: str) -> bool:

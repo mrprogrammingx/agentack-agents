@@ -7,12 +7,15 @@ Every language works:
 3. otherwise English.
 The language is the Planner's `request_language`, corrected by the letters of the message where they
 are unambiguous (Armenian letters are Armenian; Persian letters such as پ or ی are Persian unless the
-Planner names another language written with them, such as Urdu). Option values never
+Planner names another language written with them, such as Urdu; Latin letters only, with at least
+ENGLISH_HITS different common English words, are English, so Finglish stays Persian). Option values never
 change, only what the person reads.
 """
 
 import re
+import unicodedata
 
+from agent.design.fonts import script_for
 from agent.schemas import InterfaceTexts
 
 # Our key -> (InterfaceTexts field, max characters: the API contract's limit for where it is shown).
@@ -183,12 +186,126 @@ _OTHER_ARABIC_SCRIPT = {"ur", "ps", "ku", "ckb", "sd", "ug", "bal"}
 _ARABIC_SCRIPT = re.compile(r"[؀-ۿﭐ-﷿ﹰ-﻿]")
 _CYRILLIC = re.compile(r"[Ѐ-ӿ]")
 _CODE = re.compile(r"[a-z]{2,3}")
+# English grammar words that a Persian or Armenian writer of Latin letters doesn't borrow: no "website", "shop",
+# "order" or "to" (Finglish "you", "in"), and none that is an everyday word of another Latin-script language
+# ("a", "in", "on", "me", "is", "of"). The English names of languages count too ("in Persian"): Finglish says
+# "farsi". Finglish ("salam, ye website baraye shop am mikham") has none of them.
+ENGLISH_WORDS = frozenset({
+    "the", "my", "our", "your", "please", "for", "and", "with", "i", "i'm", "want", "would", "like", "need",
+    "should", "can", "could", "people", "be", "able", "have", "has", "this", "that", "they", "we", "you", "from",
+    "about", "which", "what", "english", "understand", "don't", "not", "just", "some",
+    "persian", "armenian", "russian", "ukrainian", "arabic", "turkish", "spanish", "french", "german", "italian",
+    "portuguese",
+})
+ENGLISH_HITS = 3  # different words of ENGLISH_WORDS that make a Latin-letters message English
+_WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
+
+
+def code_of(language: str) -> str:
+    """"fa-IR" -> "fa"; "" for anything that is not a language code."""
+    code = (language or "").strip().lower().replace("_", "-").split("-")[0]
+    return code if _CODE.fullmatch(code) else ""
+
+
+def latin_only(text: str) -> bool:
+    """True if `text` has letters and every one of them is Latin."""
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and all(unicodedata.name(c, "").startswith("LATIN") for c in letters)
+
+
+def is_english(text: str) -> bool:
+    """Latin letters only, with at least ENGLISH_HITS different common English words."""
+    text = (text or "").replace("’", "'")
+    if not latin_only(text):
+        return False
+    return len({w.casefold() for w in _WORD.findall(text)} & ENGLISH_WORDS) >= ENGLISH_HITS
+
+
+def evident_language(text: str) -> str:
+    """The language the letters alone make plain ("" when they don't): hy, fa (Persian letters), ar, ru
+    (Cyrillic) or en (Latin letters with clear English). Never a guess between languages of one script."""
+    text = text or ""
+    if _ARMENIAN.search(text):
+        return "hy"
+    if _ARABIC_SCRIPT.search(text):
+        return "fa" if _PERSIAN_ONLY.search(text) else "ar"
+    if _CYRILLIC.search(text):
+        return "ru"
+    return "en" if is_english(text) else ""
+
+
+def written_in_other(text: str, code: str) -> bool:
+    """True if the letters of `text` plainly belong to another language than `code`: another script, or clear
+    English for a language that is not English. A name or text the letters don't settle is never "other"."""
+    seen = evident_language(text)
+    if not seen:
+        return False
+    if seen == "en" or code_of(code) == "en":
+        return seen != code_of(code)
+    return script_for(seen).name != script_for(code).name
+
+
+# Language names in English and in their own script (and "English" in the languages people write in), for
+# "make the site in Persian", "به فارسی", "english please".
+LANGUAGE_NAMES: dict[str, tuple[str, ...]] = {
+    "en": ("english", "inglés", "ingles", "inglês", "anglais", "englisch", "inglese", "ingilizce", "engelisi",
+           "englisi", "انگلیسی", "الإنجليزية", "الانجليزية", "إنجليزي", "انجليزي", "английский", "английском",
+           "англійська", "англійською", "անգլերեն"),
+    "fa": ("persian", "farsi", "فارسی", "پارسی", "الفارسية", "персидский", "фарси", "պարսկերեն"),
+    "hy": ("armenian", "հայերեն", "ارمنی", "الأرمنية", "армянский", "армянском"),
+    "ru": ("russian", "русский", "русском", "روسی", "الروسية", "ռուսերեն"),
+    "uk": ("ukrainian", "українська", "українською", "украинский"),
+    "ar": ("arabic", "العربية", "عربی", "عربي", "арабский", "արաբերեն"),
+    "tr": ("turkish", "türkçe", "turkce", "ترکی", "турецкий"),
+    "es": ("spanish", "español", "espanol", "اسپانیایی"),
+    "fr": ("french", "français", "francais", "فرانسوی"),
+    "de": ("german", "deutsch", "آلمانی"),
+    "pt": ("portuguese", "português", "portugues"),
+    "it": ("italian", "italiano"),
+}
+# A name as a whole word; in Arabic script it may carry و، ب or ال in front ("بالعربية", "وفارسی").
+_NAME_RES = {
+    code: re.compile(r"(?<![^\W\d_])(?:و|ب|بال|ال)?(?:" + "|".join(map(re.escape, names)) + r")(?!\w)", re.IGNORECASE)
+    for code, names in LANGUAGE_NAMES.items()
+}
+
+
+def named_languages(text: str) -> list[str]:
+    """The codes of the languages `text` names, in the order it names them."""
+    found = [(m.start(), code) for code, pattern in _NAME_RES.items() if (m := pattern.search(text or ""))]
+    return [code for _start, code in sorted(found)]
+
+
+# An explicit request for a language, not just its name ("Persian rugs", "Armenian restaurant"): a word asking
+# for it in front ("in Persian", "به فارسی", "на русском", "en español", "auf Deutsch") or a word after it
+# ("Persian site", "فارسی باشد", "русский сайт", "Türkçe olsun"). Arabic joins ب and Armenian -ով to the name.
+# Never "<language> language": "Persian language classes", "Armenian language school" name a subject.
+_ASK_BEFORE = (r"(?:in|into|en|em|auf|на|به(?:\s+زبان)?|باللغة|بلغة)\s+")
+_ASK_AFTER = (r"\s+(?:site|website|version|باشد|باشه|باشن|سایت|نسخه|сайт|версия|версию|сайті|olsun|"
+              r"sitesi|sitio|página|versión|seite|sito|versione|կայք|տարբերակ)(?!\w)")
+
+
+def _requested(names: tuple[str, ...]) -> re.Pattern:
+    name = "(?:" + "|".join(map(re.escape, names)) + ")"
+    return re.compile(
+        rf"(?<!\w)(?:{_ASK_BEFORE}{name}(?!\w)|ب{name}(?!\w)|{name}(?:ով(?!\w)|{_ASK_AFTER}))",
+        re.IGNORECASE,
+    )
+
+
+_REQUESTED_RES = {code: _requested(names) for code, names in LANGUAGE_NAMES.items()}
+
+
+def requested_languages(text: str) -> list[str]:
+    """The codes of the languages `text` explicitly asks for, in the order it asks: "in Persian", "به فارسی",
+    "Persian website". Naming one ("We sell Persian rugs") is not asking for it."""
+    found = [(m.start(), code) for code, pattern in _REQUESTED_RES.items() if (m := pattern.search(text or ""))]
+    return [code for _start, code in sorted(found)]
 
 
 def resolve_language(request: str, request_language: str = "", plan_language: str = "") -> str:
     """The language the person writes in: the Planner's code, corrected by unambiguous letters."""
-    code = (request_language or "").strip().lower().replace("_", "-").split("-")[0]
-    code = code if _CODE.fullmatch(code) else ""
+    code = code_of(request_language)
     text = request or ""
     if _ARMENIAN.search(text):
         return "hy"
@@ -200,6 +317,8 @@ def resolve_language(request: str, request_language: str = "", plan_language: st
         return code if code not in ("", "en") else "ar"
     if _CYRILLIC.search(text):
         return code if code not in ("", "en") else "ru"
+    if is_english(text):
+        return "en"
     if code:
         return code
     fallback = (plan_language or "").strip().lower()[:2]
