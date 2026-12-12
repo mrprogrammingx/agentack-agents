@@ -1,6 +1,8 @@
 """Fixes made in code, before the checks, so a simple mistake doesn't cost a whole Builder round.
 
 - a copyright year that isn't this year becomes this year;
+- on a site we built, aria-current is taken off links to a part of a page (#services): it would look active forever;
+- on a site we built, .button--whatsapp-green becomes the plain accent .button unless the person asked for that green;
 - a logo the person did not upload: the file is removed, an <img> showing it becomes the name in type;
 - a page without a web font gets a Google Fonts <link> for the fonts its CSS already names
   (the base.css defaults if it names none);
@@ -63,6 +65,7 @@ _HAS_FONT_LINK = re.compile(r"<link\b[^>]*https://(?:%s)/" % "|".join(map(re.esc
 def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
+    whatsapp_green: bool = False,
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log)."""
     year = (today or date.today()).year
@@ -98,6 +101,15 @@ def autofix(
             html = link_brand(html, f.path)
             if html != before:
                 notes.append("linked the site name to the home page")
+            before = html
+            html = unmark_anchors(html)
+            if html != before:
+                notes.append("removed aria-current from in-page links")
+            if not whatsapp_green:
+                before = html
+                html = plain_whatsapp_button(html)
+                if html != before:
+                    notes.append("used the accent button for WhatsApp")
         before = html
         html = _YEAR.sub(lambda m: m.group(1) + str(year), html)
         if html != before:
@@ -154,6 +166,46 @@ def autofix(
         out.append(SiteFile(path=ROBOTS, content=ROBOTS_TEXT, encoding="utf8"))
         notes.append("added robots.txt")
     return out, list(dict.fromkeys(notes))
+
+
+_A_TAG = re.compile(r"""<a\b(?:[^>"']|"[^"]*"|'[^']*')*>""", re.I)
+_ARIA_CURRENT = re.compile(r"""\s+aria-current(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""", re.I)
+_CLASS = re.compile(r"""(\bclass\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
+# Each colour word with the endings it may take, and no more: "vert" is in "advertising", "green" in
+# "greengrocer", سبزی is vegetables, зелень and կանաչի are herbs.
+_WA_WORD = r"(?<![^\W\d_])(?:whats\s?app|واتس\s?[اآ]?[پب]|ватс\s?ап\w*|вотс\s?ап\w*|վոթսափ|վատսափ)"
+_GREEN_WORD = (r"(?<![^\W\d_])(?:(?:green(?:ish)?|brand(?:ed)?\s+colou?rs?|verdes?|vert(?:e|es|s)?|grün(?:e[mnrs]?)?|"
+               r"yeşil|سبز(?:\s?رنگ)?|зел[её]н(?:ый|ая|ое|ые|ого|ой|ому|ую|ым|ыми|ых|ом)|կանաչ(?:ը|ագույն\w*)?)(?!\w)|"
+               r"رنگ\s+(?:برند|سازمانی)|(?:و|ب|لل)?(?:ال)?(?:[أا]خضر|خضراء)(?!\w)|фирменн\w+\s+цвет)")
+_ASKS_GREEN = re.compile(rf"{_WA_WORD}[^.!?\n]{{0,40}}?{_GREEN_WORD}|{_GREEN_WORD}[^.!?\n]{{0,40}}?{_WA_WORD}", re.I)
+
+
+def asks_whatsapp_green(text: str) -> bool:
+    """True if the person's words ask for WhatsApp's green: WhatsApp and "green" (or "brand colour")
+    named within 40 characters of each other, in one sentence. A green bakery theme is not that."""
+    return bool(_ASKS_GREEN.search(re.sub("[ً-ْ]", "", text or "").replace("‌", " ")))
+
+
+def unmark_anchors(html: str) -> str:
+    """aria-current off every link to a part of a page (href with "#"): only a link to a page can be current."""
+    def fix(m: re.Match) -> str:
+        href = _HREF.search(m.group(0))
+        return _ARIA_CURRENT.sub("", m.group(0)) if href and "#" in href.group(2) else m.group(0)
+
+    return _A_TAG.sub(fix, html)
+
+
+def plain_whatsapp_button(html: str) -> str:
+    def fix(m: re.Match) -> str:
+        names = m.group(3).split()
+        if "button--whatsapp-green" not in names:
+            return m.group(0)
+        names = [n for n in names if n != "button--whatsapp-green"]
+        if "button" not in names:
+            names.insert(0, "button")
+        return f"{m.group(1)}{m.group(2)}{' '.join(names)}{m.group(2)}"
+
+    return _CLASS.sub(fix, html)
 
 
 def link_brand(html: str, page: str) -> str:

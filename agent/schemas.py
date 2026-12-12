@@ -49,6 +49,10 @@ class MasterPlan(BaseModel):
         default_factory=list,
         description="Up to 3 short English stock-photo searches for a new site without the person's own photos",
     )
+    useful_details: list[str] = Field(
+        default_factory=list,
+        description="Which of person, address, hours, prices, reviews, experience a page like this would gain from",
+    )
     request_language: str = Field(
         default="",
         description="ISO 639-1 code of the language the person wrote their request in (e.g. fa, es, de, ja)",

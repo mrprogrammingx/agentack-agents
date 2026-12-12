@@ -72,7 +72,7 @@ def test_a_whatsapp_button_is_the_accent_button_and_the_green_is_opt_in():
     assert "#25d366" not in css.lower() and "#25d366" not in PROMPT.lower().replace("`#25d366`", "")
     assert re.search(r"\.button--whatsapp-green \{[^}]*var\(--whatsapp\)", css)
     assert "class=\"button\" href=\"https://wa.me/NUMBER\"><span class=\"icon\" data-icon=\"chat\">" in PROMPT
-    assert "only if the person's request asks for it" in PROMPT and "button--whatsapp-green" in PROMPT
+    assert "unless the person's own words ask for that green" in PROMPT and "button--whatsapp-green" in PROMPT
     assert "Never write a green" in PROMPT and "`styles.css`" in PROMPT
     # The default WhatsApp button has no colour of its own: it is a plain .button.
     assert ".button--whatsapp {" not in css

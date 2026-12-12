@@ -403,6 +403,105 @@ class _Scan(HTMLParser):
                 el["filled"] = True
 
 
+# Claims a page may make only if the person made them: kind -> wordings (en, fa, ar, ru, hy). Deliberately
+# phrases, not bare words ("feel free", "gluten-free"); the Reviewer covers other wordings and languages.
+# A wording is bounded as its script needs: a stem alone is inside ordinary words (بی درد in بی دردسر).
+_L = r"(?<![^\W\d_])"  # no letter before (a digit may touch: ۱۰سال)
+_E = r"(?!\w)"  # the word ends here
+_AR = _L + r"و?ب?(?:ال)?"  # Arabic writes "and", "with" and "the" onto the word
+_CLAIMS = {
+    "years of experience": (
+        r"\byears?(?:'|’)? (?:of )?experience|\bdecades of experience|\byears in (?:business|practice)\b",
+        _L + r"سال(?: ?ها(?:ی)?)? ?(?:تجربه|سابقه)", r"تجربه چندین ساله", r"سنوات (?:من )?(?:الخبرة|خبرة)",
+        _L + r"лет опыта", r"многолетн\w+ опыт", r"(?:տարվա|տարիների) փորձ(?:ը|ն|ով|ի|առությ\w+)?" + _E),
+    "certificates": (
+        r"\bcertified\b|\bcertificat(?:e[sd]?|ions?)\b|\baccredit(?:ed|ation)\b|\blicensed\b",
+        _L + r"گواهینامه", _L + r"دارای مجوز",
+        # مرخص and معتمد alone are Persian for "on leave / discharged" and "trusted": the Arabic forms only.
+        _L + r"(?:ال(?:مرخص|معتمد)(?:ة|ون|ین)?|(?:مرخص|معتمد)(?:ة|ون)|(?:مرخص|معتمد)(?= (?:من|لدى)))" + _E,
+        r"(?<=طبیب )(?:مرخص|معتمد)" + _E,
+        _L + r"(?:сертифи|лицензи)\w+", _L + r"(?:սերտիֆ|լիցենզ)\w+"),
+    "standards": (
+        r"\binternational(?:ly)? (?:recognized )?standards?\b|\bworld[- ]class\b",
+        _L + r"استاندارد(?:های)? ?(?:بین ?المللی|جهانی|روز دنیا)", r"المعایی?ر (?:الدولیة|العالمیة)",
+        _L + r"международн\w+ стандарт\w*", r"միջազգային (?:չափանիշ|ստանդարտ)\w*"),
+    "something free": (
+        # not "toll-free quote" or "gluten-free delivery"
+        r"(?<![\w-])free (?:consultation|check-?up|estimate|quote|visit|delivery|trial|assessment)s?\b",
+        r"\bfor free\b|\bfree of charge\b", _L + r"رایگان(?:ی)?" + _E,
+        _AR + r"مجان(?:ا|ی|یة|یه)" + _E,  # not مجانین
+        _L + r"бесплатн\w+", _L + r"անվճար(?!ունակ)"),  # անվճարունակ is "insolvent"
+    "painless": (
+        r"\bpainless(?:ly)?\b|\bpain[- ]free\b",
+        _L + r"(?:بدون|بی) ?درد(?:ی|انه)?(?! ?سر)" + _E,  # دردسر is "trouble", not pain
+        r"بدون [أا]لم(?:ا)?" + _E,
+        _L + r"безболезненн?\w*", _L + r"без боли" + _E,
+        # անցավ alone is also "passed": only before a treatment, or in words that mean nothing else.
+        r"(?<!\w)անցավ (?:կերպով|բուժ|միջամտ|հեռաց|պրոցեդուր|ընթացակարգ|սպիտակեց|ներարկ|անզգայաց)",
+        r"(?<!\w)(?:առանց ցավի|ցավազուրկ)" + _E),
+    "a guarantee": (
+        r"\bguarantee[ds]?\b", _L + r"(?:تضمین|ضمانت)", r"\bضمان\b", _L + r"гаранти\w+", _L + r"երաշխ\w+"),
+    "awards": (
+        r"\bawards\b|\baward[- ]winning\b|\ban award\b",
+        _L + r"برنده (?:ی )?جایزه", _L + r"جایزه", _AR + r"جائزة" + _E,
+        _L + r"(?:наград|лауреат)\w*", _L + r"մրցանակ\w*"),
+}
+# Words that hold a claim's wording and claim nothing about the business.
+_NOT_CLAIMS = (
+    r"\b(?:gift|ssl(?:/tls)?|tls|security|birth|death|marriage) certificat\w+", r"\blicensed under\b",
+    r"گواهینامه(?:ی)? (?:رانندگی|ssl)", r"(?:подарочн\w+ |ssl[- ])сертификат\w*", r"сертификат\w* ssl",
+    r"(?:նվեր(?:ի)?|ssl)[- ]սերտիֆիկատ\w*",
+)
+
+
+def _arabic(pattern: str) -> str:
+    return pattern.replace("ي", "ی").replace("ك", "ک")
+
+
+_CLAIMS = {kind: re.compile(_arabic("|".join(f"(?:{p})" for p in ps)), re.I) for kind, ps in _CLAIMS.items()}
+_NOT_CLAIMS = re.compile(_arabic("|".join(_NOT_CLAIMS)), re.I)
+_MARKS = re.compile("[ً-ْٰ]")  # Arabic vowel marks: مرخّص, مجاناً
+_META = re.compile(r"""<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*>""", re.I)
+_CONTENT = re.compile(r"""\bcontent\s*=\s*(["'])(.*?)\1""", re.I | re.S)
+
+
+def plain(text: str) -> str:
+    """Text for matching words: no half-spaces or vowel marks, Arabic ي/ك as Persian ی/ک, single spaces."""
+    return " ".join(_arabic(_MARKS.sub("", text).replace("\u200c", " ")).split())
+
+
+def page_text(html: str) -> str:
+    """What a page says: its text, title, alt texts and description."""
+    scan = _Scan()
+    scan.feed(html)
+    scan.close()
+    meta = [m.group(2) for tag in _META.findall(html) for m in _CONTENT.finditer(tag)]
+    return plain(" ".join([scan.text, *meta]))
+
+
+def claim(kind: str, text: str) -> str | None:
+    """The words in `text` (already plain()) that make this claim, or None."""
+    m = _CLAIMS[kind].search(_NOT_CLAIMS.sub(" ", text))
+    return m.group(0) if m else None
+
+
+def unprovided_claims(files: list[SiteFile], given: str, before: dict[str, str] | None = None) -> list[Issue]:
+    """Claims on a page that the person never made. `given`: their words; `before`: the pages as they were
+    (what a page already said on a follow-up is left alone)."""
+    said = plain(" ".join([given, *(page_text(h) for p, h in (before or {}).items() if extension(p) == "html")]))
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or extension(f.path) != "html":
+            continue
+        text = page_text(f.content)
+        for kind in _CLAIMS:
+            if (found := claim(kind, text)) and not claim(kind, said):
+                out.append(Issue(category="quality", path=f.path, detail=(
+                    f'claims {kind} ("{found}"), which the person did not say; remove it or reword it '
+                    "without the claim")))
+    return out
+
+
 def _digits(text: str) -> str:
     return re.sub(r"\D", "", text)
 
