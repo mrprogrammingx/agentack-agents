@@ -51,6 +51,23 @@ class ImageNote:
         return asdict(self)
 
 
+def text_heavy(data: bytes) -> bool:
+    """A title card, poster or screenshot rather than a photo: a few colours cover most of it and it is
+    full of hard edges. Simple on purpose: a poster whose text sits on a photograph is not caught."""
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            small = img.convert("RGB")
+            small.thumbnail((256, 256))
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    pixels = small.width * small.height
+    colours = small.point(lambda v: v & 0xE0).getcolors(pixels) or []
+    flat = sum(sorted((n for n, _ in colours), reverse=True)[:4]) / pixels
+    grey = small.convert("L").tobytes()
+    edges = sum(abs(grey[i] - grey[i - 1]) > 60 for i in range(1, pixels) if i % small.width) / pixels
+    return flat >= 0.65 and edges >= 0.015
+
+
 def sniff(data: bytes) -> str | None:
     """The real type from the first bytes: png, jpeg, webp, or None."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):

@@ -216,6 +216,9 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 .section--dark .icon { background: color-mix(in srgb, var(--on-dark) 14%, transparent); color: var(--on-dark); }
 /* An icon inside a button is a plain inline glyph, never the boxed tile: no background, centred with the words. */
 .button .icon, .section--dark .button .icon { display: inline-flex; align-items: center; justify-content: center; width: 1.25em; height: 1.25em; padding: 0; margin: 0; border-radius: 0; background: none; color: currentColor; box-shadow: none; flex: none; }
+/* A phone number or contact line in the first screen: a plain inline icon, not a tile. */
+:is(.hero-phone, .hero__phone, .hero p, .hero a:not(.button)) > .icon { display: inline-flex; width: 1.15em; height: 1.15em; margin: 0 .35em; padding: 0; border-radius: 0; background: none; color: currentColor; box-shadow: none; vertical-align: -.2em; }
+:is(.hero-phone, .hero__phone, .hero p, .hero a:not(.button)) > .icon svg { width: 100%; height: 100%; }
 .button .icon svg, .button > svg { width: 1.25em; height: 1.25em; margin: 0; flex: none; }
 .feature-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
 .feature-list li { display: flex; gap: var(--space-2); align-items: flex-start; }

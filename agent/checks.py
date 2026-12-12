@@ -178,6 +178,79 @@ def check_site(
     return issues
 
 
+# Elements a whole page closes: one left open means the file stops part-way.
+_MUST_CLOSE = ("html", "body", "header", "nav", "main", "section", "article", "aside", "div", "footer", "ul", "ol")
+_CSS_TOKEN = re.compile(r"""/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|/\*|["']|[{}]""", re.S)
+_CUT_ADVICE = (
+    "; write the whole file again, to its end. In visible text write quotation marks as “ ” or « », never a "
+    'straight " (a straight quote there can end the file early)'
+)
+
+
+class _Open(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.open = dict.fromkeys(_MUST_CLOSE, 0)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.open:
+            self.open[tag] += 1
+
+    def handle_endtag(self, tag):
+        if tag in self.open:
+            self.open[tag] -= 1
+
+
+def _cut_html(text: str) -> str | None:
+    end = re.sub(r"(?:\s|<!--(?:(?!-->).)*-->)+\Z", "", text, flags=re.S)
+    if not end.lower().endswith("</html>"):
+        tail = " ".join(end[-60:].split())
+        return f'the page is cut off: it does not end with </html> (it ends "...{tail}")'
+    scan = _Open()
+    scan.feed(text)
+    scan.close()
+    left = [f"<{tag}>" for tag, n in scan.open.items() if n > 0]
+    return f"the page is incomplete: {', '.join(left)} is never closed" if left else None
+
+
+def _cut_css(text: str) -> str | None:
+    depth = 0
+    for m in _CSS_TOKEN.finditer(text):
+        token = m.group(0)
+        if token in ('/*', '"', "'"):
+            return "the stylesheet is cut off: a comment or string never ends"
+        depth += {"{": 1, "}": -1}.get(token, 0)
+    rest = re.sub(r"/\*.*?\*/", "", text, flags=re.S).rstrip()
+    if depth > 0 or (rest and rest[-1] not in "};"):
+        return "the stylesheet is cut off in the middle of a rule"
+    return None
+
+
+def incomplete(files: list[SiteFile]) -> list[Issue]:
+    """Files that stop part-way: they block publishing. Run on the files as the Builder returned them,
+    before any fix in code could close what was left open."""
+    out: list[Issue] = []
+    for f in files:
+        if f.encoding != "utf8":
+            continue
+        ext = extension(f.path)
+        detail = None
+        if ext == "html":
+            detail = _cut_html(f.content)
+            if detail is None:
+                scan = _HTMLScan()
+                scan.feed(f.content)
+                scan.close()
+                detail = next((f"a script in the page is cut off: {p}" for p in map(jsscan.problem, scan.scripts) if p), None)
+        elif ext == "css":
+            detail = _cut_css(f.content)
+        elif ext == "js" and (problem := jsscan.problem(f.content)):
+            detail = f"the script is cut off or does not parse: {problem}"
+        if detail:
+            out.append(Issue(category="broken", path=f.path, detail=detail + _CUT_ADVICE))
+    return out
+
+
 def path_problem(path: str, extensions=ALLOWED_EXTENSIONS) -> str | None:
     if not path:
         return "empty file path"

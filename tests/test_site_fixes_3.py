@@ -8,7 +8,7 @@ from collections import defaultdict
 
 import pytest
 
-from agent import action_bar, autofix, details, quality, render
+from agent import action_bar, autofix, checks, details, images, llm as llm_mod, quality, render
 from agent.agents import builder
 from agent.pipeline import Models, base_css, run_pipeline
 from agent.schemas import MasterPlan, Review, SiteFile, SiteFiles
@@ -383,3 +383,158 @@ def test_real_hero_text_is_readable_and_the_photo_still_shows(real_browser, widt
 def test_real_hero_page_passes_the_drawn_check(real_browser):
     found = render.check_pages([f("index.html", HERO), base_css(), photo((200, 220, 230))])
     assert [i.detail for i in found if "photo" in i.detail or "hard to read" in i.detail] == []
+
+
+# ---- files cut part-way ----------------------------------------------------------------------------
+
+# The published page that was cut: mid-sentence, inside a <p>.
+CUT = fa_page("<section><div><p>Hit any ").split("</p>")[0].split("</main>")[0].split("</body>")[0]
+
+
+@pytest.mark.parametrize("path, content", [
+    ("index.html", CUT),
+    ("index.html", fa_page("<p>x</p>").replace("</main>", "")),
+    ("index.html", fa_page("<section><div><p>x</p></section>")),
+    ("index.html", fa_page("<p>x</p>").replace("</html>", "")),
+    ("index.html", fa_page("<script>function a() { if (1) {</script>")),
+    ("styles.css", ".a { color: red; }\n.b { color:"),
+    ("styles.css", "@media (max-width: 640px) { .a { color: red; }"),
+    ("styles.css", ".a { color: red; }\n/* note"),
+    ("styles.css", ".a { color: red; }\n.b"),
+    ("script.js", "document.querySelector('a').addEventListener('click', () => {"),
+])
+def test_a_cut_file_blocks(path, content):
+    found = checks.incomplete([f(path, content)])
+    assert [(i.category, i.path) for i in found] == [(quality.BROKEN, path)]
+
+
+@pytest.mark.parametrize("path, content", [
+    ("index.html", fa_page("<p>one<p>two <!-- <div> -->") + "\n<!-- end -->\n"),
+    ("styles.css", "@import url('x.css');\n.a::after { content: '{'; } /* } { */\n"),
+    ("styles.css", ""),
+    ("base.css", base_css().content),
+    ("script.js", "const a = () => { return `x${1}`; };\n"),
+])
+def test_a_whole_file_passes(path, content):
+    assert checks.incomplete([f(path, content)]) == []
+
+
+def test_a_cut_page_is_never_published():
+    cut = (SiteFiles, {"files": [{"path": "index.html", "content": CUT, "encoding": "utf8"}], "summary": "x"})
+    agentack = FakeAgenTack()
+    llm = FakeLLM([(MasterPlan, FA_PLAN), cut, cut, cut, (Review, review())])
+    events = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=agentack.client(), models=MODELS))
+    assert events[-1].type == "failed" and events[-1].data["code"] == "broken_layout"
+    assert not any(e.type == "published" for e in events)
+    assert "does not end with </html>" in llm.calls[2].prompt
+
+
+def test_a_cut_page_is_fixed_and_then_published():
+    llm = FakeLLM([(MasterPlan, FA_PLAN), (SiteFiles, {"files": [{"path": "index.html", "content": CUT,
+                   "encoding": "utf8"}], "summary": "x"}), (SiteFiles, built("<p>x</p>")), (Review, review())])
+    events = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=FakeAgenTack().client(), models=MODELS))
+    assert events[-1].type == "published"
+
+
+def test_an_unescaped_quote_is_invalid_json_unless_the_string_is_closed_there():
+    """Why a cut page can be a valid reply: held to the schema, a model that writes a straight quote has
+    ended the string and can only go on to the next field."""
+    with pytest.raises(ValueError):
+        llm_mod._parse('{"files": [{"path": "index.html", "content": "<p>Hit any "Start"</p>"}]}', SiteFiles)
+    got = llm_mod._parse('{"files": [{"path": "index.html", "content": "<p>Hit any ", "encoding": "utf8"}]}', SiteFiles)
+    assert got["files"][0]["content"] == "<p>Hit any "
+
+
+# ---- a picture that is mostly text ------------------------------------------------------------------
+
+def png(image) -> bytes:
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+def title_card() -> bytes:
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (1600, 900), (20, 30, 90))
+    draw = ImageDraw.Draw(image)
+    for y in (120, 340, 560):
+        draw.text((100, y), "GRAND OPENING SALE", fill=(255, 255, 255), font=ImageFont.load_default(size=130))
+    return png(image)
+
+
+def scene() -> bytes:
+    from PIL import Image
+
+    noise = Image.effect_noise((800, 500), 40)
+    gradient = Image.linear_gradient("L").resize((800, 500))
+    return png(Image.merge("RGB", (gradient, noise, gradient.rotate(180))))
+
+
+def test_a_title_card_is_text_heavy_and_a_photo_is_not():
+    from PIL import Image
+
+    assert images.text_heavy(title_card())
+    assert not images.text_heavy(scene())
+    assert not images.text_heavy(png(Image.new("RGB", (800, 500), (200, 220, 230))))
+    assert not images.text_heavy(b"not an image")
+
+
+@pytest.mark.parametrize("path, content", [
+    ("index.html", '<section class="hero hero--photo"><img class="hero__bg" src="images/card.webp"></section>'),
+    ("index.html", '<section class="hero" style="background-image:url(images/card.webp)"></section>'),
+    ("styles.css", ".hero { background: url('images/card.webp') center; }"),
+])
+def test_a_text_picture_behind_the_hero_is_blocked(path, content):
+    found = quality.text_heroes([f(path, content)], {"images/card.webp"})
+    assert [i.category for i in found] == [quality.BROKEN]
+
+
+def test_a_text_picture_beside_the_text_is_fine():
+    page = ('<section class="hero hero--split"><div class="container"><div class="hero__media">'
+            '<img src="images/card.webp"></div></div></section>')
+    assert quality.text_heroes([f("index.html", page)], {"images/card.webp"}) == []
+
+
+# ---- products nobody named, and the hero phone line -------------------------------------------------
+
+def test_the_prompts_forbid_invented_products():
+    from agent.agents import planner, reviewer
+
+    assert "no product, model or menu item names" in builder.PROMPT
+    assert "Never invent products" in planner.PROMPT
+    assert "named product, model or menu item" in reviewer.PROMPT
+
+
+def test_real_a_hero_phone_icon_is_plain(real_browser):
+    from playwright.sync_api import sync_playwright
+
+    icon = '<span class="icon"><svg viewBox="0 0 24 24"></svg></span>'
+    html = fa_page(f'<section class="hero"><div class="container"><a class="hero-phone" href="tel:+1">{icon}1</a>'
+                   f'</div></section><section class="section"><div class="card">{icon}</div></section>')
+    with sync_playwright() as p:
+        browser = p.chromium.launch(args=render.BROWSER_ARGS)
+        try:
+            page = browser.new_page()
+            page.route("**/*", lambda r: r.abort())
+            page.set_content(html.replace("</head>", f"<style>{base_css().content}</style></head>"))
+            got = page.evaluate("[...document.querySelectorAll('.icon')].map(e => [getComputedStyle(e).backgroundColor,"
+                                " e.getBoundingClientRect().width])")
+        finally:
+            browser.close()
+    assert got[0][0] == "rgba(0, 0, 0, 0)" and got[0][1] < 24
+    assert got[1][1] == 48  # a card's icon is still a tile
+
+
+def test_a_title_card_behind_the_hero_goes_back_to_the_builder():
+    card = SiteFile(path="images/card.webp", content=base64.b64encode(title_card()).decode(), encoding="base64")
+    note = images.ImageNote(path=card.path, width=1600, height=900, bytes=1000, role="photo")
+    hero = '<section class="hero hero--photo"><img class="hero__bg" src="images/card.webp" alt=""></section>'
+    beside = ('<section class="hero hero--split"><div class="container"><div class="hero__media">'
+              '<img src="images/card.webp" alt=""></div></div></section>')
+    llm = FakeLLM([(MasterPlan, FA_PLAN), (SiteFiles, built(hero)), (SiteFiles, built(beside)), (Review, review())])
+    events = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=FakeAgenTack().client(), models=MODELS,
+                               images=[(card, note)]))
+    assert events[-1].type == "published"
+    assert "never a hero background" in llm.calls[1].prompt
+    assert "is a hero background" in llm.calls[2].prompt
