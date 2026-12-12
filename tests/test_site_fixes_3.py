@@ -205,7 +205,7 @@ def test_at_most_five_and_nothing_when_nothing_suits():
 
 def test_the_line_is_in_the_pages_language():
     assert details.line(["person", "hours"], "fa") == (
-        "جزئیاتی که می‌توانید اضافه کنید: نام و عنوان دکتر یا مسئول، ساعات کاری. در پیام بعدی بفرستید تا صفحه به‌روز شود.")
+        "جزئیاتی که می‌توانید اضافه کنید: نام و سمت، ساعات کاری. در پیام بعدی بفرستید تا صفحه به‌روز شود.")
     assert details.line(["hours"], "en-US").startswith("Details you can add: opening hours.")
     assert details.line(["hours"], "ja") == "" and details.line([], "fa") == ""
 

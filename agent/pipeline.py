@@ -6,7 +6,6 @@ A `preview` without "url" carries the round's files: the service stores them as 
 and fills in the URL. Agents never publish; the URL comes only from AgenTack's response.
 """
 
-import base64
 import logging
 import queue
 import re
@@ -18,10 +17,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 from agent import autofix, checks, details, i18n, quality, render, structure
+from agent.questions import about_the_questions
 from agent.agents import builder, planner, reviewer
 from agent.design import styles
 from agent.events import clip, clip_list
-from agent.images import text_heavy
 from agent.llm import FallbackLLM, LLMClient, LLMError
 from agent.stock import photo_checker
 from agent.publisher import AgenTackClient, AgenTackError
@@ -206,7 +205,7 @@ def _run(
     plan = plan.model_copy(update={"style": styles.choose(plan.style, request, current_style)})
     restyle = follow_up and plan.style != current_style
     if not follow_up:
-        plan = structure.scrub_plan(plan, "\n".join([request, *(a["answer"] for a in answers or [])]))
+        plan = structure.scrub_plan(plan, "\n".join([request, *(a["answer"] for a in _answers(answers))]))
     if before_build is not None and (code := before_build()):
         yield Event("failed", {"code": code})
         return
@@ -231,11 +230,7 @@ def _run(
     # sites are theirs, so only the static checks look at those.
     ours = any(f.path == autofix.BASE_CSS for f in carry)
     before = {f.path: f.content for f in current_files or [] if f.encoding == "utf8"}
-    heavy = {
-        f.path for f in carry
-        if f.encoding == "base64" and not quality.is_logo_path(f.path)
-        and not f.path.startswith("images/stock-") and text_heavy(base64.b64decode(f.content))
-    }
+    heavy = quality.heavy_images(carry)
     notes = [replace(n, role=f"{n.role} with large text: never a hero background") if n.path in heavy
              and n.role.strip().lower() != "logo" else n for n in notes]
 
@@ -266,7 +261,7 @@ def _run(
     uploaded = {f.path for f in carry}
     allowed_urls = frozenset(re.findall(r"https://[^\s\"'<>)]+", request))
     # What the person wrote, answers included: the facts a new site may state (numbers, addresses).
-    given = "\n".join([request, *(a["answer"] for a in answers or [] if a.get("own"))])
+    given = "\n".join([request, *(a["answer"] for a in _answers(answers) if a.get("own"))])
     # WhatsApp's green: only if asked for, now or (a follow-up) before, when the site already has it.
     green = autofix.asks_whatsapp_green(given) or any(
         "button--whatsapp-green" in html for path, html in before.items() if checks.extension(path) == "html"
@@ -317,6 +312,7 @@ def _run(
         files, fixed = autofix.autofix(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules, whatsapp_green=green,
+            heavy=heavy,
         )
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
@@ -419,9 +415,11 @@ def _run(
                 continue
             raise
 
-        add = details.line(details.missing(plan.useful_details, chosen.files, given), plan.language) if ours else ""
+        # The closing message is in the person's language, which may differ from the site's.
+        talk = plan.request_language or plan.language
+        add = details.line(details.missing(plan.useful_details, chosen.files, given), talk) if ours else ""
         if left_out:
-            add = " ".join(filter(None, [structure.ask_for_work(plan.language), add]))
+            add = " ".join(filter(None, [structure.ask_for_work(talk), add]))
         yield Event("summary", summary_event(
             chosen.built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add,
         ))
@@ -432,6 +430,11 @@ def _run(
             files=chosen.files,
         )
         return
+
+
+def _answers(answers: list[dict] | None) -> list[dict]:
+    """The answers that are answers: words about the questions themselves ("ask in English") are no fact."""
+    return [a for a in answers or [] if not (a.get("own") and about_the_questions(a["answer"]))]
 
 
 def base_css(style: str = "") -> SiteFile:
@@ -494,10 +497,10 @@ def summary_event(
     made_up = []
     for m in built.made_up:
         what, value = clip(m.what, 60), clip(m.value, 200)
-        if what and value:
+        if what and value and not technical(f"{what} {value}"):
             made_up.append({"what": what, "value": value})
     made_up = made_up[:30]
-    text = clip(built.summary, 400)
+    text = clip(plain_words(built.summary), 400)
     if not text:
         pages = [f.path for f in files if f.path.endswith(".html")]
         text = clip(f"{plan.site_name or 'Your site'}: {len(pages)} page{'s' if len(pages) != 1 else ''}.", 400)
@@ -508,7 +511,7 @@ def summary_event(
     suggestions = []
     for s in built.suggestions:
         label, message = clip(s.label, 40), clip(s.message, 200)
-        if label and message:
+        if label and message and not technical(f"{label} {message}"):
             suggestions.append({"label": label, "message": message})
     if made_up and not suggestions:
         kinds = list(dict.fromkeys(m["what"] for m in made_up))[:5]
@@ -519,6 +522,36 @@ def summary_event(
         # Real photos make the biggest difference: ask for them right after the most useful follow-up.
         suggestions.insert(min(1, len(suggestions)), dict(OWN_PHOTOS))
     return {"text": text, "made_up": made_up, "suggestions": suggestions[:3]}
+
+
+# What a shop owner should never read in a message: colour codes, contrast ratios, CSS and file names. These
+# come from the fix rounds (the drawn check tells the Builder "#8c3e28 on #fff, contrast 3.9:1 where 4.5:1 is
+# needed"), and the Builder's summary repeats them.
+# Six hex digits with a digit among them ("#8c3e28") are always a colour code; any other #hex only beside a
+# colour word (hashtags such as "#cafe" or "#decade" have no digits); rgb() and hsl() always are.
+_HEX6 = r"#(?=[0-9a-f]{0,5}\d)[0-9a-f]{6}(?![\w-])"
+_HEX = r"#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])"
+_COLOUR_WORD = r"(?:colou?rs?|background|رنگ\w*|цвет\w*|գույն\w*)"
+_TECHNICAL = re.compile(
+    rf"{_HEX6}|{_COLOUR_WORD}[^.!?\n]{{0,40}}{_HEX}|{_HEX}[^.!?\n]{{0,40}}{_COLOUR_WORD}|"
+    r"(?<![\d:])(?:\d+[.,٫]\d+|[2-9]|1\d)\s?:\s?1(?![\d:])|\b(?:rgba?|hsla?|var)\(|"
+    r"\b[\w-]+\.(?:css|html?|js|json|svg|webp|png|jpe?g|avif|gif|txt|xml)\b|"
+    r"\b(?:css|stylesheet|selector|font-size|line-height|z-index|object-fit|aspect-ratio|padding|"
+    r"flexbox|media quer(?:y|ies)|aria-[a-z]+|alt text|contrast ratio|wcag|\d+\s?px)\b|:root|<[a-z]+[\s>]",
+    re.IGNORECASE,
+)
+_SENTENCE_END = re.compile(r"(?<=[.!?؟。։۔])\s+|\n+")
+
+
+def technical(text: str) -> bool:
+    """True if `text` holds a colour code (beside a colour word), a contrast ratio, CSS words or a file name."""
+    return bool(_TECHNICAL.search(text or ""))
+
+
+def plain_words(text: str) -> str:
+    """`text` without its technical sentences (see `technical`): what the site has, in the person's words."""
+    kept = [s.strip() for s in _SENTENCE_END.split(text or "") if s.strip() and not technical(s)]
+    return " ".join(kept)
 
 
 _RENAME_PATTERNS = [

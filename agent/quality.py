@@ -12,6 +12,8 @@ Problems come back as Issues (category "quality", or "broken") that go to the Bu
 the code checks. A site that still has a "broken" issue after the last round is not published.
 """
 
+import base64
+import binascii
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -20,6 +22,7 @@ from pathlib import Path
 
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design.icons import ICONS
+from agent.images import text_heavy
 from agent.schemas import Issue, SiteFile
 
 BASE_CSS = "base.css"
@@ -286,6 +289,22 @@ _PHOTO_EXTENSIONS = {"webp", "jpg", "jpeg", "png", "avif", "gif"}
 _HERO_OPEN = re.compile(r"""<(?:section|header|div)\b[^>]*\bclass\s*=\s*["'][^"']*\bhero\b[^"']*["'][^>]*>""", re.I)
 _URL = re.compile(r"""url\(\s*["']?([^"')]+)""", re.I)
 _SECTION_EDGE = re.compile(r"</section>|<section\b", re.I)
+
+
+def heavy_images(files: list[SiteFile]) -> set[str]:
+    """The pictures that are mostly text (a title card, poster or screenshot; agent/images.text_heavy): the
+    person's own, never a logo or a stock photo. Cropping one cuts its words, so it is shown whole."""
+    out = set()
+    for f in files:
+        if f.encoding != "base64" or is_logo_path(f.path) or f.path.startswith("images/stock-"):
+            continue
+        try:
+            data = base64.b64decode(f.content)
+        except (ValueError, binascii.Error):
+            continue
+        if text_heavy(data):
+            out.add(f.path)
+    return out
 
 
 def text_heroes(files: list[SiteFile], heavy: set[str]) -> list[Issue]:
