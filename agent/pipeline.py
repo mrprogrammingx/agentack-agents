@@ -6,6 +6,7 @@ A `preview` without "url" carries the round's files: the service stores them as 
 and fills in the URL. Agents never publish; the URL comes only from AgenTack's response.
 """
 
+import base64
 import logging
 import queue
 import re
@@ -15,11 +16,12 @@ import unicodedata
 from pathlib import Path
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from agent import autofix, checks, details, i18n, quality, render
 from agent.agents import builder, planner, reviewer
 from agent.events import clip, clip_list
+from agent.images import text_heavy
 from agent.llm import FallbackLLM, LLMClient, LLMError
 from agent.stock import photo_checker
 from agent.publisher import AgenTackClient, AgenTackError
@@ -220,6 +222,13 @@ def _run(
     # sites are theirs, so only the static checks look at those.
     ours = any(f.path == autofix.BASE_CSS for f in carry)
     before = {f.path: f.content for f in current_files or [] if f.encoding == "utf8"}
+    heavy = {
+        f.path for f in carry
+        if f.encoding == "base64" and not quality.is_logo_path(f.path)
+        and not f.path.startswith("images/stock-") and text_heavy(base64.b64decode(f.content))
+    }
+    notes = [replace(n, role=f"{n.role} with large text: never a hero background") if n.path in heavy
+             and n.role.strip().lower() != "logo" else n for n in notes]
 
     def drawn_issues(attempt: "_Attempt") -> list[Issue]:
         """The drawn-page check for the pages this build changed (all of them on a new site)."""
@@ -305,7 +314,10 @@ def _run(
         yield Event("preview", {"round": rounds}, files=files)
 
         yield Event("checking")
-        found = checks.check_site(files, limits, allowed_urls)
+        # As the Builder wrote them: a fix in code must never hide that a file stops part-way.
+        found = checks.incomplete([f for f in built.files if f.path not in carry_paths])
+        found += checks.check_site(files, limits, allowed_urls)
+        found += quality.text_heroes(files, heavy)
         found += [
             i for i in quality.check_quality(
                 files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before,

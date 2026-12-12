@@ -284,7 +284,35 @@ def _unstyled(page: str, scan: "_Scan", css: str, site_has_base: bool, before: d
 
 _PHOTO_EXTENSIONS = {"webp", "jpg", "jpeg", "png", "avif", "gif"}
 _HERO_OPEN = re.compile(r"""<(?:section|header|div)\b[^>]*\bclass\s*=\s*["'][^"']*\bhero\b[^"']*["'][^>]*>""", re.I)
+_URL = re.compile(r"""url\(\s*["']?([^"')]+)""", re.I)
 _SECTION_EDGE = re.compile(r"</section>|<section\b", re.I)
+
+
+def text_heroes(files: list[SiteFile], heavy: set[str]) -> list[Issue]:
+    """A picture that is mostly text used as a hero background: the headline lands on its words."""
+    out = []
+    for f in files:
+        ext = extension(f.path)
+        if not heavy or f.encoding != "utf8" or ext not in ("html", "css"):
+            continue
+        refs: list[str] = []
+        if ext == "html":
+            for m in _HERO_OPEN.finditer(f.content):
+                tag = m.group(0)
+                refs += _URL.findall(tag)
+                end = _SECTION_EDGE.search(f.content, m.end())
+                for img in re.findall(r"<img\b[^>]*>", f.content[m.end(): end.start() if end else None], re.I):
+                    if "hero--photo" in tag or "hero__bg" in img:
+                        refs += re.findall(r"""\bsrc\s*=\s*["']([^"']+)""", img, re.I)
+        for selector, body in re.findall(r"([^{}<>]*)\{([^{}]*)\}", f.content):
+            if "hero" in selector and "hero__media" not in selector:
+                refs += _URL.findall(body)
+        for path in sorted({resolve(f.path, ref) for ref in refs} & heavy):
+            out.append(Issue(category="broken", path=f.path, detail=(
+                f"{path} has large text in it (a title card, poster or screenshot) and is a hero background; "
+                "never put it behind text: use .hero--split with it in .hero__media, or show it in a section, "
+                'whole (style="object-fit: contain")')))
+    return out
 
 
 def _hero_has_picture(html: str) -> bool:
