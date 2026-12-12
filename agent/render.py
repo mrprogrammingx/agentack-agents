@@ -20,6 +20,8 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
   blending any that are see-through (only below BLOCKING_CONTRAST does it block publishing; weaker
   contrast goes back to the Builder as a "quality" issue); text over a photo (an <img> or a background-image) needs a shade
   between them, a background colour or gradient at least OVERLAY_ALPHA opaque (MAX_CONTRAST per page);
+- a card alone on the last row of a .grid (or a row of .card boxes) of three or more, narrower than the grid
+  (only a "quality" issue: it goes back to the Builder and never blocks publishing);
 - an icon not centred in its .icon box (its centre off by more than OFF_CENTRE of the box);
 - text covered by another element: at points along its lines, a picture or a box with a solid background
   (not an ancestor or child of it, not fixed or sticky like the header or a WhatsApp button) drawn on top;
@@ -259,7 +261,8 @@ def _issues(measured: list[tuple[str, str, dict]]) -> list[Issue]:
     issues: list[Issue] = []
     unreadable: dict[str, int] = {}
     for page, size, data in measured:
-        for detail, category in [*((d, BROKEN) for d in problems(data, size)), *contrast_problems(data)]:
+        for detail, category in [*((d, BROKEN) for d in problems(data, size)), *contrast_problems(data),
+                                 *((d, QUALITY) for d in orphan_problems(data, size))]:
             issue = Issue(category=category, path=page, detail=detail)
             if issue in issues:
                 continue
@@ -272,6 +275,17 @@ def _issues(measured: list[tuple[str, str, dict]]) -> list[Issue]:
 
 
 _UNREADABLE = ("text is hard to read", "text sits on a photo")
+
+
+def orphan_problems(data: dict, size: str) -> list[str]:
+    """Cards left alone on a row: untidy, not broken, so it never blocks publishing (9, 10 or 13 cards
+    may have no tidy layout the Builder finds)."""
+    return [
+        f"one card sits alone on the last row of {g['where']} ({g['n']} cards) at {size} size ({data['width']} px wide); "
+        "use base.css's .grid with no columns, display or gap of your own (it balances 3 to 8 cards), or change "
+        "the number of cards"
+        for g in data.get("orphans", [])
+    ]
 
 
 def problems(data: dict, size: str) -> list[str]:
@@ -1115,6 +1129,26 @@ _MEASURE = """
       if (a.left + a.width / 2 < b.left + b.width / 2) {
         out.faq_rows.push({ where: label(row), text: kids[words].textContent.trim().replace(/\\s+/g, ' ').slice(0, 40) });
       }
+    }
+  }
+  // A card alone on the last row because of the column count: the rows above hold several, this one holds one
+  // card that does not span the grid.
+  out.orphans = [];
+  for (const g of document.body.querySelectorAll('*')) {
+    if (out.orphans.length >= 3) break;
+    const s = getComputedStyle(g);
+    const rows = /grid/.test(s.display) || (/flex/.test(s.display) && s.flexWrap === 'wrap');
+    if (!rows || !shown(g) || g.closest('nav, footer, header')) continue;
+    const kids = [...g.children].filter((k) => shown(k) && !['absolute', 'fixed'].includes(getComputedStyle(k).position)
+      && k.getBoundingClientRect().height > 0);
+    if (kids.length < 3 || !(g.classList.contains('grid') || kids.every((k) => k.classList.contains('card')))) continue;
+    const boxes = kids.map((k) => k.getBoundingClientRect());
+    const last = Math.max(...boxes.map((b) => b.top));
+    const inLast = boxes.filter((b) => Math.abs(b.top - last) < 8);
+    const first = Math.min(...boxes.map((b) => b.top));
+    if (inLast.length === 1 && boxes.filter((b) => Math.abs(b.top - first) < 8).length > 1
+        && inLast[0].width < 0.8 * g.getBoundingClientRect().width) {
+      out.orphans.push({ where: label(g), n: kids.length });
     }
   }
   // The page's own text colours (base.css tokens), for colours fixed in code (agent/contrast_fix.py).

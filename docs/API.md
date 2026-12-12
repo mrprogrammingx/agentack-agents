@@ -334,7 +334,7 @@ message of the chat.
 
 | Field | Type | Max length | Max items | Required | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `text` | string | 400 | | yes | What the site has, in plain words. |
+| `text` | string | 400 | | yes | What the site has, in plain words. On a site we built it may end with a sentence, in the page's language, naming up to five details still missing that the person can send next. |
 | `made_up` | MadeUp[] | | 30 | yes | Everything the Builder invented (name, address, hours, prices, people, quotes, ...). Empty only when nothing was. |
 | `suggestions` | Suggestion[] | | 3 | yes | Ready follow-up messages, e.g. "Add real shop details". |
 

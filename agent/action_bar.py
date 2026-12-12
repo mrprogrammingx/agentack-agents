@@ -27,13 +27,13 @@ _MAP = re.compile(
     r"2gis\.[a-z]+/|(?:www\.)?mapy\.cz/)",
     re.I,
 )
-# kind -> (icon, label key). WhatsApp and Telegram are names, the same in every language.
+# kind -> (icon, label key). WhatsApp and Telegram are names: Latin unless LABELS says how a script writes them.
 _KINDS = {"whatsapp": ("chat", "WhatsApp"), "telegram": ("chat", "Telegram"), "email": ("mail", "email"),
           "call": ("phone", "call"), "map": ("map-pin", "map")}
 LABELS: dict[str, dict[str, str]] = {
     "en": {"call": "Call", "map": "Map", "email": "Email", "bar": "Quick contact"},
-    "fa": {"call": "تماس", "map": "نقشه", "email": "ایمیل", "bar": "ارتباط سریع"},
-    "ar": {"call": "اتصال", "map": "الخريطة", "email": "بريد", "bar": "تواصل سريع"},
+    "fa": {"call": "تماس", "map": "نقشه", "email": "ایمیل", "bar": "ارتباط سریع", "WhatsApp": "واتساپ", "Telegram": "تلگرام"},
+    "ar": {"call": "اتصال", "map": "الخريطة", "email": "بريد", "bar": "تواصل سريع", "WhatsApp": "واتساب", "Telegram": "تيليجرام"},
     "ru": {"call": "Позвонить", "map": "Карта", "email": "Почта", "bar": "Быстрая связь"},
     "uk": {"call": "Подзвонити", "map": "Мапа", "email": "Пошта", "bar": "Швидкий зв’язок"},
     "hy": {"call": "Զանգել", "map": "Քարտեզ", "email": "Փոստ", "bar": "Արագ կապ"},
@@ -47,9 +47,10 @@ LABELS: dict[str, dict[str, str]] = {
 
 
 def label(key: str, language: str) -> str:
-    """The word for `key` ("call", "map", "email", "bar") in `language`; English when we have none."""
+    """The word for `key` ("call", "map", "email", "bar", "WhatsApp", "Telegram") in `language`;
+    English (or the name itself) when we have none."""
     code = (language or "en").strip().lower().replace("_", "-").split("-")[0]
-    return LABELS.get(code, LABELS["en"]).get(key) or LABELS["en"][key]
+    return LABELS.get(code, LABELS["en"]).get(key) or LABELS["en"].get(key, key)
 
 
 class _Links(HTMLParser):
@@ -58,6 +59,8 @@ class _Links(HTMLParser):
         self.lang = ""
         self.found: dict[str, str] = {}
         self.has_own = False
+        self.wording = ""  # the page's own short words on a WhatsApp link
+        self._wa_text: list[str] | None = None
 
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "").strip() for k, v in attrs}
@@ -82,8 +85,23 @@ class _Links(HTMLParser):
             kind = "telegram"
         elif _MAP.match(href):
             kind = "map"
+        if kind == "whatsapp":
+            self._wa_text = []
         if kind and kind not in self.found:
             self.found[kind] = href
+
+    def handle_data(self, data):
+        if self._wa_text is not None:
+            self._wa_text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag != "a" or self._wa_text is None:
+            return
+        words = " ".join("".join(self._wa_text).split())
+        self._wa_text = None
+        # Only a short label will do: not a phone number, not a sentence.
+        if not self.wording and 0 < len(words) <= 16 and any(c.isalpha() for c in words) and not any(c.isdigit() for c in words):
+            self.wording = words
 
 
 def actions(found: dict[str, str]) -> list[tuple[str, str]]:
@@ -110,7 +128,7 @@ def add_bar(html: str, language: str = "en") -> str:
     parts = []
     for kind, href in items:
         icon, key = _KINDS[kind]
-        text = key if key in ("WhatsApp", "Telegram") else label(key, lang)
+        text = (kind == "whatsapp" and scan.wording) or label(key, lang)
         parts.append(
             f'<a href="{htmllib.escape(href, quote=True)}"><span class="icon" data-icon="{icon}">{icon_svg(icon)}</span>'
             f"<span>{htmllib.escape(text)}</span></a>"

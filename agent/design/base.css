@@ -117,10 +117,14 @@ a:hover { text-decoration-thickness: 2px; }
 .hero h1 { max-width: 16ch; }
 .hero.center h1 { margin-inline: auto; }
 .hero--photo { background: var(--dark); color: var(--on-dark); }
-.hero--photo .hero__bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-/* The shade under the text is fixed: a page can't lighten it, so white text on a photo stays readable. */
-.hero--photo::after { content: ""; position: absolute; inset: 0; opacity: 1 !important; mix-blend-mode: normal !important;
-  background: linear-gradient(90deg, rgba(0,0,0,.72), rgba(0,0,0,.35)) !important; }
+.hero--photo .hero__bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 1 !important; filter: none !important; }
+/* The one shade over the photo, and a fixed one: dark behind the text (white stays 4.5:1 even on a white
+   photo), lighter beyond it so the picture shows. A page's own second shade is switched off: two stacked
+   ones hide the photo. */
+.hero.hero--photo::after { content: "" !important; position: absolute; inset: 0; opacity: 1 !important; mix-blend-mode: normal !important;
+  background: linear-gradient(90deg, rgba(0,0,0,.68) 0%, rgba(0,0,0,.66) 55%, rgba(0,0,0,.4) 100%) !important; }
+.hero.hero--photo::before, .hero--photo > [class*="overlay"], .hero--photo > [class*="shade"] { display: none !important; }
+@media (max-width: 640px) { .hero.hero--photo::after { background: rgba(0,0,0,.66) !important; } }
 .hero--photo h1, .hero--photo .lead, .hero--photo .eyebrow, .hero--photo p { color: var(--on-dark) !important; text-shadow: 0 1px 12px rgba(0,0,0,.45); }
 .hero--photo .container { position: relative; z-index: 1; }
 .hero--photo .lead { color: var(--on-dark-muted); }
@@ -166,6 +170,20 @@ a:hover { text-decoration-thickness: 2px; }
    change --grid-min, not the columns. */
 .grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--grid-min, 16rem)), 1fr)) !important; }
 .grid > * { min-width: 0; }
+/* No card alone on the last row. The column count follows the number of cards: the "switch" below makes a
+   column at least as wide as the widest allowed count needs, so a count that would strand one card is skipped.
+   3: three across or one. 4 and 8: four, two or one. 6: at most three. 5 and 7 are flex rows that fill (3+2,
+   4+3; where only two fit, the odd card takes the whole last row). */
+.grid:has(> :nth-child(3)) { --g: var(--space-3); --min: min(100%, var(--grid-min, 16rem)); gap: var(--g) !important; }
+.grid:has(> :nth-child(3):last-child) {
+  grid-template-columns: repeat(auto-fit, minmax(max(var(--min), clamp((100% - 2 * var(--g)) / 3 - 1px, (3 * var(--grid-min, 16rem) + 2 * var(--g) - 100%) * 999, 100%)), 1fr)) !important; }
+.grid:has(> :nth-child(4):last-child), .grid:has(> :nth-child(8):last-child) {
+  grid-template-columns: repeat(auto-fit, minmax(max(var(--min), clamp((100% - 3 * var(--g)) / 4 - 1px, (4 * var(--grid-min, 16rem) + 3 * var(--g) - 100%) * 999, (100% - var(--g)) / 2 - 1px)), 1fr)) !important; }
+.grid:has(> :nth-child(6):last-child) {
+  grid-template-columns: repeat(auto-fit, minmax(max(var(--min), (100% - 2 * var(--g)) / 3 - 1px), 1fr)) !important; }
+.grid:has(> :nth-child(5):last-child), .grid:has(> :nth-child(7):last-child) { display: flex; flex-wrap: wrap; }
+.grid:has(> :nth-child(5):last-child) > * { flex: 1 1 max(var(--min), (100% - 2 * var(--g)) / 3 - 1px); }
+.grid:has(> :nth-child(7):last-child) > * { flex: 1 1 max(var(--min), (100% - 3 * var(--g)) / 4 - 1px); }
 /* A split is two columns side by side, each in its own space: neither is lifted out of the grid
    (position) or forced wider than its column (min-width: 0), so text wraps instead of running under the picture. */
 .split { display: grid !important; gap: var(--space-4); align-items: center; }
@@ -299,7 +317,7 @@ bdi { color: inherit !important; }
 
 /* Right to left (Persian, Arabic, Urdu): mirror what has a direction, and never space out letters:
    in Arabic script they are joined, and letter-spacing breaks the joins. */
-[dir="rtl"] .hero--photo::after { background: linear-gradient(270deg, rgba(0,0,0,.72), rgba(0,0,0,.35)) !important; }
+@media (min-width: 641px) { [dir="rtl"] .hero.hero--photo::after { background: linear-gradient(270deg, rgba(0,0,0,.68) 0%, rgba(0,0,0,.66) 55%, rgba(0,0,0,.4) 100%) !important; } }
 /* Icons that point somewhere (an arrow, a chevron) point the other way. */
 [dir="rtl"] :is(.icon--arrow, [data-icon^="arrow"], [data-icon*="chevron"]) { transform: scaleX(-1); }
 :is([dir="rtl"], :lang(fa), :lang(ar), :lang(ur)) :is(h1, h2, h3, h4, .eyebrow, .brand, .button, .site-nav a) {

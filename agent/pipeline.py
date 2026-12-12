@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from agent import autofix, checks, i18n, quality, render
+from agent import autofix, checks, details, i18n, quality, render
 from agent.agents import builder, planner, reviewer
 from agent.events import clip, clip_list
 from agent.llm import FallbackLLM, LLMClient, LLMError
@@ -249,6 +249,10 @@ def _run(
     allowed_urls = frozenset(re.findall(r"https://[^\s\"'<>)]+", request))
     # What the person wrote, answers included: the facts a new site may state (numbers, addresses).
     given = "\n".join([request, *(a["answer"] for a in answers or [] if a.get("own"))])
+    # WhatsApp's green: only if asked for, now or (a follow-up) before, when the site already has it.
+    green = autofix.asks_whatsapp_green(given) or any(
+        "button--whatsapp-green" in html for path, html in before.items() if checks.extension(path) == "html"
+    )
     shown = [f for f in current_files or [] if f.path not in new_paths] + image_files if current_files else None
 
     def do_review(attempt: _Attempt) -> Review:
@@ -294,7 +298,7 @@ def _run(
         files = [f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry
         files, fixed = autofix.autofix(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
-            allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules,
+            allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules, whatsapp_green=green,
         )
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
@@ -307,6 +311,8 @@ def _run(
                 files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before,
             ) if i not in found
         ]
+        if ours:
+            found += quality.unprovided_claims(files, given, before)
         attempt = _Attempt(files, found, built, rounds)
         if not found:  # drawing is only worth it once the code checks pass
             attempt.check_issues = drawn_issues(attempt)
@@ -380,7 +386,10 @@ def _run(
                 continue
             raise
 
-        yield Event("summary", summary_event(chosen.built, plan, chosen.files, ask_photos=not follow_up and not own_photos))
+        add = details.line(details.missing(plan.useful_details, chosen.files, given), plan.language) if ours else ""
+        yield Event("summary", summary_event(
+            chosen.built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add,
+        ))
         yield Event("preview", {"url": result.url, "round": chosen.round})
         yield Event(
             "published",
@@ -444,8 +453,11 @@ OWN_PHOTOS = {
 }
 
 
-def summary_event(built: SiteFiles, plan: MasterPlan, files: list[SiteFile], *, ask_photos: bool = False) -> dict:
-    """The honest summary: the Builder's words and made_up list, cut to the contract's limits."""
+def summary_event(
+    built: SiteFiles, plan: MasterPlan, files: list[SiteFile], *, ask_photos: bool = False, add: str = "",
+) -> dict:
+    """The honest summary: the Builder's words and made_up list, cut to the contract's limits. `add` (the
+    details still missing, agent/details.py) ends the text and is never cut off."""
     made_up = []
     for m in built.made_up:
         what, value = clip(m.what, 60), clip(m.value, 200)
@@ -458,6 +470,8 @@ def summary_event(built: SiteFiles, plan: MasterPlan, files: list[SiteFile], *, 
         text = clip(f"{plan.site_name or 'Your site'}: {len(pages)} page{'s' if len(pages) != 1 else ''}.", 400)
         if made_up:
             text = clip(text + " Some details are made up; replace them with real ones.", 400)
+    if add:
+        text = f"{clip(text, 399 - len(add))} {add}"
     suggestions = []
     for s in built.suggestions:
         label, message = clip(s.label, 40), clip(s.message, 200)

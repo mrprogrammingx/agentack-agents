@@ -1,0 +1,95 @@
+"""The "details you can add" line at the end of a published build: what a page like this would gain from and
+does not have yet. The Planner says which kinds suit the site (MasterPlan.useful_details); this code decides
+which are missing, from the person's words and the published pages. Never anything on the page itself."""
+
+import re
+
+from agent import quality
+from agent.checks import extension
+from agent.schemas import SiteFile
+
+KINDS = ("person", "address", "hours", "prices", "reviews", "experience")
+# For a business with a contact link when the Planner named none.
+DEFAULT_KINDS = ("address", "hours", "prices")
+MAX_DETAILS = 5
+
+_L = r"(?<![^\W\d_])"  # no letter before: "بعد." is not "د.", "гул." is not "ул."
+_PRESENT = {
+    "person": r"\bdr\.? |\bdoctor (?-i:[A-Z])|" + _L + r"(?:دکتر |الدکتور|د\. |доктор |բժիշկ )",
+    # پلاک alone is dental plaque; خیابانی is "street" as in street food.
+    "address": r"\b(?:street|avenue|road|boulevard|square)\b|\b(?:st|ave|rd)\.|" + _L +
+               r"(?:خیابان(?!ی)|کوچه|پلاک ?\d|بلوار|و?ب?(?:ال)?شارع(?!\w)|ул\.|улиц\w|проспект|փողոց(?!ային)|պողոտա)",
+    "hours": r"(?<!\d)\d{1,2}[:٫]\d{2}(?!\d)|\b\d{1,2} ?(?:am|pm)\b|" + _L +
+             r"(?:opening hours|ساعات? (?:کاری|کار)|ساعت|ساعات العمل|часы работы|աշխատանքային ժամ)\D{0,30}\d",
+    "prices": r"[$€£¥₽֏] ?\d|\d ?(?:[$€£¥₽֏]|(?:تومان|تومن|ریال|دلار|درام)(?!\w)|руб(?:л\w+)?(?!\w)|"
+              r"драм(?:ов|а)?(?!\w)|դրամ(?:ից|ով)?(?!\w)|(?:usd|eur|gbp|amd)\b)|"
+              r"(?:هزار|میلیون) (?:تومان|ریال|درام)",
+    # a class of its own: not "quote-form" or "get-quote"
+    "reviews": r"<blockquote\b|class=[\"'](?:[^\"']*\s)?(?:quote|review|testimonial)s?(?=[\s\"'])",
+}
+_MAP_LINK = re.compile(r"""href=["']https?://[^"']*(?:/maps|[/.]maps\.|openstreetmap|waze\.com|2gis\.)""", re.I)
+_CONTACT = re.compile(r"""href=["'](?:tel:|https?://(?:wa\.me|t\.me))""", re.I)
+
+# language -> (opening, one name per kind, separator, closing)
+_TEXTS = {
+    "en": ("Details you can add:", ["name and title", "address and map link", "opening hours", "prices or a price range",
+           "real reviews you received", "years of experience"], ", ", "Send them in your next message and the page will be updated."),
+    "fa": ("جزئیاتی که می‌توانید اضافه کنید:", ["نام و عنوان دکتر یا مسئول", "نشانی و لینک نقشه", "ساعات کاری",
+           "فهرست یا محدودهٔ قیمت‌ها", "نظرهای واقعی مراجعان", "سال‌های سابقه"], "، ",
+           "در پیام بعدی بفرستید تا صفحه به‌روز شود."),
+    "ar": ("تفاصيل يمكنك إضافتها:", ["الاسم واللقب", "العنوان ورابط الخريطة", "ساعات العمل", "الأسعار أو نطاقها",
+           "آراء حقيقية وصلتك", "سنوات الخبرة"], "، ", "أرسلها في رسالتك التالية وسنحدّث الصفحة."),
+    "ru": ("Что ещё можно добавить:", ["имя и должность", "адрес и ссылку на карту", "часы работы", "цены или их диапазон",
+           "настоящие отзывы", "стаж работы"], ", ", "Пришлите это следующим сообщением, и страница обновится."),
+    "uk": ("Що ще можна додати:", ["ім’я та посаду", "адресу й посилання на карту", "години роботи", "ціни або їх діапазон",
+           "справжні відгуки", "досвід роботи"], ", ", "Надішліть це наступним повідомленням, і сторінка оновиться."),
+    "hy": ("Ինչ կարող եք ավելացնել՝", ["անունն ու կոչումը", "հասցեն և քարտեզի հղումը", "աշխատանքային ժամերը",
+           "գները կամ գնային միջակայքը", "իրական կարծիքներ", "փորձի տարիները"], ", ",
+           "Ուղարկեք հաջորդ հաղորդագրությամբ, և էջը կթարմացվի։"),
+    "es": ("Datos que puedes añadir:", ["nombre y título", "dirección y enlace al mapa", "horario", "precios o un rango",
+           "opiniones reales", "años de experiencia"], ", ", "Envíalos en tu próximo mensaje y actualizaremos la página."),
+    "fr": ("Informations à ajouter :", ["nom et titre", "adresse et lien vers la carte", "horaires", "tarifs ou fourchette",
+           "de vrais avis reçus", "années d’expérience"], ", ", "Envoyez-les dans votre prochain message et la page sera mise à jour."),
+    "de": ("Das können Sie noch ergänzen:", ["Name und Titel", "Adresse und Kartenlink", "Öffnungszeiten",
+           "Preise oder Preisspanne", "echte Bewertungen", "Jahre Erfahrung"], ", ",
+           "Schicken Sie die Angaben in der nächsten Nachricht, dann wird die Seite aktualisiert."),
+    "pt": ("Detalhes que você pode adicionar:", ["nome e título", "endereço e link do mapa", "horário", "preços ou faixa de preços",
+           "avaliações reais", "anos de experiência"], ", ", "Envie na próxima mensagem e a página será atualizada."),
+    "it": ("Dettagli che puoi aggiungere:", ["nome e titolo", "indirizzo e link alla mappa", "orari", "prezzi o fascia di prezzo",
+           "recensioni vere", "anni di esperienza"], ", ", "Inviali nel prossimo messaggio e aggiorneremo la pagina."),
+    "tr": ("Ekleyebileceğiniz bilgiler:", ["ad ve unvan", "adres ve harita bağlantısı", "çalışma saatleri",
+           "fiyatlar veya fiyat aralığı", "gerçek yorumlar", "deneyim yılı"], ", ",
+           "Bir sonraki mesajınızda gönderin, sayfa güncellensin."),
+}
+
+
+def missing(wanted: list[str], files: list[SiteFile], given: str) -> list[str]:
+    """The kinds in `wanted` that neither the person's words nor any page has, at most MAX_DETAILS."""
+    pages = [f.content for f in files if f.encoding == "utf8" and extension(f.path) == "html"]
+    text = quality.plain(" ".join([given, *map(quality.page_text, pages)]))
+    html = quality.plain(" ".join(pages))
+    kinds = [k for k in KINDS if k in wanted]
+    if not kinds and _CONTACT.search(html):
+        kinds = list(DEFAULT_KINDS)
+    out = []
+    for kind in kinds:
+        if kind == "experience":
+            found = quality.claim("years of experience", text)
+        else:
+            pattern = _PRESENT[kind].replace("ي", "ی").replace("ك", "ک")
+            found = re.search(pattern, html if kind == "reviews" else text, re.I)
+        if kind == "address":
+            found = found or _MAP_LINK.search(html)
+        if not found:
+            out.append(kind)
+    return out[:MAX_DETAILS]
+
+
+def line(kinds: list[str], language: str) -> str:
+    """One sentence in the page's language, or "" (nothing missing, or a language we have no words for)."""
+    texts = _TEXTS.get((language or "").strip().lower().replace("_", "-").split("-")[0])
+    if not kinds or texts is None:
+        return ""
+    opening, names, separator, closing = texts
+    stop = "" if opening.startswith("Ինչ") else "."
+    return f"{opening} {separator.join(names[KINDS.index(k)] for k in kinds)}{stop or '։'} {closing}"
