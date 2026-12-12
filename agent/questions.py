@@ -123,6 +123,51 @@ def ensure_name_question(questions: list[dict], request: str, site_name: str, su
     return [name_q, *asked[: MAX_PLANNER_QUESTIONS - 1], {**DETAILS, "options": [dict(o) for o in DETAILS["options"]]}]
 
 
+# A business is never named after a platform it uses ("Telegram Trading"): such a name the Planner chose is dropped
+# in code. A name the person wrote themselves is theirs and stays.
+PLATFORM_BRAND = re.compile(
+    # Prefixes ("TelegramTrade"), except where the brand is also a word: not "Instant", "Amazonia", "Applewood".
+    r"(?<![^\W\d_])(?:telegram|whats\s?app|instagram|insta(?![^\W\d_])|facebook|google|amazon(?![^\W\d_])|etsy"
+    r"|tik\s?tok|you\s?tube|apples?(?![^\W\d_])"
+    r"|تلگرام|واتس\s?[اآ]?[پب]|اینستاگرام|اینستا|فیسبوک|گوگل|آمازون|یوتیوب|تیک\s?تاک|اپل"
+    r"|تيليجرام|واتساب|انستغرام|فيسبوك|جوجل|أمازون|يوتيوب|تيك\s?توك|آبل"
+    r"|телеграм|ватсап|инстаграм|фейсбук|гугл|амазон|ютуб|тикток|эппл"
+    r"|թելեգրամ|ինստագրամ|ֆեյսբուք|գուգլ|ամազոն|յութուբ)",
+    re.I,
+)
+
+
+def has_platform_brand(name: str) -> bool:
+    return bool(PLATFORM_BRAND.search(name or ""))
+
+
+def brand_free(names: list[str], given: str) -> list[str]:
+    """`names` without those holding a platform brand, unless the person's own words (`given`) hold that name."""
+    return [n for n in names if not has_platform_brand(n) or _named_in(given, n)]
+
+
+def without_brand_options(questions: list[dict], given: str) -> list[dict]:
+    """The name question's options without platform-brand names the Planner made up; a question left with fewer
+    than two gets the "No name" option."""
+    out = []
+    for q in questions:
+        if "name" not in q["id"]:
+            out.append(q)
+            continue
+        options = [o for o in q["options"] if o.get("value") == _NO_NAME["value"] or brand_free([o["label"]], given)]
+        if len(options) == len(q["options"]):
+            out.append(q)
+            continue
+        log.info("questions.brand_names_dropped n=%d", len(q["options"]) - len(options))
+        if not options:
+            continue
+        if len(options) < 2 and all(o.get("value") != _NO_NAME["value"] for o in options):
+            options.append(dict(_NO_NAME))
+        recommended = q["recommended"] if any(o["value"] == q["recommended"] for o in options) else options[0]["value"]
+        out.append({**q, "options": options, "recommended": recommended})
+    return out
+
+
 NAME_TEXT = "What is the name of your business or project? It appears on the site."
 _NO_NAME = {"value": "no_name", "label": "No name", "description": "The site uses a short description instead."}
 

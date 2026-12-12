@@ -11,7 +11,10 @@ from pathlib import Path
 from agent.agents.builder import today_line
 from agent.design import fonts
 from agent import i18n
-from agent.questions import about_the_questions, clean_questions, ensure_name_question, localize
+from agent.questions import (
+    PLATFORM_BRAND, about_the_questions, brand_free, clean_questions, ensure_name_question, has_platform_brand,
+    localize, without_brand_options,
+)
 from agent.schemas import InterfaceTexts, MasterPlan, PlanWithQuestions, SiteFile
 
 PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8") + (
@@ -48,9 +51,13 @@ def plan_or_ask(llm, model: str, request: str) -> tuple[MasterPlan, list[dict]]:
             log.info("planner.questions_other_language dropped=%d", len(result.questions) - len(own))
         names = [n for n in [result.site_name, *result.name_suggestions]
                  if n.strip() and not i18n.written_in_other(n, language)]
-        questions = clean_questions(own)
+        # No platform in a name the Planner chose ("Telegram Trading"): its other names are offered instead.
+        names = brand_free(names, request)
+        questions = without_brand_options(clean_questions(own), request)
         questions = ensure_name_question(questions, request, names[0] if names else "", names[1:])
         questions = localize(questions, language, result.interface_texts)
+    if not result.refusal.strip():
+        result = without_brand_name(result, request, result.name_suggestions)
     return MasterPlan.model_validate(result.model_dump(exclude={"questions", "name_suggestions"})), questions
 
 
@@ -95,6 +102,21 @@ def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]
 
 
 _KEPT = {"request_language", "interface_texts"}
+
+
+def without_brand_name(plan: MasterPlan, given: str, others: list[str] = ()) -> MasterPlan:
+    """The plan with a site name the Planner chose that holds a platform brand (Telegram, Instagram, Google…)
+    replaced: by the first of its `others` without one, else by the name with the brand words taken out, else
+    none. A name in the person's own words (`given`) is theirs and stays."""
+    name = plan.site_name
+    if not has_platform_brand(name) or brand_free([name], given):
+        return plan
+    spare = next((n for n in brand_free([n for n in others if n.strip()], given) if n.strip()), None)
+    if spare is None:
+        rest = " ".join(PLATFORM_BRAND.sub(" ", name).split()).strip(" -–—&+:,.")
+        spare = rest if len(rest) >= 3 and not re.fullmatch(r"(?i)(?:the|my|our|shop|store|trading|market)", rest) else ""
+    log.info("planner.brand_name_dropped replaced=%s", bool(spare))
+    return plan.model_copy(update={"site_name": spare})
 
 
 def answered_language(answers: list[dict], current: str) -> str:

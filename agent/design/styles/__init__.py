@@ -18,7 +18,7 @@ DEFAULT = "clinic"
 # What the Reviewer is told, so it doesn't ask one style for another's pieces.
 REVIEWER_NOTES = {
     "clinic": "Calm and light: text with the photo beside it, numbered steps and plain service rows rather than icon cards.",
-    "shop": "A short intro and then the product grid: no large first screen; a card without a price, button or picture is right when the person gave none.",
+    "shop": "A short intro and then the product grid: no large first screen; a card without a price, button or picture is right when the person gave none, and no product grid at all is right when the person named no products (fail a grid of products they never named).",
     "local": "Menu-style lists, not cards; dotted price lines only where there are prices; a plain colour first screen is right without a photo.",
     "portfolio": "Editorial: very large type, numbered work entries with thin rules, few boxes and much space on purpose; no icons needed.",
 }

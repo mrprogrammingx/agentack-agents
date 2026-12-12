@@ -9,6 +9,11 @@ from agent.checks import extension
 from agent.schemas import SiteFile
 
 KINDS = ("person", "address", "hours", "prices", "reviews", "experience")
+# Asked for by code, never by the Planner: the products, when the list was left out because the person named none
+# (structure.drop_unnamed_products), and a Telegram or WhatsApp the person wants but gave no number or username
+# for (its button was removed, autofix.fix_messaging_links). These come first in the line.
+CODE_KINDS = ("products", "telegram", "whatsapp")
+ALL_KINDS = CODE_KINDS + KINDS
 # For a business with a contact link when the Planner named none.
 DEFAULT_KINDS = ("address", "hours", "prices")
 MAX_DETAILS = 5
@@ -32,46 +37,52 @@ _CONTACT = re.compile(r"""href=["'](?:tel:|https?://(?:wa\.me|t\.me))""", re.I)
 
 # language -> (opening, one name per kind, separator, closing)
 _TEXTS = {
-    "en": ("Details you can add:", ["name and title", "address and map link", "opening hours", "prices or a price range",
+    "en": ("Details you can add:", ["the products you sell (a name each, and prices if you like)", "your Telegram username or number", "your WhatsApp number", "name and title", "address and map link", "opening hours", "prices or a price range",
            "real reviews you received", "years of experience"], ", ", "Send them in your next message and the page will be updated."),
-    "fa": ("جزئیاتی که می‌توانید اضافه کنید:", ["نام و سمت", "نشانی و لینک نقشه", "ساعات کاری",
+    "fa": ("جزئیاتی که می‌توانید اضافه کنید:", ["محصولاتی که می‌فروشید (نام هرکدام و اگر خواستید قیمت)", "نام کاربری یا شمارهٔ تلگرام", "شمارهٔ واتساپ", "نام و سمت", "نشانی و لینک نقشه", "ساعات کاری",
            "فهرست یا محدودهٔ قیمت‌ها", "نظرهای واقعی که دریافت کرده‌اید", "سال‌های سابقه"], "، ",
            "در پیام بعدی بفرستید تا صفحه به‌روز شود."),
-    "ar": ("تفاصيل يمكنك إضافتها:", ["الاسم واللقب", "العنوان ورابط الخريطة", "ساعات العمل", "الأسعار أو نطاقها",
+    "ar": ("تفاصيل يمكنك إضافتها:", ["المنتجات التي تبيعها (اسم كل منها، والأسعار إن شئت)", "اسم المستخدم أو الرقم على تيليجرام", "رقم واتساب", "الاسم واللقب", "العنوان ورابط الخريطة", "ساعات العمل", "الأسعار أو نطاقها",
            "آراء حقيقية وصلتك", "سنوات الخبرة"], "، ", "أرسلها في رسالتك التالية وسنحدّث الصفحة."),
-    "ru": ("Что ещё можно добавить:", ["имя и должность", "адрес и ссылку на карту", "часы работы", "цены или их диапазон",
+    "ru": ("Что ещё можно добавить:", ["товары, которые вы продаёте (название каждого и, если хотите, цены)", "имя пользователя или номер в Telegram", "номер WhatsApp", "имя и должность", "адрес и ссылку на карту", "часы работы", "цены или их диапазон",
            "настоящие отзывы", "стаж работы"], ", ", "Пришлите это следующим сообщением, и страница обновится."),
-    "uk": ("Що ще можна додати:", ["ім’я та посаду", "адресу й посилання на карту", "години роботи", "ціни або їх діапазон",
+    "uk": ("Що ще можна додати:", ["товари, які ви продаєте (назва кожного й, за бажанням, ціни)", "ім’я користувача або номер у Telegram", "номер WhatsApp", "ім’я та посаду", "адресу й посилання на карту", "години роботи", "ціни або їх діапазон",
            "справжні відгуки", "досвід роботи"], ", ", "Надішліть це наступним повідомленням, і сторінка оновиться."),
-    "hy": ("Ինչ կարող եք ավելացնել՝", ["անունն ու կոչումը", "հասցեն և քարտեզի հղումը", "աշխատանքային ժամերը",
+    "hy": ("Ինչ կարող եք ավելացնել՝", ["ձեր վաճառած ապրանքները (յուրաքանչյուրի անունը և, ցանկության դեպքում, գները)", "Telegram-ի օգտանունը կամ համարը", "WhatsApp-ի համարը", "անունն ու կոչումը", "հասցեն և քարտեզի հղումը", "աշխատանքային ժամերը",
            "գները կամ գնային միջակայքը", "իրական կարծիքներ", "փորձի տարիները"], ", ",
            "Ուղարկեք հաջորդ հաղորդագրությամբ, և էջը կթարմացվի։"),
-    "es": ("Datos que puedes añadir:", ["nombre y cargo", "dirección y enlace al mapa", "horario", "precios o un rango",
+    "es": ("Datos que puedes añadir:", ["los productos que vendes (el nombre de cada uno y, si quieres, precios)", "tu usuario o número de Telegram", "tu número de WhatsApp", "nombre y cargo", "dirección y enlace al mapa", "horario", "precios o un rango",
            "opiniones reales", "años de experiencia"], ", ", "Envíalos en tu próximo mensaje y actualizaremos la página."),
-    "fr": ("Informations à ajouter :", ["nom et fonction", "adresse et lien vers la carte", "horaires", "tarifs ou fourchette",
+    "fr": ("Informations à ajouter :", ["les produits que vous vendez (un nom pour chacun, et les prix si vous voulez)", "votre nom d’utilisateur ou numéro Telegram", "votre numéro WhatsApp", "nom et fonction", "adresse et lien vers la carte", "horaires", "tarifs ou fourchette",
            "de vrais avis reçus", "années d’expérience"], ", ", "Envoyez-les dans votre prochain message et la page sera mise à jour."),
-    "de": ("Das können Sie noch ergänzen:", ["Name und Position", "Adresse und Kartenlink", "Öffnungszeiten",
+    "de": ("Das können Sie noch ergänzen:", ["die Produkte, die Sie verkaufen (je ein Name, gern mit Preisen)", "Ihr Telegram-Benutzername oder Ihre Nummer", "Ihre WhatsApp-Nummer", "Name und Position", "Adresse und Kartenlink", "Öffnungszeiten",
            "Preise oder Preisspanne", "echte Bewertungen", "Jahre Erfahrung"], ", ",
            "Schicken Sie die Angaben in der nächsten Nachricht, dann wird die Seite aktualisiert."),
-    "pt": ("Detalhes que você pode adicionar:", ["nome e cargo", "endereço e link do mapa", "horário", "preços ou faixa de preços",
+    "pt": ("Detalhes que você pode adicionar:", ["os produtos que você vende (o nome de cada um e, se quiser, preços)", "seu usuário ou número do Telegram", "seu número de WhatsApp", "nome e cargo", "endereço e link do mapa", "horário", "preços ou faixa de preços",
            "avaliações reais", "anos de experiência"], ", ", "Envie na próxima mensagem e a página será atualizada."),
-    "it": ("Dettagli che puoi aggiungere:", ["nome e ruolo", "indirizzo e link alla mappa", "orari", "prezzi o fascia di prezzo",
+    "it": ("Dettagli che puoi aggiungere:", ["i prodotti che vendi (un nome per ciascuno e, se vuoi, i prezzi)", "il tuo nome utente o numero Telegram", "il tuo numero WhatsApp", "nome e ruolo", "indirizzo e link alla mappa", "orari", "prezzi o fascia di prezzo",
            "recensioni vere", "anni di esperienza"], ", ", "Inviali nel prossimo messaggio e aggiorneremo la pagina."),
-    "tr": ("Ekleyebileceğiniz bilgiler:", ["ad ve unvan", "adres ve harita bağlantısı", "çalışma saatleri",
+    "tr": ("Ekleyebileceğiniz bilgiler:", ["sattığınız ürünler (her birinin adı, isterseniz fiyatları)", "Telegram kullanıcı adınız veya numaranız", "WhatsApp numaranız", "ad ve unvan", "adres ve harita bağlantısı", "çalışma saatleri",
            "fiyatlar veya fiyat aralığı", "gerçek yorumlar", "deneyim yılı"], ", ",
            "Bir sonraki mesajınızda gönderin, sayfa güncellensin."),
 }
 
 
-def missing(wanted: list[str], files: list[SiteFile], given: str) -> list[str]:
-    """The kinds in `wanted` that neither the person's words nor any page has, at most MAX_DETAILS."""
+def missing(wanted: list[str], files: list[SiteFile], given: str, products: bool = False) -> list[str]:
+    """The kinds in `wanted` that neither the person's words nor any page has, at most MAX_DETAILS; first the
+    code's own: "products" when `products` (the list was left out), and Telegram or WhatsApp when the person's
+    words name it and no page links to it."""
     pages = [f.content for f in files if f.encoding == "utf8" and extension(f.path) == "html"]
     text = quality.plain(" ".join([given, *map(quality.page_text, pages)]))
     html = quality.plain(" ".join(pages))
+    hrefs = re.findall(r"""\bhref\s*=\s*["']([^"']*)""", " ".join(pages), re.I)
+    out = ["products"] if products else []
+    for service in ("telegram", "whatsapp"):
+        if quality.SERVICE_WORDS[service].search(given or "") and not any(quality.SERVICE_HREF[service].match(h.strip()) for h in hrefs):
+            out.append(service)
     kinds = [k for k in KINDS if k in wanted]
     if not kinds and _CONTACT.search(html):
         kinds = list(DEFAULT_KINDS)
-    out = []
     for kind in kinds:
         if kind == "experience":
             found = quality.claim("years of experience", text)
@@ -92,4 +103,4 @@ def line(kinds: list[str], language: str) -> str:
         return ""
     opening, names, separator, closing = texts
     stop = "" if opening.startswith("Ինչ") else "."
-    return f"{opening} {separator.join(names[KINDS.index(k)] for k in kinds)}{stop or '։'} {closing}"
+    return f"{opening} {separator.join(names[ALL_KINDS.index(k)] for k in kinds)}{stop or '։'} {closing}"

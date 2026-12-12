@@ -22,8 +22,10 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
   blending any that are see-through (only below BLOCKING_CONTRAST does it block publishing; weaker
   contrast goes back to the Builder as a "quality" issue); text over a photo (an <img> or a background-image) needs a shade
   between them, a background colour or gradient at least OVERLAY_ALPHA opaque (MAX_CONTRAST per page);
-- a card alone on the last row of a .grid (or a row of .card boxes) of three or more, narrower than the grid
-  (only a "quality" issue: it goes back to the Builder and never blocks publishing);
+- a card alone on the last row of a .grid, a style's list (.products, .steps, .rows, .work) or a row of .card boxes
+  of three or more, narrower than the grid, or given the whole row but the only one without a picture under cards
+  that have one; and text in cards side by side squeezed into lines under MIN_LINE_CHARS characters (only "quality"
+  issues: they go back to the Builder and never block publishing);
 - an icon not centred in its .icon box (its centre off by more than OFF_CENTRE of the box);
 - text covered by another element: at points along its lines, a picture or a box with a solid background
   (not an ancestor or child of it, not fixed or sticky like the header or a WhatsApp button) drawn on top;
@@ -89,6 +91,7 @@ MIN_EDGE = 8  # px: the least space between text and the side of the screen
 MIN_FIT = 18  # px: a heading is not shrunk below this to keep a word whole
 FIT_START, FIT_END = "/* agentack:fit */", "/* end agentack:fit */"
 MIN_GAP = 8  # px: the least space between text and the header, a picture, or the edge of its card
+MIN_LINE_CHARS = 20  # text in a card side by side with others: fewer characters a line than this is squeezed
 CROP_SHARE = 0.02  # the most of a picture with text in it that may be cut off by its box
 MAX_CONTRAST = 3  # unreadable-text problems reported per page
 BLOCKING_CONTRAST = 3.0  # below this, text blocks publishing; up to 4.5:1 (3:1 large) it goes back as "quality"
@@ -333,14 +336,26 @@ def cropped_problems(data: dict, size: str) -> list[str]:
 
 
 def orphan_problems(data: dict, size: str) -> list[str]:
-    """Cards left alone on a row: untidy, not broken, so it never blocks publishing (9, 10 or 13 cards
-    may have no tidy layout the Builder finds)."""
-    return [
-        f"one card sits alone on the last row of {g['where']} ({g['n']} cards) at {size} size ({data['width']} px wide); "
-        "use base.css's .grid with no columns, display or gap of your own (it balances 3 to 8 cards), or change "
-        "the number of cards"
-        for g in data.get("orphans", [])
-    ]
+    """Cards left alone on a row, and text in cards squeezed into lines of a few words: untidy, not broken, so
+    it never blocks publishing (9, 10 or 13 cards may have no tidy layout the Builder finds)."""
+    out = []
+    for g in data.get("orphans", []):
+        if g.get("mixed"):
+            out.append(
+                f"the last card of {g['where']} ({g['n']} cards) has no picture and sits alone on its row under cards "
+                f"that have one, at {size} size ({data['width']} px wide); give every card a picture or none (in a shop "
+                "only the person's own photo of that product, never a stock photo)")
+        else:
+            out.append(
+                f"one card sits alone on the last row of {g['where']} ({g['n']} cards) at {size} size ({data['width']} px "
+                "wide); use base.css's .grid with no columns, display or gap of your own (it balances 3 to 8 cards), or "
+                "change the number of cards")
+    for t in data.get("short_lines", []):
+        out.append(
+            f"text in the cards of {t['where']} is squeezed into lines of about {t['chars']} characters (\"{t['text']}\", "
+            f"{t['lines']} lines) at {size} size ({data['width']} px wide); put fewer cards side by side there (one "
+            "column on a phone: no columns of your own on base.css's .grid, .products or .steps) or shorten the text")
+    return out
 
 
 def problems(data: dict, size: str) -> list[str]:
@@ -704,7 +719,7 @@ def black_share(png: bytes, screen_height: int) -> float:
 
 
 _LIMITS = {"fold": FOLD_VISIBLE, "icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE, "header": HEADER_SHARE, "overlay": OVERLAY_ALPHA,
-           "offcentre": OFF_CENTRE, "gap": MIN_GAP, "edge": MIN_EDGE}
+           "offcentre": OFF_CENTRE, "gap": MIN_GAP, "edge": MIN_EDGE, "line": MIN_LINE_CHARS}
 _BLACK_LEVEL = 6  # 0-255: darker than this on every channel counts as solid black
 
 
@@ -1267,23 +1282,57 @@ _MEASURE = """
     }
   }
   // A card alone on the last row because of the column count: the rows above hold several, this one holds one
-  // card that does not span the grid.
-  out.orphans = [];
+  // card that does not span the grid. The style's own lists (.products, .steps, .rows, .work) are rows of cards
+  // too. A last card given the whole row on purpose (shop.css, .steps) is fine, unless it is the one card without
+  // a picture under cards that have one: then it reads as a different thing left over ("mixed").
+  // In the same rows: text in a card squeezed into lines of a few words (fewer than limits.line characters a line).
+  out.orphans = []; out.short_lines = [];
+  const pictured = (k) => [...k.querySelectorAll('img, picture, video')].some((m) => {
+    const r = m.getBoundingClientRect(); return shown(m) && r.width >= 48 && r.height >= 48; });
+  const lineCount = (el) => {
+    const range = document.createRange(); range.selectNodeContents(el);
+    const tops = [];
+    for (const r of range.getClientRects()) {
+      if (r.width < 2 || r.height < 2) continue;
+      if (!tops.some((t) => Math.abs(t - r.top) < r.height / 2)) tops.push(r.top);
+    }
+    return tops.length;
+  };
   for (const g of document.body.querySelectorAll('*')) {
-    if (out.orphans.length >= 3) break;
+    if (out.orphans.length >= 3 && out.short_lines.length >= 3) break;
     const s = getComputedStyle(g);
     const rows = /grid/.test(s.display) || (/flex/.test(s.display) && s.flexWrap === 'wrap');
     if (!rows || !shown(g) || g.closest('nav, footer, header')) continue;
     const kids = [...g.children].filter((k) => shown(k) && !['absolute', 'fixed'].includes(getComputedStyle(k).position)
       && k.getBoundingClientRect().height > 0);
-    if (kids.length < 3 || !(g.classList.contains('grid') || kids.every((k) => k.classList.contains('card')))) continue;
+    const list = g.matches('.grid, .products, .steps, .rows, .work') || kids.every((k) => k.classList.contains('card'));
+    if (kids.length < 2 || !list) continue;
     const boxes = kids.map((k) => k.getBoundingClientRect());
+    const first = Math.min(...boxes.map((b) => b.top));
+    const sideBySide = boxes.filter((b) => Math.abs(b.top - first) < 8).length > 1;
+    if (sideBySide && out.short_lines.length < 3) {
+      found: for (const k of kids) {
+        for (const el of k.querySelectorAll('p, li, dd')) {
+          if (!shown(el) || el.querySelector('p, li, div, ul, ol')) continue;
+          const text = el.textContent.replace(/\\s+/g, ' ').trim();
+          if (text.length < 2 * limits.line) continue;
+          const lines = lineCount(el);
+          if (lines >= 3 && text.length / lines < limits.line) {
+            out.short_lines.push({ where: label(g), text: text.slice(0, 40), chars: Math.round(text.length / lines), lines });
+            break found;
+          }
+        }
+      }
+    }
+    if (kids.length < 3 || out.orphans.length >= 3) continue;
     const last = Math.max(...boxes.map((b) => b.top));
     const inLast = boxes.filter((b) => Math.abs(b.top - last) < 8);
-    const first = Math.min(...boxes.map((b) => b.top));
-    if (inLast.length === 1 && boxes.filter((b) => Math.abs(b.top - first) < 8).length > 1
-        && inLast[0].width < 0.8 * g.getBoundingClientRect().width) {
+    if (inLast.length !== 1 || !sideBySide) continue;
+    const lone = kids[boxes.indexOf(inLast[0])];
+    if (inLast[0].width < 0.8 * g.getBoundingClientRect().width) {
       out.orphans.push({ where: label(g), n: kids.length });
+    } else if (!pictured(lone) && kids.filter((k) => k !== lone).every(pictured)) {
+      out.orphans.push({ where: label(g), n: kids.length, mixed: true });
     }
   }
   // Text against the side of the screen (no container), and a word broken across two lines.
