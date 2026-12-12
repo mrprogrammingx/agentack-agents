@@ -78,11 +78,15 @@ def grid(files, width: int) -> dict:
 
 
 @pytest.mark.parametrize("label", [None, "سفارش در واتساپ"], ids=["one-word", "three-words"])
-def test_real_two_persian_products_sit_across_a_360px_phone_with_a_whole_button(real_browser, label):
-    data = grid(shop("fa", 2, label), 360)
+@pytest.mark.parametrize("width", [360, 520])
+def test_real_persian_products_with_a_whole_button_go_one_to_a_row_below_480px(real_browser, label, width):
+    # Two across on a 360 px phone squeezed each card's line to three or four words: below 480 px cards that
+    # hold more than a title take a row each (shop.css); from 480 px two sit across.
+    data = grid(shop("fa", 2, label), width)
     a, b = data["cards"]
-    assert a["top"] == b["top"] and abs(a["width"] - b["width"]) < 1 and a["width"] >= 150
-    assert data["scroll"] <= 360
+    assert abs(a["width"] - b["width"]) < 1 and a["width"] >= 150
+    assert (a["top"] == b["top"]) == (width >= 480)
+    assert data["scroll"] <= width
     for card in data["cards"]:
         assert card["inside"] and card["lines"] == 1 and 44 <= card["height"] <= 52, card
 
@@ -102,5 +106,5 @@ def test_real_no_product_is_left_alone_or_overflows(real_browser, width, count):
     if count > 1 and len(last) == 1 and len(rows) > 1:
         assert last[0]["width"] >= (right - left) * 0.95, (count, width)
         assert last[0]["picture"] <= 260, (count, width, last[0])
-    if width == 360 and count > 1:
-        assert len(rows[min(rows)]) == 2
+    if width == 360:
+        assert all(len(r) == 1 for r in rows.values()), (count, [len(r) for r in rows.values()])

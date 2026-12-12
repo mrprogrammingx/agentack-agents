@@ -67,10 +67,11 @@ _HAS_FONT_LINK = re.compile(r"<link\b[^>]*https://(?:%s)/" % "|".join(map(re.esc
 def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
-    whatsapp_green: bool = False, heavy: set[str] | None = None,
+    whatsapp_green: bool = False, heavy: set[str] | None = None, given: str = "",
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log). `heavy`: the pictures that are mostly
-    text (quality.heavy_images; found here when not given)."""
+    text (quality.heavy_images; found here when not given). `given`: the person's own words, for the number a
+    Telegram or WhatsApp button needs (contact_number)."""
     year = (today or date.today()).year
     notes: list[str] = []
     removed = {
@@ -90,6 +91,7 @@ def autofix(
         if any(_named_fonts(css_text)):
             notes.append(f"swapped fonts without {script.name} letters")
     has_base = any(f.path == BASE_CSS for f in kept)
+    number = contact_number(given, kept) if has_base else None
     style = styles.of_site(kept)  # "" for a site from before styles: nothing below changes its structure
     out: list[SiteFile] = []
     for f in kept:
@@ -106,6 +108,11 @@ def autofix(
             listed = structure.use_style_lists(html, style)
             if listed != html:
                 notes.append("used the style's lists")
+            if style == "shop":
+                unstocked = structure.unstock_products(listed)
+                if unstocked != listed:
+                    notes.append("took stock photos off product cards")
+                listed = unstocked
             boxed = structure.add_containers(listed)
             if boxed != listed:
                 notes.append("added containers")
@@ -153,6 +160,11 @@ def autofix(
             html = ltr_numbers(html)
             if html != before:
                 notes.append("kept phone numbers left-to-right")
+        if has_base:
+            before = html
+            html, gone = fix_messaging_links(html, number, site_name)
+            if html != before:
+                notes.append("pointed Telegram and WhatsApp buttons at their app" + (" (removed those with no number)" if gone else ""))
         before = html
         html = link_phones(html)
         if html != before:
@@ -402,6 +414,73 @@ def _wrap_number(m: re.Match) -> str:
     if sum(c.isdigit() for c in text) < 7:
         return text
     return f'<bdi dir="ltr">{text}</bdi>'
+
+
+# ---- a Telegram or WhatsApp button opens that service ----------------------------------------------------
+
+_HREF_NUMBER = re.compile(r"^(?:tel:|https?://(?:wa\.me/|(?:t|telegram)\.me/\+))\s*(\+?[\d\s().\-]+)", re.I)
+
+
+def _digits_of(href: str) -> str | None:
+    """The international number in a link (tel:+…, wa.me/…, t.me/+…) as digits, or None (none, or a national one:
+    no use to either app)."""
+    m = _HREF_NUMBER.match(href.strip())
+    if not m:
+        return None
+    raw = m.group(1).strip()
+    number = tel_href(raw if raw.startswith("+") or href.lower().startswith("tel:") else "+" + raw)
+    return number[len("tel:+"):] if number and number.startswith("tel:+") else None
+
+
+def contact_number(given: str, files: list[SiteFile] = ()) -> str | None:
+    """The person's number for Telegram and WhatsApp buttons, as digits: the first international number in their own
+    words (`given`: the request and own-words answers), else the first international tel: link on the site (the home
+    page first). None when there is neither."""
+    for m in _TEL_NUMBER.finditer(given or ""):
+        href = tel_href(m.group(0))
+        if href and href.startswith("tel:+"):
+            return href[len("tel:+"):]
+    pages = sorted((f for f in files if f.encoding == "utf8" and extension(f.path) == "html"),
+                   key=lambda f: (f.path != "index.html", f.path))
+    for f in pages:
+        for href in re.findall(r"""\bhref\s*=\s*["'](tel:[^"']+)""", f.content, re.I):
+            if digits := _digits_of(href):
+                return digits
+    return None
+
+
+def service_href(service: str, digits: str) -> str:
+    """https://t.me/+DIGITS for Telegram, https://wa.me/DIGITS for WhatsApp."""
+    return f"https://t.me/+{digits}" if service == "telegram" else f"https://wa.me/{digits}"
+
+
+def fix_messaging_links(html: str, number: str | None = None, site_name: str = "") -> tuple[str, list[str]]:
+    """The page with each link that names Telegram or WhatsApp but leads elsewhere (quality.link_service: another
+    page, an #anchor, tel:) pointed at that service with the person's `number` (contact_number), else with the
+    number the link itself holds. A link with no number at all is removed, with the <li> or <p> holding only it.
+    Also the services removed (the details line asks for them). The site's name and links home are never touched
+    (quality.brand_or_home): "Telegram Trading" in the header is the logo."""
+    edits, removed = [], []
+    for n in structure.tree(html).walk():
+        if n.tag != "a" or n.end <= n.start or quality.brand_or_home(n, structure.text_of(html, n), site_name):
+            continue
+        href = n.attrs.get("href") or ""
+        words = " ".join([structure.text_of(html, n), n.attrs.get("aria-label") or "", n.attrs.get("title") or ""])
+        service = quality.link_service(words, href)
+        if service is None:
+            continue
+        digits = number or _digits_of(href)
+        if digits:
+            new = service_href(service, digits)
+            start_tag = html[n.start:n.inner]
+            fixed = _HREF.sub(lambda m: f'href={m.group(1)}{new}{m.group(1)}', start_tag, count=1)
+            edits.append((n.start, n.inner, fixed))
+            continue
+        box = n.parent
+        alone = box is not None and box.tag in ("li", "p") and structure.text_of(html, box) == structure.text_of(html, n)
+        edits.append((box.start, box.end, "") if alone else (n.start, n.end, ""))
+        removed.append(service)
+    return structure.splice(html, edits), removed
 
 
 # ---- phone numbers become tel: links -------------------------------------------------------------------

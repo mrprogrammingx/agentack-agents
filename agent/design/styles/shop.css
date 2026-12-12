@@ -37,6 +37,15 @@
 @media (max-width: 699px) { .products > li:last-child:nth-child(odd) .product__media { aspect-ratio: auto; height: 11rem; object-fit: contain; } }
 @media (min-width: 700px) and (max-width: 999px) { .products:not(:has(> :nth-child(4):last-child)) > li:last-child:nth-child(3n+1) .product__media { aspect-ratio: auto; height: 14rem; object-fit: contain; } }
 @media (min-width: 1000px) { .products:not(:has(> :nth-child(5):last-child)):not(:has(> :nth-child(9):last-child)) > li:last-child:nth-child(4n+1) .product__media { aspect-ratio: auto; height: 14rem; object-fit: contain; } }
+/* On a narrow phone (under 480 px) cards that hold more than a title go one to a row: two across, their text ran
+   three or four words a line. Products, .grid cards and steps alike; the repeated class outweighs base.css's
+   balancing rules for .grid (which are !important too). */
+@media (max-width: 479px) {
+  .products:has(> li > :not(h2, h3, h4, .product__media)) { grid-template-columns: minmax(0, 1fr); }
+  .products.products.products:has(> li > :not(h2, h3, h4, .product__media)) .product__media { aspect-ratio: 4 / 3; height: auto; object-fit: cover; }
+  .grid.grid.grid.grid:has(> * > :not(h2, h3, h4, .icon, img, picture)) { display: grid !important; grid-template-columns: minmax(0, 1fr) !important; }
+  .steps > li { flex-basis: 100%; }
+}
 /* A compact strip of a footer. */
 .site-footer { padding-block: var(--space-3) var(--space-2); }
 .site-footer nav ul { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }

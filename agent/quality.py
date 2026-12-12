@@ -20,6 +20,7 @@ from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
+from agent import structure
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design.icons import ICONS
 from agent.images import text_heavy
@@ -53,6 +54,57 @@ _SHAPES = {"path", "circle", "ellipse", "rect", "polygon", "polyline", "line", "
 # A picture slot holding an SVG with this few shapes shows a blob, not a picture (icons are smaller).
 MIN_ILLUSTRATION_SHAPES = 6
 ICON_MAX_SIDE = 64
+
+
+# ---- a messaging button must open its service -----------------------------------------------------------
+# A link whose words (text, aria-label or title) name Telegram or WhatsApp must lead to that service, never to a
+# phone call (a live build linked every "Order on Telegram" to tel:). Fixed in code where the link holds a
+# number (autofix.fix_messaging_links); without one the button is removed and the details line asks for it.
+SERVICE_WORDS = {
+    "telegram": re.compile(r"(?<![^\W\d_])(?:telegram|تلگرام|تيليجرام|تلغرام|تیلیگرام|телеграм|թելեգրամ)", re.I),
+    "whatsapp": re.compile(r"(?<![^\W\d_])(?:whats\s?app|واتس\s?[اآ]?[پب]|واتساب|ватс\s?ап|вотс\s?ап|վոթսափ|վատսափ)", re.I),
+}
+SERVICE_HREF = {
+    "telegram": re.compile(r"^(?:https?://(?:www\.)?(?:t|telegram)\.me/[^/?#\s]+|tg:)", re.I),
+    "whatsapp": re.compile(r"^(?:https?://(?:wa\.me/\d|api\.whatsapp\.com/send\?(?:.*&)?phone=\d|"
+                           r"web\.whatsapp\.com/send\?(?:.*&)?phone=\d|(?:www\.)?whatsapp\.com/send\?(?:.*&)?phone=\d)|whatsapp:)", re.I),
+}
+# Words that also name a call: "Call or WhatsApp" on a tel: link is not wrong.
+_CALL_WORD = re.compile(r"(?<![^\W\d_])(?:call|phone|ring|تماس|زنگ|اتصال|звон|позвон|զանգ)", re.I)
+
+
+def link_service(words: str, href: str) -> str | None:
+    """The service ("telegram", "whatsapp") a link's `words` name when its `href` leads elsewhere, else None.
+    A link that names both services, or also a call, is left alone."""
+    named = [s for s, p in SERVICE_WORDS.items() if p.search(words)]
+    if len(named) != 1 or _CALL_WORD.search(words):
+        return None
+    service = named[0]
+    return None if SERVICE_HREF[service].match(href.strip()) else service
+
+
+def brand_or_home(n, text: str, site_name: str = "") -> bool:
+    """A link that is the site's name or leads home (class "brand", its words the site's name, or an href of
+    index.html, "./" or "/"): "Telegram Trading" in the header names Telegram and is still the logo, never a button."""
+    href = (n.attrs.get("href") or "").strip().split("#")[0].split("?")[0]
+    name = " ".join((site_name or "").split()).casefold()
+    return ("brand" in (n.attrs.get("class") or "").split()
+            or bool(name) and " ".join(text.split()).casefold() == name
+            or href in ("/", "./", ".") or href.rsplit("/", 1)[-1] == "index.html")
+
+
+def messaging_mismatches(html: str, site_name: str = "") -> list[tuple[str, str, str]]:
+    """(service, href, words) for each link on the page that names Telegram or WhatsApp but leads elsewhere; the
+    site's name and links home are never counted (brand_or_home)."""
+    out = []
+    for n in structure.tree(html).walk():
+        if n.tag != "a" or brand_or_home(n, structure.text_of(html, n), site_name):
+            continue
+        href = n.attrs.get("href") or ""
+        words = " ".join([structure.text_of(html, n), n.attrs.get("aria-label") or "", n.attrs.get("title") or ""])
+        if (service := link_service(words, href)) is not None:
+            out.append((service, href, " ".join(words.split())[:60]))
+    return out
 
 
 def logo_paths(images: list) -> set[str]:
@@ -101,6 +153,11 @@ def check_quality(
         for href in sorted(set(scan.dead_messaging)):
             add(f.path, f'links to "{href}" with no number, which opens the app with nobody to write to; '
                 "remove it (the person gave no number)")
+        for service, href, words in messaging_mismatches(f.content) if BASE_CSS in paths else ():
+            name = "Telegram" if service == "telegram" else "WhatsApp"
+            target = "https://t.me/USERNAME or https://t.me/+NUMBER" if service == "telegram" else "https://wa.me/NUMBER"
+            add(f.path, f'the link "{words}" names {name} but leads to "{href or "(nothing)"}"; link it to {target} '
+                f"with the person's own username or number, or remove it if they gave none")
         missing = sorted({name for name in scan.icons if name not in ICONS})
         if missing:
             shown = ", ".join(n or "(no name: drawn by hand)" for n in missing)
@@ -488,6 +545,32 @@ _CLAIMS = {
         r"(?<!\w)(?:առանց ցավի|ցավազուրկ)" + _E),
     "a guarantee": (
         r"\bguarantee[ds]?\b", _L + r"(?:تضمین|ضمانت)", r"\bضمان\b", _L + r"гаранти\w+", _L + r"երաշխ\w+"),
+    # Promises about the service a shop never made ("We read and answer messages quickly", "fast delivery").
+    "speed": (
+        r"\b(?:answer|reply|respond|get back)\w*\b[^.!?\n]{0,40}?\b(?:quickly|fast|promptly|right away|straight away|"
+        r"immediately|within (?:minutes|the hour|an hour|a day|24 hours|\d+ (?:minutes?|hours?)))\b",
+        r"\b(?:quick|fast|prompt|speedy|rapid|same[- ]day|next[- ]day|express|lightning[- ]fast)\s+"
+        r"(?:repl(?:y|ies)|respons\w+|answers?|delivery|shipping|dispatch|service|turnaround)\b",
+        r"\bin no time\b|\bships? (?:fast|quickly|the same day)\b",
+        _L + r"(?:پاسخ(?: ?گویی)?|جواب(?:گویی)?|ارسال|تحویل|پاسخ ?دهی) ?(?:سریع|فوری)", _L + r"سریع(?:ا)? پاسخ",
+        _AR + r"(?:رد|توصيل|شحن) سريع" + _E,
+        _L + r"быстр\w+ (?:ответ|доставк|отправк)\w*", _L + r"(?:отвечаем|ответим) (?:быстро|сразу)",
+        _L + r"արագ (?:պատասխան|առաքում)\w*"),
+    "security": (
+        r"\bsecure(?:ly)?\b|\bsafe and secure\b|\bsafe(?:ly)? (?:payment|checkout|ordering|shopping)\b",
+        _L + r"(?:امن|ایمن)" + _E, _AR + r"آمن(?:ة)?" + _E,
+        _L + r"безопасн\w+", _L + r"անվտանգ\w*"),
+    "privacy": (
+        r"\bstays? private\b|\bkept private\b|\bprivacy\b|\bconfidential(?:ity)?\b|\byour (?:data|details|information) "
+        r"(?:is|are|stays?) (?:safe|protected)\b|\bnever (?:shared|share your)\b",
+        _L + r"(?:حریم خصوصی|محرمانه)", _AR + r"(?:خصوصية|سرية)" + _E,
+        _L + r"конфиденциальн\w+", _L + r"(?:գաղտնի|գաղտնիություն)\w*"),
+    "encryption": (
+        r"\bencrypt\w*|\bend[- ]to[- ]end\b", _L + r"رمز ?(?:گذاری|نگاری)", _AR + r"(?:مشفر|تشفير)\w*",
+        _L + r"шифр\w*", _L + r"գաղտնագր\w*"),
+    "handmade goods": (
+        r"\bhand[- ]?(?:made|crafted|built|sewn|painted|poured|thrown)\b|\bmass[- ]produced\b|\bby hand\b|\bmade to order\b",
+        _L + r"دست ?(?:ساز|دوز)", _AR + r"(?:مصنوع|صنع) يدوي\w*", _L + r"ручн\w+ работ\w*", _L + r"ձեռագործ\w*"),
     "awards": (
         r"\bawards\b|\baward[- ]winning\b|\ban award\b",
         _L + r"برنده (?:ی )?جایزه", _L + r"جایزه", _AR + r"جائزة" + _E,
@@ -498,6 +581,8 @@ _NOT_CLAIMS = (
     r"\b(?:gift|ssl(?:/tls)?|tls|security|birth|death|marriage) certificat\w+", r"\blicensed under\b",
     r"گواهینامه(?:ی)? (?:رانندگی|ssl)", r"(?:подарочн\w+ |ssl[- ])сертификат\w*", r"сертификат\w* ssl",
     r"(?:նվեր(?:ի)?|ssl)[- ]սերտիֆիկատ\w*",
+    r"\bprivacy (?:policy|notice)\b", r"\bsecure (?:your|a|my) (?:spot|place|seat|table|booking|appointment)\b",
+    r"\bsecurity (?:guards?|services?|systems?|cameras?|company)\b",
 )
 
 

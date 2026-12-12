@@ -205,7 +205,9 @@ def _run(
     plan = plan.model_copy(update={"style": styles.choose(plan.style, request, current_style)})
     restyle = follow_up and plan.style != current_style
     if not follow_up:
-        plan = structure.scrub_plan(plan, "\n".join([request, *(a["answer"] for a in _answers(answers))]))
+        said = "\n".join([request, *(a["answer"] for a in _answers(answers))])
+        plan = structure.scrub_plan(plan, said)
+        plan = planner.without_brand_name(plan, said)  # never "Telegram Trading" unless the person named it so
     if before_build is not None and (code := before_build()):
         yield Event("failed", {"code": code})
         return
@@ -312,7 +314,7 @@ def _run(
         files, fixed = autofix.autofix(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules, whatsapp_green=green,
-            heavy=heavy,
+            heavy=heavy, given=given,
         )
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
@@ -390,6 +392,14 @@ def _run(
             if [f.content for f in trimmed] != [f.content for f in chosen.files]:
                 log.info("pipeline.work_list_left_out")
                 chosen.files, left_out = trimmed, True
+        no_products = False
+        if ours and not follow_up and plan.style == "shop" and not chosen.rejected:
+            # A product list the person named nothing of is made up: it goes, and the details line asks for products.
+            # A page left with nothing but its heading and contact details goes, with every link to it.
+            trimmed, dropped, pages_gone = structure.drop_unnamed_products_site(chosen.files, given, plan.site_name)
+            if dropped:
+                log.info("pipeline.product_list_left_out pages_removed=%s", ",".join(pages_gone) or "-")
+                chosen.files, no_products = trimmed, True
         try:
             with _timed("publishing"):
                 if follow_up:
@@ -417,7 +427,7 @@ def _run(
 
         # The closing message is in the person's language, which may differ from the site's.
         talk = plan.request_language or plan.language
-        add = details.line(details.missing(plan.useful_details, chosen.files, given), talk) if ours else ""
+        add = details.line(details.missing(plan.useful_details, chosen.files, given, products=no_products), talk) if ours else ""
         if left_out:
             add = " ".join(filter(None, [structure.ask_for_work(talk), add]))
         yield Event("summary", summary_event(
