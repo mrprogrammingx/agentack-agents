@@ -33,6 +33,10 @@ class MasterPlan(BaseModel):
         description="Empty unless the request must be refused; then a short reason for the user.",
     )
     site_name: str = ""
+    style: str = Field(
+        default="",
+        description="The design style: clinic, shop, local or portfolio (see \"Design styles\")",
+    )
     summary: str = ""
     audience: str = ""
     language: str = Field(default="en", description="Language of the site content, e.g. en, pt")

@@ -34,8 +34,9 @@ import unicodedata
 from datetime import date
 from urllib.parse import quote_plus
 
-from agent import action_bar, dead_css, jsonld, rtl_fix, share
+from agent import action_bar, dead_css, jsonld, rtl_fix, share, structure
 from agent.checks import FONT_HOSTS, extension, resolve
+from agent.design import styles
 from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
 from agent.quality import _LOGO_WORD, BASE_CSS, find_brand, home_href
@@ -87,12 +88,26 @@ def autofix(
         if any(_named_fonts(css_text)):
             notes.append(f"swapped fonts without {script.name} letters")
     has_base = any(f.path == BASE_CSS for f in kept)
+    style = styles.of_site(kept)  # "" for a site from before styles: nothing below changes its structure
     out: list[SiteFile] = []
     for f in kept:
+        if style and f.encoding == "utf8" and extension(f.path) == "css" and f.path != BASE_CSS:
+            css = structure.strip_css(f.content)
+            if css != f.content:
+                notes.append("removed CSS that redraws the style's lists")
+                f = f.model_copy(update={"content": css})
         if f.encoding != "utf8" or extension(f.path) != "html":
             out.append(f)
             continue
         html = f.content
+        if style:
+            listed = structure.use_style_lists(html, style)
+            if listed != html:
+                notes.append("used the style's lists")
+            boxed = structure.add_containers(listed)
+            if boxed != listed:
+                notes.append("added containers")
+            html = boxed
         if has_base:
             html = link_base_css(html, f.path)
             if html != f.content:

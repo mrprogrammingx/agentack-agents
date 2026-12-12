@@ -1,0 +1,18 @@
+
+/* ---- style: clinic. Calm and light: photo beside the text, numbered steps, roomy rows. ---- */
+:root { --radius: 10px; --shadow: 0 1px 3px rgba(0, 0, 0, .07); }
+.site-header { background: var(--surface); color: var(--ink); }
+.site-header .brand { color: var(--ink); }
+.site-nav a { border-radius: 8px; font-weight: 500; }
+.button { border-radius: 8px; }
+.hero:not(.hero--photo) { background: var(--bg); min-height: 0; padding-block: clamp(2rem, 5vw, 4.5rem); }
+.hero h1 { font-size: clamp(2.2rem, 4.5vw, 3.4rem); }
+.hero__media img { aspect-ratio: 4 / 3; border-radius: 24px; box-shadow: none; }
+.hero__panel { background: var(--surface); color: var(--ink); border-radius: var(--radius); border-inline-start: 4px solid var(--accent); padding: var(--space-3); box-shadow: var(--shadow); }
+.hero__panel h2 { font-size: 1.15rem; }
+.rows { list-style: none; margin: 0; padding: 0; background: var(--surface); color: var(--ink); border-radius: var(--radius); box-shadow: var(--shadow); }
+.rows > li { display: grid; gap: var(--space-1) var(--space-3); padding: var(--space-3); }
+.rows > li + li { border-top: 1px solid var(--line); }
+.rows h3, .rows p { margin: 0; }
+.rows p { color: var(--muted); }
+@media (min-width: 700px) { .rows > li { grid-template-columns: minmax(0, .4fr) minmax(0, .6fr); align-items: baseline; } }

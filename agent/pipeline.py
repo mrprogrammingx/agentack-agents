@@ -13,13 +13,13 @@ import re
 import threading
 import time
 import unicodedata
-from pathlib import Path
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, checks, details, i18n, quality, render
+from agent import autofix, checks, details, i18n, quality, render, structure
 from agent.agents import builder, planner, reviewer
+from agent.design import styles
 from agent.events import clip, clip_list
 from agent.images import text_heavy
 from agent.llm import FallbackLLM, LLMClient, LLMError
@@ -77,6 +77,7 @@ class _Attempt:
     review: Review | None = None
     rejected: bool = False  # AgenTack refused to publish it
     drawn: bool = False  # the drawn-page check (agent/render.py) has looked at it
+    doubts: list[str] = field(default_factory=list)  # for the Reviewer: sections that may hold invented facts
 
     @property
     def ok(self) -> bool:
@@ -183,6 +184,8 @@ def _run(
     ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None,
 ) -> Iterator[Event]:
     follow_up = site_id is not None
+    # The style the site was built in ("" from before styles); None for a new site.
+    current_style = styles.of_site(current_files or []) if follow_up else None
 
     yield Event("planning")
     with _timed("planning"):
@@ -194,10 +197,16 @@ def _run(
                 yield Event("questions", {"questions": questions}, internal={"plan": plan})
                 return
         else:
-            plan = planner.plan(llms.planner, models.planner, request, current_files)
+            plan = planner.plan(llms.planner, models.planner, request, current_files, style=current_style)
     if plan.refusal.strip():
         yield Event("refused", {"reason": clip(plan.refusal, 300)})
         return
+    # Code has the last word on the style: an unknown one gets the default, and a follow-up keeps the site's
+    # own unless the person asked for another look.
+    plan = plan.model_copy(update={"style": styles.choose(plan.style, request, current_style)})
+    restyle = follow_up and plan.style != current_style
+    if not follow_up:
+        plan = structure.scrub_plan(plan, "\n".join([request, *(a["answer"] for a in answers or [])]))
     if before_build is not None and (code := before_build()):
         yield Event("failed", {"code": code})
         return
@@ -216,7 +225,7 @@ def _run(
     carry = [f for f in current_files or [] if f.encoding == "base64" and f.path not in new_paths] + image_files
     # The starter design system: every new site gets it; an existing site keeps it up to date if it has it.
     if not follow_up or any(f.path == autofix.BASE_CSS for f in current_files or []):
-        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css()]
+        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css(plan.style)]
     carry_paths = {f.path for f in carry}
     # Our own sites (with base.css) are drawn in a browser before publishing; the person's own uploaded
     # sites are theirs, so only the static checks look at those.
@@ -268,7 +277,7 @@ def _run(
         with _timed("reviewing"):
             return reviewer.review(
                 llms.reviewer, models.reviewer, request, plan, attempt.files, follow_up,
-                made_up=attempt.built.made_up, images=notes,
+                made_up=attempt.built.made_up, images=notes, restyle=restyle, doubts=attempt.doubts,
             )
 
     def safety_refused(attempt: _Attempt) -> bool:
@@ -300,7 +309,7 @@ def _run(
             built = yield from _build_streaming(
                 lambda on_file: builder.build(
                     llms.builder, models.builder, plan, request, issues, base,
-                    limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours,
+                    limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours, restyle=restyle,
                 ),
                 rounds,
             )
@@ -323,9 +332,13 @@ def _run(
                 files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before,
             ) if i not in found
         ]
+        doubts: list[str] = []
         if ours:
             found += quality.unprovided_claims(files, given, before)
-        attempt = _Attempt(files, found, built, rounds)
+            if not follow_up:  # on a follow-up nothing is questioned: the person may be asking for exactly that
+                unmentioned, doubts = structure.review_unmentioned(files, given)
+                found += [i for i in unmentioned if i not in found]
+        attempt = _Attempt(files, found, built, rounds, doubts=doubts)
         if not found:  # drawing is only worth it once the code checks pass
             attempt.check_issues = drawn_issues(attempt)
         attempts.append(attempt)
@@ -373,6 +386,14 @@ def _run(
                     return
                 yield Event("review", _review_event(chosen))
 
+        left_out = False
+        if ours and not follow_up and plan.style == "portfolio" and not chosen.rejected:
+            # The one removal in code (agent/structure.py): a work list when the person named no work at all.
+            trimmed = [f.model_copy(update={"content": structure.drop_unnamed_work(f.content, given, plan.site_name)})
+                       if f.encoding == "utf8" and checks.extension(f.path) == "html" else f for f in chosen.files]
+            if [f.content for f in trimmed] != [f.content for f in chosen.files]:
+                log.info("pipeline.work_list_left_out")
+                chosen.files, left_out = trimmed, True
         try:
             with _timed("publishing"):
                 if follow_up:
@@ -399,6 +420,8 @@ def _run(
             raise
 
         add = details.line(details.missing(plan.useful_details, chosen.files, given), plan.language) if ours else ""
+        if left_out:
+            add = " ".join(filter(None, [structure.ask_for_work(plan.language), add]))
         yield Event("summary", summary_event(
             chosen.built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add,
         ))
@@ -411,11 +434,9 @@ def _run(
         return
 
 
-def base_css() -> SiteFile:
-    return SiteFile(path=autofix.BASE_CSS, content=_BASE_CSS, encoding="utf8")
-
-
-_BASE_CSS = (Path(__file__).parent / "design" / "base.css").read_text(encoding="utf-8")
+def base_css(style: str = "") -> SiteFile:
+    """The base.css of a site in `style` (agent/design/styles); "" is the core alone."""
+    return SiteFile(path=autofix.BASE_CSS, content=styles.css(style), encoding="utf8")
 
 
 def _build_streaming(call: Callable, round_: int):

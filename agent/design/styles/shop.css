@@ -1,0 +1,43 @@
+
+/* ---- style: shop. Compact header, a short intro, then the products. ---- */
+:root { --radius: 8px; }
+.site-header { background: var(--surface); color: var(--ink); border-bottom: 3px solid var(--accent); backdrop-filter: none; }
+.site-header .brand { color: var(--ink); font-size: 1.2rem; }
+.site-header .container { padding-block: .4rem; }
+.site-nav a { border-radius: 6px; }
+.button { border-radius: 6px; }
+.hero.hero--intro { min-height: 0; padding-block: var(--space-2); gap: var(--space-2); }
+.hero--intro > .container { padding-block: var(--space-2); }
+.hero--intro h1 { font-size: clamp(1.7rem, 3.5vw, 2.5rem) !important; max-width: none; }
+.hero--intro + .section { padding-top: var(--space-4); }
+/* The product grid is its own list (not .grid): two across on the narrowest phone, more where there is room. */
+.products { list-style: none; margin: 0; padding: 0; display: grid; gap: .75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.product { min-width: 0; display: flex; flex-direction: column; gap: .55rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: .65rem; }
+.product__media { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; }
+.product h3 { font-size: 1.05rem; margin: 0; overflow-wrap: break-word; }
+.product p { font-size: .92rem; margin: 0; color: var(--muted); }
+.product .product__price { font-size: 1rem; font-weight: 700; color: var(--ink); }
+.product .button { margin-top: auto; width: 100%; min-height: 44px; padding: .4rem; font-size: .9rem; gap: .35rem; }
+@media (max-width: 640px) { .product .button .icon { display: none; } }
+/* No product alone beside an empty space: a last one left over takes its whole row. */
+.products > li:only-child { grid-column: 1 / -1; max-width: 24rem; }
+@media (max-width: 699px) { .products > li:last-child:nth-child(odd) { grid-column: 1 / -1; } }
+@media (min-width: 700px) and (max-width: 999px) {
+  .products { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .products:has(> :nth-child(2):last-child), .products:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .products:not(:has(> :nth-child(4):last-child)) > li:last-child:nth-child(3n+1):not(:only-child) { grid-column: 1 / -1; }
+}
+@media (min-width: 1000px) {
+  .products { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .products:has(> :nth-child(2):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .products:has(> :nth-child(3):last-child), .products:has(> :nth-child(5):last-child), .products:has(> :nth-child(6):last-child), .products:has(> :nth-child(9):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .products:not(:has(> :nth-child(5):last-child)):not(:has(> :nth-child(9):last-child)) > li:last-child:nth-child(4n+1):not(:only-child) { grid-column: 1 / -1; }
+}
+/* A card given a whole row keeps its picture low, and shows all of the product. */
+@media (max-width: 699px) { .products > li:last-child:nth-child(odd) .product__media { aspect-ratio: auto; height: 11rem; object-fit: contain; } }
+@media (min-width: 700px) and (max-width: 999px) { .products:not(:has(> :nth-child(4):last-child)) > li:last-child:nth-child(3n+1) .product__media { aspect-ratio: auto; height: 14rem; object-fit: contain; } }
+@media (min-width: 1000px) { .products:not(:has(> :nth-child(5):last-child)):not(:has(> :nth-child(9):last-child)) > li:last-child:nth-child(4n+1) .product__media { aspect-ratio: auto; height: 14rem; object-fit: contain; } }
+/* A compact strip of a footer. */
+.site-footer { padding-block: var(--space-3) var(--space-2); }
+.site-footer nav ul { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+.site-footer h3 { font-size: .9rem; margin-bottom: var(--space-1); }

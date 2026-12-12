@@ -14,8 +14,14 @@ PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="
 _INDEX_PREVIEW_CHARS = 12_000
 
 
-def plan(llm, model: str, request: str, current_files: list[SiteFile] | None = None) -> MasterPlan:
-    data = llm.chat(model, PROMPT, [{"role": "user", "content": _request_parts(request, current_files)}], MasterPlan)
+def plan(
+    llm, model: str, request: str, current_files: list[SiteFile] | None = None, *, style: str | None = None,
+) -> MasterPlan:
+    content = _request_parts(request, current_files)
+    if current_files and style is not None:
+        content += (f"\n\n## Existing site: design style\n{style or 'classic (from before styles)'}\n"
+                    "Return `style` empty unless the person clearly asks for a different look.")
+    data = llm.chat(model, PROMPT, [{"role": "user", "content": content}], MasterPlan)
     return MasterPlan.model_validate(data)
 
 

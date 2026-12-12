@@ -39,6 +39,10 @@ A follow-up that only asks for a new name ("call it sweet-lisbon", "rename it to
 - The Builder lists everything it invented (`made_up`: name, hours, prices, people, quotes, ...), and the
   Reviewer fails a site whose list is clearly incomplete. The `summary` event shows the list before
   `published`, with ready follow-up messages ("Add real shop details").
+- A new site is built in one of four **design styles** (`clinic`, `shop`, `local`, `portfolio`;
+  `agent/design/styles/`), picked by the Planner (`clinic` if unknown). Its `base.css` names it on the
+  first line. A follow-up keeps it unless the person asks for a different look; a site from before
+  styles keeps its old look.
 - Each build round's files are the chat's **draft**, previewable for 30 minutes at a signed link, only
   inside a frame; a refusal deletes it at once, publishing replaces it with the live URL.
 - Guest (trial) accounts get AgenTack's guest upload rules in the checks and the Builder's prompt: at most

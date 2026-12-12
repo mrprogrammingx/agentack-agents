@@ -69,7 +69,7 @@ def test_the_builder_cannot_replace_base_css():
         agentack=FakeAgenTack().client(), models=Models("p", "b", "r"),
     ))
     published = next(e for e in events if e.type == "published")
-    assert [f.content for f in published.files if f.path == BASE_CSS] == [base_css().content]
+    assert [f.content for f in published.files if f.path == BASE_CSS] == [base_css("clinic").content]
 
 
 # ---- phone numbers stay left-to-right on right-to-left pages -------------------------------------
