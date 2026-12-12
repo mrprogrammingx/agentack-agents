@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from agent.agents.builder import format_files, today_line
+from agent.design import styles
 from agent.schemas import Issue, MadeUp, MasterPlan, Review, SafetyCheck, SiteFile
 
 PROMPT = (Path(__file__).parent / "prompts" / "reviewer.md").read_text(encoding="utf-8")
@@ -19,6 +20,8 @@ def review(
     *,
     made_up: list[MadeUp] | None = None,
     images: list | None = None,
+    restyle: bool = False,
+    doubts: list[str] | None = None,
 ) -> Review:
     kind = "a change to an existing site" if follow_up else "a new site"
     parts = [
@@ -31,6 +34,13 @@ def review(
     ]
     if images:
         parts.append("## The person's images\n" + "\n".join(note.line() for note in images))
+    if note := styles.REVIEWER_NOTES.get(plan.style):
+        changed = " The person asked for this new look, so a changed layout and styling is right." if restyle else ""
+        parts.append(f"## Design style: {plan.style}\n{note}{changed}")
+    if doubts:
+        parts.append("## Sections code could not judge\nThese may hold facts the person never gave, or may be exactly "
+                     "what they asked for. Decide each from the request and answers; report one only if it is invented.\n"
+                     + "\n".join(f"- {d}" for d in doubts))
     data = llm.chat(model, PROMPT, [{"role": "user", "content": "\n\n".join(parts)}], Review)
     result = Review.model_validate(data)
     if result.issues:

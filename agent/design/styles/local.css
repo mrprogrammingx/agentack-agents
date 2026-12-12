@@ -1,0 +1,40 @@
+
+/* ---- style: local (food, neighbourhood business). Centred, a large photo, menu lists. ---- */
+:root { --radius: 4px; }
+.site-header { position: static; background: var(--bg); backdrop-filter: none; border-bottom: 3px double var(--line); }
+@media (min-width: 641px) {
+  .site-header .container { justify-content: center; gap: .25rem var(--space-2); }
+  .site-header .brand { font-size: 1.8rem; flex-basis: 100%; justify-content: center; }
+  .site-nav ul { justify-content: center; }
+}
+.button { border-radius: 4px; }
+.hero { text-align: center; justify-items: center; }
+.hero > .container { text-align: center; }
+.hero h1, .hero .lead { margin-inline: auto; }
+.hero .actions { justify-content: center; }
+.hero.hero--photo { min-height: min(82vh, 46rem); }
+/* Centred words reach the middle and beyond: one even shade, in both directions. */
+html[dir] .hero.hero--photo::after, html .hero.hero--photo::after { background: rgba(0, 0, 0, .66) !important; }
+.hero.hero--band { min-height: 0; background: var(--accent); color: var(--on-accent); }
+.hero--band h1 { font-size: clamp(2.8rem, 8vw, 5.5rem); }
+.hero--band :is(.lead, .eyebrow, p), .hero--band a:not(.button) { color: var(--on-accent); }
+.hero--band .button { background: var(--surface); border-color: var(--surface); color: var(--ink); }
+.hero--band .button--ghost { background: transparent; border-color: var(--on-accent); color: var(--on-accent); }
+.section__head { margin-inline: auto; text-align: center; }
+.section__head .lead { margin-inline: auto; }
+.menu { list-style: none; margin: 0 auto; padding: 0; max-width: 44rem; text-align: start; }
+.menu > li { padding-block: var(--space-2); border-bottom: 1px dashed var(--line); }
+.menu__line { display: flex; align-items: baseline; gap: .6rem; }
+.menu__name { font-family: var(--font-heading); font-size: 1.2rem; font-weight: 700; min-width: 0; }
+.menu__dots { flex: 1 1 1rem; min-width: 1rem; border-bottom: 2px dotted var(--muted); }
+.menu__price { font-weight: 700; white-space: nowrap; }
+.menu__note { margin: .25rem 0 0; color: var(--muted); }
+.section--dark .menu__note { color: var(--on-dark-muted); }
+.visit { max-width: 36rem; margin-inline: auto; text-align: center; }
+.visit .contact-list { justify-items: center; }
+/* A centred footer. */
+.site-footer { text-align: center; }
+.site-footer .container { flex-direction: column; align-items: center; }
+.site-footer .container > * { flex: 0 0 auto; }
+.site-footer ul { justify-items: center; }
+.site-footer nav ul { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem 1.25rem; }

@@ -11,10 +11,12 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
   for a pinned header and the full-width bar fixed to the bottom of the screen taken together (BAR_MAX_PX and
   BAR_SHARE limit the bar alone; the quick-contact bar must not show on desktop; at the end of the page no text, picture
   or control may lie under a bottom bar);
+- on a styled site, text closer than MIN_EDGE to the side of the screen (content outside a .container);
+- a word of a heading, button or lead broken across two lines (check_and_fix_pages first shrinks that text in code);
 - on a phone, a first screen too tall: the hero's main button must end above the fold (above the bottom bar, if the page has one),
   and some part (FOLD_VISIBLE px) of the hero's picture, or of the next section's heading when the hero has no picture, must show above it;
 - a large solid black area in the screenshot (BLACK_SHARE of one screen), which is how an unstyled
-  shape shows;
+  shape shows; taken with CSS backgrounds off, so a dark theme or a dark section never counts;
 - text that is hard to read: below 4.5:1 contrast with the colour drawn behind it (3:1 for large text,
   24 px or 18.66 px bold), the background found by walking down the elements under the text and
   blending any that are see-through (only below BLOCKING_CONTRAST does it block publishing; weaker
@@ -62,6 +64,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from agent import contrast_fix
 from agent.checks import extension
+from agent.design import styles
 from agent.preview import CONTENT_TYPES
 from agent.schemas import Issue, SiteFile
 
@@ -79,6 +82,9 @@ FOLD_VISIBLE = 48  # px of the hero's picture (or the next heading) that must be
 BLACK_SHARE = 0.25
 OVERLAY_ALPHA = 0.4  # the least opacity of a shade between a photo and the text on it
 OFF_CENTRE = 0.2  # an icon's centre may be off its box's centre by this share of the box
+MIN_EDGE = 8  # px: the least space between text and the side of the screen
+MIN_FIT = 18  # px: a heading is not shrunk below this to keep a word whole
+FIT_START, FIT_END = "/* agentack:fit */", "/* end agentack:fit */"
 MIN_GAP = 8  # px: the least space between text and the header, a picture, or the edge of its card
 MAX_CONTRAST = 3  # unreadable-text problems reported per page
 BLOCKING_CONTRAST = 3.0  # below this, text blocks publishing; up to 4.5:1 (3:1 large) it goes back as "quality"
@@ -145,6 +151,11 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
     first = _measure(base, chosen, deadline)
     if not ours:
         return Drawn(files, _issues(first))
+    fitted = fit_words(base, first)
+    if fitted is not base:
+        base = fitted
+        first = _measure(base, chosen, deadline)
+    files = base
     base, first = contrast_fix.add_hooks(base, first)  # a stable data-ac hook for an element with no id or class
     rules = contrast_fix.plan_rules(first)
     fixed_files = contrast_fix.apply(base, rules, drawn=set(chosen))
@@ -182,6 +193,29 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
         final.append((p, size, d2))
     count = sum(len(r) for r in kept.values())
     return Drawn(final_files, _issues(final), count)
+
+
+def fit_words(files: list[SiteFile], measured: list[tuple[str, str, dict]]) -> list[SiteFile]:
+    """`files` with a smaller font, in styles.css, for each text holding a word broken across lines, so the
+    whole word fits (phones and wider screens apart). `files` itself if there is nothing to do."""
+    rules: dict[tuple[str, str, str], int] = {}
+    for page, size, data in measured:
+        for w in data.get("words", []):
+            if w["fit"] >= MIN_FIT and not w["selector"].startswith("@") and "data-ac" not in w["selector"]:
+                key = (page, size, w["selector"])
+                rules[key] = min(w["fit"], rules.get(key, w["fit"]))
+    if not rules:
+        return files
+    lines = []
+    for (page, size, selector), px in sorted(rules.items()):
+        media = "max-width: 640px" if size == "phone" else "min-width: 641px"
+        up = "body " if selector.startswith("#") else "html body "
+        lines.append(f"@media ({media}) {{ {up}{selector} {{ font-size: {px}px !important; }} }}")
+    block = f"{FIT_START}\n" + "\n".join(lines) + f"\n{FIT_END}\n"
+    if not any(f.path == contrast_fix.STYLES for f in files):
+        return files
+    return [f.model_copy(update={"content": f.content.rstrip() + "\n" + block}) if f.path == contrast_fix.STYLES else f
+            for f in files]
 
 
 def _page_order(p: str) -> tuple[bool, str]:
@@ -223,6 +257,9 @@ def _measure(files: list[SiteFile], pages: list[str], deadline: float) -> list[t
         exc = result["error"]  # Playwright's own errors, a missing browser, a crash, a timeout
         log.warning("render.error error=%s", type(exc).__name__)
         raise RenderError(str(exc)) from exc
+    if not styles.of_site(files):  # a site from before styles: no code here adds its containers, so it isn't blocked
+        for _page, _size, data in result["out"]:
+            data["edge"] = []
     return result["out"]
 
 
@@ -292,6 +329,16 @@ def problems(data: dict, size: str) -> list[str]:
     """What is broken in one drawn page, from the browser's measurements and the screenshot."""
     at = f"at {size} size ({data['width']} px wide)"
     out: list[str] = []
+    for t in data.get("edge", []):
+        out.append(
+            f"text touches the side of the screen {at}: {t['where']} (\"{t['text']}\") is {t['px']} px from the edge; "
+            "put the content of the header, hero, section or footer in a <div class=\"container\">"
+        )
+    for w in data.get("words", []):
+        out.append(
+            f"the word \"{w['word']}\" in {w['where']} is broken across two lines {at}: make that text smaller "
+            "there (a smaller clamp() for the heading) or use a shorter word"
+        )
     for icon in data["icons"]:
         out.append(
             f"an icon ({icon['where']}) is drawn {icon['w']}×{icon['h']} px {at}, covering the page; "
@@ -444,7 +491,7 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
                             # A phone browser widens its own window to fit a page that sticks out, which would
                             # hide the sideways scroll: always compare with the real screen width.
                             data["width"] = width
-                            data["black"] = _black(page, width, height)
+                            data["black"] = _black_unstyled(page, width, height)
                             _measure_opened(page, data)
                         finally:
                             page.close()
@@ -539,6 +586,24 @@ def _measure_opened(page, data: dict) -> None:
     data["contrast"].extend(c for c in opened["contrast"] if c["selector"] not in have)
 
 
+# A dark theme or a near-black section is a choice, and its text is judged by the contrast check. What shows an
+# unstyled shape is paint no stylesheet gave a box: an SVG's default black fill. So CSS backgrounds are taken off
+# for the screenshots, and put back.
+_NO_BACKGROUNDS = ("html, body { background: #fff !important; } "
+                   "body *:not(svg *), body *:not(svg *)::before, body *:not(svg *)::after { background-color: transparent !important; } "
+                   "body::before, body::after { background: none !important; }")
+
+
+def _black_unstyled(page, width: int, height: int) -> float:
+    # Not page.add_style_tag: it waits for an event that never comes with the page's scripts off.
+    page.evaluate("css => { const s = document.createElement('style'); s.id = 'ac-nobg'; s.textContent = css; "
+                  "document.head.appendChild(s); }", _NO_BACKGROUNDS)
+    try:
+        return _black(page, width, height)
+    finally:
+        page.evaluate("() => document.getElementById('ac-nobg')?.remove()")
+
+
 def _black(page, width: int, height: int) -> float:
     """black_share of the page, one screen-high screenshot at a time (at most MAX_BANDS screens), so a long
     page never becomes one huge image in the browser or here."""
@@ -569,7 +634,7 @@ def black_share(png: bytes, screen_height: int) -> float:
 
 
 _LIMITS = {"fold": FOLD_VISIBLE, "icon": ICON_MAX_PX, "cover": COVER_SHARE, "fixed": FIXED_SHARE, "header": HEADER_SHARE, "overlay": OVERLAY_ALPHA,
-           "offcentre": OFF_CENTRE, "gap": MIN_GAP}
+           "offcentre": OFF_CENTRE, "gap": MIN_GAP, "edge": MIN_EDGE}
 _BLACK_LEVEL = 6  # 0-255: darker than this on every channel counts as solid black
 
 
@@ -1149,6 +1214,51 @@ _MEASURE = """
     if (inLast.length === 1 && boxes.filter((b) => Math.abs(b.top - first) < 8).length > 1
         && inLast[0].width < 0.8 * g.getBoundingClientRect().width) {
       out.orphans.push({ where: label(g), n: kids.length });
+    }
+  }
+  // Text against the side of the screen (no container), and a word broken across two lines.
+  out.edge = []; out.words = [];
+  const aside = (el) => {  // in a box that scrolls or clips on purpose, or one fixed to the screen
+    for (let p = el; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (s.position === 'fixed' || (p !== el && /auto|scroll/.test(s.overflowX))) return true;
+    }
+    return false;
+  };
+  for (const el of document.querySelectorAll('body *')) {
+    if (out.edge.length >= 3) break;
+    if (el.closest('svg, script, style, noscript') || !shown(el) || hiddenText(el) || aside(el)) continue;
+    const r = textRect(el);
+    if (!r || r.right <= 0 || r.left >= W) continue;
+    const gap = Math.min(r.left, W - r.right);
+    if (gap < limits.edge) out.edge.push({ where: label(el), px: Math.max(0, Math.round(gap)), text: snippet(el) });
+  }
+  const probe = document.createElement('span');
+  for (const el of document.querySelectorAll('h1, h2, h3, h4, .brand, .button, .lead, .menu__name, .footer-big, .footer-big a')) {
+    if (out.words.length >= 6) break;
+    if (!shown(el) || hiddenText(el)) continue;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let found = false;
+    for (let n = walker.nextNode(); n && !found; n = walker.nextNode()) {
+      for (const m of n.textContent.matchAll(/[^\\s\\-\\u2010-\\u2015\\/\\u00ad]+/g)) {
+        const word = m[0];
+        if (word.length < 4 || word.length > 40 || /[@.:]|[\\u3040-\\u30ff\\u3400-\\u9fff\\u0e00-\\u0e7f]/.test(word)) continue;
+        const range = document.createRange(); range.setStart(n, m.index); range.setEnd(n, m.index + word.length);
+        const tops = [...range.getClientRects()].filter((r) => r.width > 1).map((r) => r.top);
+        const size = parseFloat(getComputedStyle(n.parentElement).fontSize);
+        if (!tops.length || Math.max(...tops) - Math.min(...tops) < size * 0.6) continue;
+        probe.textContent = word; probe.style.cssText = 'white-space:nowrap;position:absolute;visibility:hidden';
+        n.parentElement.appendChild(probe);
+        const need = probe.getBoundingClientRect().width;
+        probe.remove();
+        const cs = getComputedStyle(el);
+        const block = cs.display === 'inline' ? el.parentElement : el;
+        const bs = getComputedStyle(block);
+        const room = block.clientWidth - parseFloat(bs.paddingLeft) - parseFloat(bs.paddingRight);
+        out.words.push({ where: label(el), selector: path(el), word, size, fit: Math.floor(size * Math.min(1, room / need) * 0.97) });
+        found = true;
+        break;
+      }
     }
   }
   // The page's own text colours (base.css tokens), for colours fixed in code (agent/contrast_fix.py).

@@ -1,0 +1,9 @@
+
+/* ---- every style: no empty picture boxes, one column where there is nothing to put beside. ---- */
+.hero__media:not(:has(img, picture, video, svg)) { display: none !important; }
+@media (min-width: 860px) { .hero--split > .container:not(:has(> .hero__media img, > .hero__panel)) { grid-template-columns: minmax(0, 1fr); } }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-3); counter-reset: step; }
+.steps > li { flex: 1 1 14rem; min-width: 0; counter-increment: step; border-top: 2px solid var(--accent); padding-top: var(--space-2); }
+.steps > li::before { content: counter(step); display: block; font-family: var(--font-heading); font-size: 2rem; font-weight: 700; color: var(--accent); line-height: 1.2; }
+.steps > li:lang(fa)::before { content: counter(step, persian); }
+.steps > li:lang(ar)::before { content: counter(step, arabic-indic); }

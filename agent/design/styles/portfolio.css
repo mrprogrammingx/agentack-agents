@@ -1,0 +1,33 @@
+
+/* ---- style: portfolio / studio. Editorial type, large pictures, rules instead of boxes. ---- */
+:root { --radius: 0px; --shadow: none; }
+.site-header { position: static; background: var(--bg); backdrop-filter: none; border-bottom: 0; }
+.site-header .container { padding-block: 1.25rem; }
+.site-nav a { border-radius: 0; font-weight: 500; }
+.button { border-radius: 0; }
+.hero.hero--type { min-height: 0; background: var(--bg); padding-block: clamp(2rem, 7vw, 6rem); }
+.hero--type h1 { font-size: clamp(2.8rem, 8.5vw, 6.5rem); line-height: 1.05; max-width: 14ch; overflow-wrap: break-word; }
+.hero--type .lead { font-size: clamp(1.15rem, 2.2vw, 1.6rem); }
+.hero--type .hero__media { margin-top: var(--space-4); }
+.hero--type .hero__media img { aspect-ratio: 16 / 9; }
+@media (max-width: 640px) {
+  .hero.hero--type h1 { font-size: clamp(1.9rem, 9vw, 2.6rem) !important; }
+  .hero--type .hero__media { margin-top: var(--space-2); }
+}
+.section + .section { border-top: 1px solid var(--line); }
+.section__head { max-width: none; }
+.work { list-style: none; margin: 0; padding: 0; counter-reset: work; }
+.work > li { counter-increment: work; display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); gap: var(--space-1) var(--space-2); padding-block: var(--space-4); border-top: 1px solid var(--ink); }
+.work > li::before { content: counter(work, decimal-leading-zero); font-family: var(--font-heading); font-size: 1.25rem; color: var(--accent); grid-row: span 3; }
+.work > li:lang(fa)::before { content: counter(work, persian); }
+.work > li:lang(ar)::before { content: counter(work, arabic-indic); }
+.work > li > * { grid-column: 2; min-width: 0; }
+.work h3 { font-size: clamp(1.5rem, 3.5vw, 2.6rem); margin: 0; }
+.work p { margin: 0; max-width: 38rem; color: var(--muted); }
+.section--dark .work > li { border-top-color: var(--on-dark-muted); }
+.section--dark .work p { color: var(--on-dark-muted); }
+.work > li > .work__media { grid-column: 1 / -1; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; margin-top: var(--space-2); }
+.split img, .gallery img { border-radius: 0; box-shadow: none; }
+.site-footer .footer-big { flex-basis: 100%; font-family: var(--font-heading); font-size: clamp(1.7rem, 5.5vw, 3.8rem); line-height: 1.25; margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
+.action-bar { background: var(--dark); }
+.action-bar a { color: var(--on-dark); }

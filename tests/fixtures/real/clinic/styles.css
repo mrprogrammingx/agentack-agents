@@ -1,0 +1,133 @@
+:root {
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --tint: #e0f2fe;
+  --ink: #1e293b;
+  --muted: #64748b;
+  --accent: #0ea5e9;
+  --on-accent: #ffffff;
+  --dark: #0c2340;
+  --on-dark: #f0f9ff;
+  --on-dark-muted: #94c8e8;
+  --font-heading: 'Vazirmatn', 'Segoe UI', Tahoma, sans-serif;
+  --font-body: 'Vazirmatn', 'Segoe UI', Tahoma, sans-serif;
+  --radius: 1rem;
+}
+
+/* Hero heading size */
+.hero h1 {
+  font-size: clamp(2rem, 5vw, 3.75rem);
+  line-height: 1.25;
+}
+
+/* Rows list for services */
+ul.rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-md);
+}
+
+ul.rows li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: var(--space-md);
+  box-shadow: 0 2px 12px rgba(14,165,233,.07);
+  transition: box-shadow .2s, transform .2s;
+}
+
+ul.rows li:hover {
+  box-shadow: 0 6px 24px rgba(14,165,233,.14);
+  transform: translateY(-2px);
+}
+
+ul.rows li .icon {
+  flex-shrink: 0;
+  margin-block-start: .15em;
+  color: var(--accent);
+}
+
+ul.rows li h3 {
+  margin-block-end: .25rem;
+  font-size: 1.05rem;
+}
+
+ul.rows li p {
+  margin: 0;
+  color: var(--muted);
+  font-size: .95rem;
+}
+
+/* Steps list */
+ol.steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  counter-reset: steps;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-md);
+}
+
+ol.steps li {
+  counter-increment: steps;
+  position: relative;
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: var(--space-md);
+  padding-block-start: calc(var(--space-md) + .5rem);
+  box-shadow: 0 2px 12px rgba(14,165,233,.07);
+}
+
+ol.steps li::before {
+  content: counter(steps);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  font-size: 1rem;
+  margin-block-end: var(--space-sm);
+}
+
+ol.steps li h3 {
+  margin-block-end: .25rem;
+  font-size: 1.05rem;
+}
+
+ol.steps li p {
+  margin: 0;
+  color: var(--muted);
+  font-size: .95rem;
+}
+
+/* Contact section list alignment */
+#contact .contact-list {
+  margin-inline: auto;
+  text-align: start;
+}
+
+/* agentack:contrast */
+body.ac-page--index header.site-header a.button { background-color: #0a7caf !important; border-color: #0a7caf !important; }
+body.ac-page--index [data-ac="1"] { background-color: #0a7caf !important; border-color: #0a7caf !important; }
+body.ac-page--index [data-ac="2"] { background-color: #0a7caf !important; border-color: #0a7caf !important; }
+body.ac-page--index #team a.button { background-color: #0a7caf !important; border-color: #0a7caf !important; }
+body.ac-page--index section.hero.hero--split p.eyebrow { color: #1e293b !important; }
+body.ac-page--index section.hero.hero--split a.button.button--ghost { color: #1e293b !important; }
+body.ac-page--index #services p.eyebrow { color: #1e293b !important; }
+body.ac-page--index #why-us p.eyebrow { color: #1e293b !important; }
+body.ac-page--index #booking p.eyebrow { color: #1e293b !important; }
+body.ac-page--index #team p.eyebrow { color: #1e293b !important; }
+body.ac-page--index div.split.split--reverse p.eyebrow { color: #1e293b !important; }
+body.ac-page--index [data-ac="3"] { color: #1e293b !important; }
+body.ac-page--index [data-ac="4"] { color: #1e293b !important; }
+/* end agentack:contrast */

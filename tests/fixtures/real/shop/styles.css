@@ -1,0 +1,114 @@
+:root {
+  --bg: #f7f5f2;
+  --surface: #ffffff;
+  --tint: #e8e3dc;
+  --ink: #2c2825;
+  --muted: #6b6460;
+  --accent: #4a6fa5;
+  --on-accent: #ffffff;
+  --dark: #2c2825;
+  --on-dark: #f7f5f2;
+  --on-dark-muted: #b0a99f;
+  --font-heading: 'Playfair Display', Georgia, serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --radius: 0.75rem;
+}
+
+/* ── Menu list ───────────────────────────────────────────── */
+ul.menu {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-width: 42rem;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+ul.menu li {
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  padding-block-end: var(--space-md);
+}
+
+ul.menu li:last-child {
+  border-bottom: none;
+}
+
+.menu__line {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
+.menu__name {
+  font-family: var(--font-heading);
+  font-size: 1.15rem;
+  font-weight: 500;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  white-space: nowrap;
+}
+
+.menu__dots {
+  flex: 1;
+  border-bottom: 2px dotted color-mix(in srgb, var(--ink) 25%, transparent);
+  margin-block-end: 0.25rem;
+  min-width: 1rem;
+}
+
+.menu__price {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.menu__note {
+  margin-block-start: 0.4rem;
+  color: var(--muted);
+  font-size: 0.93rem;
+  line-height: 1.6;
+}
+
+/* ── Visit / order block ─────────────────────────────────── */
+.visit.center {
+  margin-block-start: var(--space-xl);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-md);
+}
+
+.visit .contact-list {
+  justify-content: center;
+}
+
+/* ── Gallery single image ────────────────────────────────── */
+.gallery img {
+  width: 100%;
+  height: auto;
+  max-height: 480px;
+  object-fit: cover;
+  border-radius: var(--radius);
+  display: block;
+}
+
+/* ── Hover & motion ──────────────────────────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  .menu__name {
+    transition: color 0.2s ease;
+  }
+  ul.menu li:hover .menu__name {
+    color: var(--accent);
+  }
+}
+
+/* agentack:contrast */
+body.ac-page--index #pieces p.eyebrow { color: #2c2825 !important; }
+body.ac-page--index [data-ac="1"] { color: #2c2825 !important; }
+body.ac-page--index [data-ac="2"] { color: #2c2825 !important; }
+body.ac-page--index [data-ac="3"] { color: #2c2825 !important; }
+/* end agentack:contrast */

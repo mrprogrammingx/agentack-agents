@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 
 from agent.checks import Limits
+from agent.design import styles
 from agent.design.fonts import script_for
 from agent.schemas import Issue, MadeUp, MasterPlan, SiteFile, SiteFiles
 from agent.stream_paths import FilePaths
@@ -24,6 +25,12 @@ NO_BASE_CSS = (
     "<svg> a width and height."
 )
 MAX_ISSUES = 30
+RESTYLE = (
+    "## New design style\n"
+    "The person asked for a different look. This overrides \"keep the style\": rebuild every page in the structure "
+    "of the design style in your instructions and rewrite styles.css for it. Keep all the text, facts, links, "
+    "pages and pictures."
+)
 
 
 def build(
@@ -39,6 +46,7 @@ def build(
     made_up: list[MadeUp] | None = None,
     on_file: Callable[[str], None] | None = None,
     base_css: bool = True,
+    restyle: bool = False,
 ) -> SiteFiles:
     parts = [
         f"## User request\n{request}",
@@ -57,6 +65,8 @@ def build(
         parts.append("## Current files\n" + format_files(current_files))
     if made_up:
         parts.append("## Made up so far (previous list)\n" + "\n".join(f"- {m.what}: {m.value}" for m in made_up))
+    if restyle:
+        parts.append(RESTYLE)
     if issues:
         lines = [f"- [{i.category}] {i.path or '(site)'}: {i.detail}" for i in issues[:MAX_ISSUES]]
         parts.append("## Issues to fix\n" + "\n".join(lines))
@@ -84,8 +94,9 @@ def build(
             watcher.feed(delta)
 
     messages = [{"role": "user", "content": "\n\n".join(parts)}]
-    data = llm.chat(model, PROMPT, messages, SiteFiles, on_text=on_text) if on_text else llm.chat(
-        model, PROMPT, messages, SiteFiles
+    system = PROMPT + styles.prompt(plan.style) if base_css else PROMPT
+    data = llm.chat(model, system, messages, SiteFiles, on_text=on_text) if on_text else llm.chat(
+        model, system, messages, SiteFiles
     )
     return SiteFiles.model_validate(data)
 
