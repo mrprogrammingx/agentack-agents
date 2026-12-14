@@ -4,7 +4,7 @@
 .site-header { position: static; background: var(--bg); backdrop-filter: none; border-bottom: 0; }
 .site-header .container { padding-block: 1.25rem; }
 .site-nav a { border-radius: 0; font-weight: 500; }
-.button { border-radius: 0; }
+:root { --button-radius: 0; }
 .hero.hero--type { min-height: 0; background: var(--bg); padding-block: clamp(2rem, 7vw, 6rem); }
 .hero--type h1 { font-size: clamp(2.8rem, 8.5vw, 6.5rem); line-height: 1.05; max-width: 14ch; overflow-wrap: break-word; }
 .hero--type .lead { font-size: clamp(1.15rem, 2.2vw, 1.6rem); }

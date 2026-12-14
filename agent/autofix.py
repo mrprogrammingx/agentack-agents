@@ -25,14 +25,20 @@
   accent colour and the first letter of its name (agent/share.py), and the home page gets schema.org JSON-LD for a local
   business from the facts the text states (agent/jsonld.py). Each is rewritten on every run and left alone where the
   page has its own. `allow_svg` and `allow_scripts` are False for guest sites, whose upload rules forbid .svg files and
-  every <script>; `site_url` (not known before publishing) makes the share image absolute.
+  every <script>; `site_url` (not known before publishing) makes the share image absolute;
+- on a site we built, every link to another site (t.me, wa.me, Instagram, a map) opens in a new tab
+  (target="_blank" rel="noopener"); tel:, mailto: and the site's own links stay as they are (new_tab_links);
+- on a styled site, a list of steps written as products becomes .steps, a card list of contact links (Telegram,
+  Phone) written as products becomes the contact section's buttons, and a section shows each contact link once
+  (the buttons, not a list of the same links: agent/structure.py); in the shop style the contact section is marked
+  to be centred, and a home page with no products gets its order band before the contact section (add_order_band).
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
 import re
 import unicodedata
 from datetime import date
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from agent import action_bar, dead_css, jsonld, quality, rtl_fix, share, structure
 from agent.checks import FONT_HOSTS, extension, resolve
@@ -42,7 +48,8 @@ from agent.design.icons import svg as icon_svg
 from agent.quality import _LOGO_WORD, BASE_CSS, find_brand, home_href
 from agent.schemas import SiteFile
 
-__all__ = ["BASE_CSS", "ROBOTS", "autofix", "font_link", "link_base_css", "link_brand", "link_phones", "ltr_numbers"]
+__all__ = ["BASE_CSS", "ROBOTS", "add_order_band", "autofix", "font_link", "link_base_css", "link_brand", "link_phones",
+           "ltr_numbers", "new_tab_links"]
 ROBOTS = "robots.txt"
 STYLES = "styles.css"
 ROBOTS_TEXT = "User-agent: *\nAllow: /\n"  # no Sitemap line: that needs the site's own address, which a file here can't know
@@ -114,6 +121,14 @@ def autofix(
                 if unstocked != listed:
                     notes.append("took stock photos off product cards")
                 listed = unstocked
+            carded = structure.contact_cards_to_buttons(listed)
+            if carded != listed:
+                notes.append("wrote contact cards as the contact section's buttons")
+            listed = carded
+            stepped = structure.products_to_steps(listed)
+            if stepped != listed:
+                notes.append("wrote steps as steps, not products")
+            listed = stepped
             boxed = structure.add_containers(listed)
             if boxed != listed:
                 notes.append("added containers")
@@ -170,11 +185,26 @@ def autofix(
         html = link_phones(html)
         if html != before:
             notes.append("linked phone numbers with tel:")
+        if style:
+            before = html
+            html = structure.one_contact_each(html)
+            if html != before:
+                notes.append("showed each contact link once per section")
+        if style == "shop":
+            html = structure.mark_contact_section(html)
+            before = html
+            html = add_order_band(html, f.path, language, style)
+            if html != before:
+                notes.append("added the order band")
         if has_base:
             before = html
             html = action_bar.add_bar(html, language)
             if html != before:
                 notes.append("added the phone action bar")
+            before = html
+            html = new_tab_links(html, site_url)
+            if html != before:
+                notes.append("opened links to other sites in a new tab")
         out.append(f.model_copy(update={"content": html}) if html != f.content else f)
     if swap:
         out = _use_fonts(out, fonts)
@@ -207,6 +237,132 @@ def autofix(
 
 
 _A_TAG = re.compile(r"""<a\b(?:[^>"']|"[^"]*"|'[^']*')*>""", re.I)
+_TARGET = re.compile(r"""\s+target\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+_REL = re.compile(r"""(\brel\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
+_OTHER_SITE = re.compile(r"^(?:https?:)?//", re.I)
+
+
+def new_tab(tag: str) -> str:
+    """An <a> start tag made to open in a new tab: target="_blank", and rel with noopener (its other words kept)."""
+    tag = _TARGET.sub("", tag)
+    rel = _REL.search(tag)
+    if rel:
+        words = rel.group(3).split()
+        if "noopener" not in [w.lower() for w in words]:
+            tag = tag[:rel.start(3)] + " ".join([*words, "noopener"]) + tag[rel.end(3):]
+        extra = ' target="_blank"'
+    else:
+        extra = ' target="_blank" rel="noopener"'
+    return re.sub(r"\s*(/?)>$", lambda m: extra + m.group(1) + ">", tag, count=1)
+
+
+def new_tab_links(html: str, site_url: str | None = None) -> str:
+    """Every link to another site (http:, https:, //: Telegram, WhatsApp, Instagram, a map) opens in a new tab, so
+    the site stays open behind the chat. tel:, mailto:, links within the site and to its own address are left as
+    they are; a link that already says so is not changed."""
+    own = (urlparse(site_url).hostname or "").lower() if site_url else ""
+
+    def fix(m: re.Match) -> str:
+        tag = m.group(0)
+        href = _HREF.search(tag)
+        target = href.group(2).strip() if href else ""
+        if not _OTHER_SITE.match(target):
+            return tag
+        host = (urlparse(target if target.lower().startswith("http") else "https:" + target).hostname or "").lower()
+        if own and host in (own, "www." + own):
+            return tag
+        has_target = re.search(r"""\btarget\s*=\s*["']?_blank\b""", tag, re.I)
+        rel = _REL.search(tag)
+        if has_target and rel and "noopener" in rel.group(3).lower().split():
+            return tag
+        return new_tab(tag)
+
+    return _A_TAG.sub(fix, html)
+
+
+# ---- a shop without products: the order band -------------------------------------------------------------
+
+ORDER_BAND = {
+    "en": ("Order on {services}", "Order by phone", "Send us a message with what you need.", "Call us and tell us what you need.", " or "),
+    "fa": ("سفارش در {services}", "سفارش تلفنی", "پیامی بفرستید و بگویید چه می‌خواهید.", "تماس بگیرید و بگویید چه می‌خواهید.", " یا "),
+    "ar": ("اطلب عبر {services}", "اطلب بالهاتف", "أرسل لنا رسالة بما تحتاجه.", "اتصل بنا وأخبرنا بما تحتاجه.", " أو "),
+    "ru": ("Заказ в {services}", "Заказ по телефону", "Напишите нам, что вам нужно.", "Позвоните и скажите, что вам нужно.", " или "),
+    "uk": ("Замовлення в {services}", "Замовлення телефоном", "Напишіть нам, що вам потрібно.", "Зателефонуйте й скажіть, що вам потрібно.", " або "),
+    "hy": ("Պատվիրել՝ {services}", "Պատվիրել հեռախոսով", "Գրեք մեզ, թե ինչ է ձեզ պետք։", "Զանգահարեք և ասեք, թե ինչ է ձեզ պետք։", " կամ "),
+    "es": ("Pide por {services}", "Pide por teléfono", "Escríbenos lo que necesitas.", "Llámanos y cuéntanos lo que necesitas.", " o "),
+    "fr": ("Commandez sur {services}", "Commandez par téléphone", "Écrivez-nous ce dont vous avez besoin.", "Appelez-nous et dites-nous ce dont vous avez besoin.", " ou "),
+    "de": ("Bestellen über {services}", "Telefonisch bestellen", "Schreiben Sie uns, was Sie brauchen.", "Rufen Sie an und sagen Sie uns, was Sie brauchen.", " oder "),
+    "pt": ("Peça pelo {services}", "Peça por telefone", "Envie-nos uma mensagem com o que precisa.", "Ligue e diga-nos o que precisa.", " ou "),
+    "it": ("Ordina su {services}", "Ordina per telefono", "Scrivici di cosa hai bisogno.", "Chiamaci e dicci di cosa hai bisogno.", " o "),
+    "tr": ("{services} üzerinden sipariş verin", "Telefonla sipariş verin", "Bize ne istediğinizi yazın.", "Arayın, ne istediğinizi söyleyin.", " veya "),
+}
+
+
+def _band_buttons(html: str, language: str) -> tuple[str, list[str]]:
+    """The order buttons for the band (each order link once, with the words of the page's own button for it when
+    there is one) and the services they open ("WhatsApp", "Telegram"; empty for a phone)."""
+    page_buttons: dict[str, list[str]] = {}
+    for n in structure._page_body(structure.tree(html)):  # not the header's one-word button, the footer or the bar
+        if "button" in n.classes and (key := structure.contact_key(n.attrs.get("href"))):
+            page_buttons.setdefault(key, []).append(html[n.inner:n.close].strip())
+    out, services = [], []
+    for a in structure.order_links(html):
+        href = a.attrs.get("href", "")
+        key = structure.contact_key(href)
+        kind = key.split(":", 1)[0]
+        name = {"whatsapp": "WhatsApp", "telegram": "Telegram"}.get(kind)
+        if name:
+            services.append(action_bar.label(name, language))
+        icon = "phone" if kind == "tel" else "chat"
+        own = page_buttons.get(key, [])
+        # The page's own words for it, those naming the service first ("Order on WhatsApp", not "Order").
+        named = [w for w in own if name and name.lower() in w.lower()]
+        words = (named or own or [None])[0] or (
+            f'<span class="icon" data-icon="{icon}">{icon_svg(icon)}</span>'
+            + (action_bar.label(name, language) if name else action_bar.label("call", language)))
+        out.append(f'<a class="button" href="{href}">{words}</a>')
+    return "".join(out), services
+
+
+def add_order_band(html: str, path: str, language: str, style: str) -> str:
+    """A shop's home page with no products (agent/structure.needs_order_band) with exactly one section.order-band
+    before its contact section, holding the order buttons: written when missing (a filler section with a stock
+    photo is not one), given the buttons when it has none, moved before the contact section, a second one taken out."""
+    if not structure.needs_order_band(html, path, style):
+        return html
+    root = structure.tree(html)
+    bands = [n for n in structure.top_sections(root) if "order-band" in n.classes]
+    buttons, services = _band_buttons(html, language)
+    keys = {structure.contact_key(a.attrs.get("href")) for a in structure.order_links(html)}
+    if bands:
+        band = bands[0]
+        contact = structure.contact_section(html, root)
+        armed = any(structure.contact_key(a.attrs.get("href")) in keys for a in band.walk() if a.tag == "a")
+        if len(bands) == 1 and armed and (contact is None or band.start < contact.start):
+            return html  # already right: where the Builder put it
+        text = html[band.start:band.end]
+        if not armed:
+            box = next((c for c in band.children if "container" in c.classes), band)
+            at = box.close - band.start
+            text = text[:at] + f'<div class="actions">{buttons}</div>' + text[at:]
+        html = structure.splice(html, [(b.start, b.end, "") for b in bands])
+    else:
+        code = (language or "en").strip().lower().replace("_", "-").split("-")[0]
+        head, call_head, line, call_line, word_or = ORDER_BAND.get(code, ORDER_BAND["en"])
+        names = list(dict.fromkeys(services))
+        title = head.format(services=word_or.join(names)) if names else call_head
+        text = (f'<section class="order-band"><div class="container"><h2>{title}</h2>'
+                f'<p>{line if names else call_line}</p><div class="actions">{buttons}</div></div></section>')
+    contact = structure.contact_section(html)
+    if contact is not None:
+        at = contact.start
+    else:
+        m = re.search(r"</main\s*>", html, re.I) or re.search(r"<footer\b", html, re.I) or re.search(r"</body\s*>", html, re.I)
+        if m is None:
+            return html
+        at = m.start()
+    return html[:at] + text + html[at:]
+
 _ARIA_CURRENT = re.compile(r"""\s+aria-current(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""", re.I)
 _CLASS = re.compile(r"""(\bclass\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
 # Each colour word with the endings it may take, and no more: "vert" is in "advertising", "green" in
@@ -546,7 +702,7 @@ def fix_messaging_links(html: str, number: str | None = None, site_name: str = "
         if digits:
             new = service_href(service, digits)
             start_tag = html[n.start:n.inner]
-            fixed = _HREF.sub(lambda m: f'href={m.group(1)}{new}{m.group(1)}', start_tag, count=1)
+            fixed = new_tab(_HREF.sub(lambda m: f'href={m.group(1)}{new}{m.group(1)}', start_tag, count=1))
             edits.append((n.start, n.inner, fixed))
             continue
         box = n.parent

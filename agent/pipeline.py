@@ -78,6 +78,8 @@ class _Attempt:
     rejected: bool = False  # AgenTack refused to publish it
     drawn: bool = False  # the drawn-page check (agent/render.py) has looked at it
     doubts: list[str] = field(default_factory=list)  # for the Reviewer: sections that may hold invented facts
+    # For the Builder's next round, never a reason for one: what it wrote wrong that code already put right.
+    lessons: list[Issue] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -230,8 +232,13 @@ def _run(
     own_photos = any(f.path not in not_hero for f in own)
     if stock is not None and not follow_up and not own_photos and plan.photo_queries:
         with _timed("stock"):
-            fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name)
-            images = [*images, *stock.photos(plan.photo_queries[:6 if plan.style == "shop" else 3], limits, [f for f, _ in images], fits=fits)]
+            # A shop's searches are the store and then one per kind of thing sold: those kinds are what a photo
+            # may show, so a clothes rack on a grocery's site is turned down (in code by its tags, then by the model).
+            kinds = plan.photo_queries[:6] if plan.style == "shop" else []
+            fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, categories=kinds,
+                                 language=plan.language)
+            images = [*images, *stock.photos(plan.photo_queries[:6 if plan.style == "shop" else 3], limits,
+                                             [f for f, _ in images], fits=fits, categories=kinds, summary=plan.summary)]
 
     # Binary files ride along unchanged: the site's current ones, replaced or joined by new images.
     image_files = [f for f, _ in images]
@@ -345,12 +352,19 @@ def _run(
             ) if i not in found
         ]
         doubts: list[str] = []
+        lessons: list[Issue] = []
         if ours:
             found += quality.unprovided_claims(files, given, before)
+            style = styles.of_site(files)
+            if style:
+                found += [i for i in structure.contact_problems(files) if i not in found]
+                found += [i for i in structure.order_band_problems(files, style) if i not in found]
+                # Steps the Builder wrote as products: autofix rewrote them, so this only teaches the next round.
+                lessons = structure.steps_as_products([f for f in built.files if f.encoding == "utf8"])
             if not follow_up:  # on a follow-up nothing is questioned: the person may be asking for exactly that
                 unmentioned, doubts = structure.review_unmentioned(files, given)
                 found += [i for i in unmentioned if i not in found]
-        attempt = _Attempt(files, found, built, rounds, doubts=doubts)
+        attempt = _Attempt(files, found, built, rounds, doubts=doubts, lessons=lessons)
         if not found:  # drawing is only worth it once the code checks pass
             attempt.check_issues = drawn_issues(attempt)
         attempts.append(attempt)
@@ -367,6 +381,7 @@ def _run(
             chosen = attempt
         elif rounds < MAX_FIX_ROUNDS:
             issues = attempt.check_issues or attempt.review.issues or [_vague_fail()]
+            issues = [*issues, *(i for i in attempt.lessons if i not in issues)]
             base, rounds = files, rounds + 1
             continue
         else:
@@ -413,6 +428,10 @@ def _run(
             trimmed, dropped, pages_gone = structure.drop_unnamed_products_site(chosen.files, given, plan.site_name)
             if dropped:
                 log.info("pipeline.product_list_left_out pages_removed=%s", ",".join(pages_gone) or "-")
+                # Now a shop without products: its home page gets the order band (agent/autofix.add_order_band).
+                trimmed = [f.model_copy(update={"content": autofix.new_tab_links(
+                    autofix.add_order_band(f.content, f.path, plan.language, plan.style))})
+                    if f.path == "index.html" and f.encoding == "utf8" else f for f in trimmed]
                 chosen.files, no_products = trimmed, True
         try:
             with _timed("publishing"):

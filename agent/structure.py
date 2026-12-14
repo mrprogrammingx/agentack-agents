@@ -6,7 +6,15 @@ does not reliably follow agent/design/styles/<style>.md:
 - rules in the site's CSS that restyle those lists are removed, so the style's layer draws them;
 - sections about projects, people or equipment the person may never have mentioned are reported, never removed
   (review_unmentioned); the one removal is a portfolio's work list when the person named no work at all
-  (drop_unnamed_work, on a new site after its last fix round).
+  (drop_unnamed_work, on a new site after its last fix round);
+- a list of steps (numbered, or in a section on how to order) is .steps, never .products (products_to_steps);
+- a `.products` list of contact cards (each card only a chat, a number or an address, or the list in the contact
+  section) is not goods: has_products and drop_unnamed_products skip it, and contact_cards_to_buttons writes it as
+  the contact section's buttons;
+- a section shows each contact link (a number, a chat, an address) once: the buttons, not a list of the same links
+  beside them (one_contact_each; repeated_contacts reports what is left), and the contact section is marked;
+- a shop's home page with no products has one section.order-band, with the order buttons, before the contact
+  section (order_band_problems; agent/autofix.add_order_band writes it).
 """
 
 import re
@@ -172,7 +180,9 @@ def use_style_lists(html: str, style: str) -> str:
             continue
         if not all(_is_item(c) for c in n.children):
             continue
-        steps = style != "shop" and all(any("badge" in x.classes for x in c.walk()) for c in n.children)
+        # A shop's badges say "New" or "Sale", so there a grid is steps only when it reads as steps (is_steps).
+        steps = (style != "shop" and all(any("badge" in x.classes for x in c.walk()) for c in n.children)) or (
+            style == "shop" and is_steps(html, n))
         name, tag = ("steps", "ol") if steps else (kind, "ol" if kind == "work" else "ul")
         items = "".join(_item(html, c, "steps" if steps else kind) for c in n.children)
         edits.append((n.start, n.end, f'<{tag} class="{name}">{items}</{tag}>'))
@@ -382,6 +392,8 @@ def _section_of(n: Node) -> Node | None:
 def _is_product_list(html: str, lst: Node) -> bool:
     """A `.products` list that is what the shop sells: an item has a picture, a price or a link (an order button), or
     the section's heading says products. A list of steps or kinds in the same class ("How to order") is not."""
+    if is_contact_cards(html, lst):
+        return False
     items = [c for c in lst.children if c.tag in ("li", "div", "article")]
     if any(x.tag in ("img", "picture", "a", "button") or "product__price" in x.classes for c in items for x in c.walk()):
         return True
@@ -548,3 +560,409 @@ def scrub_plan(plan: MasterPlan, given: str) -> MasterPlan:
 
     pages = [p.model_copy(update={"sections": [s for s in p.sections if not work_list(s)]}) for p in plan.pages]
     return plan.model_copy(update={"pages": pages, "must_include": [m for m in plan.must_include if not work_list(m)]})
+
+
+# ---- steps are .steps, never .products ---------------------------------------------------------------------
+# A live build drew "How to order" as <ul class="products">: three cards that looked like goods for sale.
+
+_STEPS_HEAD = re.compile(
+    r"\bhow\b.{0,24}\b(?:order|buy|works?|shop|get|book|pay|start)\b|\bsteps?\b|\bprocess\b|\bordering\b|\border(?:s)?\b|"
+    r"(?<!\w)(?:نحوه|چگونه|مراحل|مرحله|سفارش)|как (?:заказать|купить|это работает|мы работаем)|\bшаг|порядок заказа|"
+    r"\bзаказ|як замовити|\bкрок|замовлен|كيف|خطوات|طريقة الطلب|اطلب|ինչպես|քայլ|պատվեր|\bcómo\b|\bpasos\b|\bpedido|"
+    r"comment (?:commander|ça marche)|étapes|\bcommande|so funktioniert|schritte|\bbestell|como (?:pedir|funciona)|"
+    r"\bpassos\b|encomend|come ordinare|\bpassaggi\b|\bordina(?:re|zione)\b|\bnasıl\b|\badım|sipariş", re.IGNORECASE)
+_STEP_NUMBER = re.compile(
+    r"^\s*(?:(?:step|шаг|крок|مرحله|خطوة|քայլ|paso|étape|schritt|passo|adım)\s*)?([\d۰-۹٠-٩]+)\s*(?:[.):\-–]\s*|\s)",
+    re.IGNORECASE)
+# A number written before a step: an element holding only it, or "1." / "Step 1:" in the text.
+_NUMBER_EL = r"""<(?P<t>span|div|strong|b|em|p|small)\b[^>]*>\s*(?:step\s*)?[\d۰-۹٠-٩]+\s*[.):]?\s*</(?P=t)>"""
+_NUMBER_TEXT = r"(?:step\s*)?[\d۰-۹٠-٩]+\s*[.):\-–]\s*"
+_LEADING_NUMBER = re.compile(rf"^\s*(?:{_NUMBER_EL}|{_NUMBER_TEXT})", re.IGNORECASE)
+
+
+def _items(lst: Node) -> list[Node]:
+    return [c for c in lst.children if c.tag in ("li", "div", "article")]
+
+
+def _numbered(html: str, items: list[Node]) -> bool:
+    """Every item starts with its number, 1, 2, 3… in order (a badge, "Step 1", "1.")."""
+    found = [_STEP_NUMBER.match(_text(html, c)) for c in items]
+    if not all(found):
+        return False
+    import unicodedata
+
+    numbers = [int("".join(str(unicodedata.decimal(ch)) for ch in m.group(1))) for m in found]
+    return numbers == list(range(numbers[0], numbers[0] + len(numbers))) and numbers[0] in (0, 1)
+
+
+def is_steps(html: str, lst: Node) -> bool:
+    """A list of steps, whatever its class: no pictures or prices, and its items numbered 1, 2, 3 (or an <ol>), or,
+    without an order button on each, in a section whose heading is about ordering or how something is done."""
+    items = _items(lst)
+    if len(items) < 2:
+        return False
+    if any(x.tag in ("img", "picture", "video") or "product__price" in x.classes for c in items for x in c.walk()) \
+            or any(_PRICE.search(_text(html, c)) for c in items):
+        return False
+    if is_contact_cards(html, lst):
+        return False
+    if lst.tag == "ol" or _numbered(html, items):
+        return True
+    if all(any(x.tag == "button" or x.tag == "a" and "button" in x.classes for x in c.walk()) for c in items):
+        return False  # each with its own order button: products
+    section = _section_of(lst)
+    heads = [x for x in (section.walk() if section is not None else ()) if x.tag in ("h1", "h2") or "eyebrow" in x.classes]
+    return any(_STEPS_HEAD.search(_text(html, h)) for h in heads if not _inside(h, lst))
+
+
+def _steps(html: str) -> list[Node]:
+    return [n for n in tree(html).walk() if "products" in n.classes and n.tag in ("ul", "ol", "div") and is_steps(html, n)]
+
+
+def products_to_steps(html: str) -> str:
+    """Each `.products` list that is steps (is_steps) written as base.css's numbered <ol class="steps">: one <li> per
+    step with its heading and text, without the number the list now draws, badges or icons. A product list is left
+    alone, so agent/structure.drop_unnamed_products still sees it; a list of steps is never removed with it."""
+    edits = []
+    for lst in [n for n in tree(html).walk() if "products" in n.classes and n.tag in ("ul", "ol", "div")]:
+        if not is_steps(html, lst):
+            continue
+        out = []
+        for c in _items(lst):
+            if c.find("h3", "h4") is not None:
+                item = _item(html, c, "steps")
+                item = re.sub(rf"<h3>\s*{_NUMBER_TEXT}", "<h3>", item, count=1, flags=re.IGNORECASE)
+                item = re.sub(rf"</h3>\s*(?:{_NUMBER_EL}|{_NUMBER_TEXT}|[\d۰-۹٠-٩]+\s*(?=<|$))", "</h3>", item, count=1,
+                              flags=re.IGNORECASE)
+                out.append(item)
+            else:
+                inner = _ICONS.sub("", html[c.inner:c.close])
+                out.append(f"<li>{_LEADING_NUMBER.sub('', inner, count=1).strip()}</li>")
+        ident = f' id="{lst.attrs["id"]}"' if lst.attrs.get("id") else ""
+        edits.append((lst.start, lst.end, f'<ol class="steps"{ident}>{"".join(out)}</ol>'))
+    return splice(html, edits)
+
+
+def steps_as_products(files) -> list:
+    """Quality issues for the Builder: a list of steps it wrote as `.products` (agent/autofix rewrites it, so the
+    issue only teaches the next round; agent/pipeline.py gives it as a lesson, never as a reason for a round)."""
+    from agent.schemas import Issue
+
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or not f.path.endswith(".html"):
+            continue
+        for lst in _steps(f.content):
+            section = _section_of(lst)
+            head = section.find("h2") if section is not None else None
+            name = _text(f.content, head) if head is not None else "steps"
+            out.append(Issue(category="quality", path=f.path, detail=(
+                f'the steps under "{name}" are written as products (.products); a list of steps is '
+                '<ol class="steps"> with one <li> per step (an <h3> and a line), never .products or .product')))
+    return out
+
+
+# ---- each contact link once per section ----------------------------------------------------------------------
+# A live build showed the same number and chats four times: a contact list, buttons under it, the footer and the
+# phone bar. The header button, the footer and the bar are expected; inside one section, one of each is enough.
+
+_CONTACT_HEAD = re.compile(
+    r"contact|get in touch|reach us|find us|visit us|questions\??$|talk to us|(?<!\w)(?:تماس|ارتباط)|контакт|связ|"
+    r"зв.?язок|اتصل|تواصل|կապ|contacto|kontakt|iletişim|contatt|nous joindre|fale conosco", re.IGNORECASE)
+
+
+def contact_key(href: str | None) -> str | None:
+    """The same contact, however its link is written: tel: digits, a WhatsApp number, a Telegram name, an email."""
+    h = (href or "").strip()
+    low = h.lower()
+    if low.startswith("tel:"):
+        digits = re.sub(r"\D", "", h[4:])
+        return f"tel:{digits}" if digits else None
+    if low.startswith("mailto:"):
+        address = low[7:].split("?")[0].strip()
+        return f"mailto:{address}" if address else None
+    m = re.match(r"^https?://(?:wa\.me/|(?:api|web)\.whatsapp\.com/send/?\?(?:[^#]*&)?phone=)\+?(\d+)", low)
+    if m:
+        return f"whatsapp:{m.group(1)}"
+    m = re.match(r"^https?://(?:t|telegram)\.me/([^/?#\s]+)", low)
+    if m:
+        return f"telegram:{m.group(1).lstrip('+')}"
+    m = re.match(r"^https?://(?:www\.)?(?:instagram\.com|instagr\.am)/([^/?#\s]+)", low)
+    if m:
+        return f"instagram:{m.group(1)}"
+    return None
+
+
+def top_sections(root: Node) -> list[Node]:
+    """The page's sections (a <section>, or the hero), not those inside another one."""
+    out = []
+    for n in root.walk():
+        if (n.tag == "section" or "hero" in n.classes) and not any(
+                p.tag == "section" or "hero" in p.classes for p in _ancestors(n)):
+            out.append(n)
+    return out
+
+
+_ITEMS = {"product", "products", "card", "tile", "tiles", "grid", "menu", "rows", "work"}
+
+
+def _in_item(n: Node, section: Node) -> bool:
+    """A link on a card or in a list of goods: each card's own order button is not a repeat."""
+    return any(_ITEMS & set(p.classes) for p in _ancestors(n) if _inside(p, section) and p is not section)
+
+
+def _section_contacts(section: Node) -> list[Node]:
+    return [n for n in section.walk() if n.tag == "a" and contact_key(n.attrs.get("href")) and not _in_item(n, section)]
+
+
+def contact_section(html: str, root: Node | None = None) -> Node | None:
+    """The section that says how to get in touch: one named so (id, class or heading), else the last one in the page
+    with a contact link. Never the hero or the order band."""
+    root = root or tree(html)
+    tops = [s for s in top_sections(root) if not {"hero", "order-band"} & set(s.classes)]
+    for s in tops:
+        head = s.find("h2")
+        if "contact" in (s.attrs.get("id", "") + " " + s.attrs.get("class", "")).lower() or (
+                head is not None and _CONTACT_HEAD.search(_text(html, head))):
+            return s
+    with_links = [s for s in tops if _section_contacts(s) and not any(_ITEMS & set(n.classes) for n in s.walk())]
+    return with_links[-1] if with_links else None
+
+
+def _section_name(html: str, section: Node) -> str:
+    head = section.find("h1", "h2")
+    return _text(html, head) if head is not None else section.attrs.get("id", "") or "a section"
+
+
+def repeated_contacts(html: str) -> list[tuple[str, str, int]]:
+    """(section name, link, times) for each contact link shown more than once in one section."""
+    out = []
+    for s in top_sections(tree(html)):
+        counts: dict[str, list[str]] = {}
+        for a in _section_contacts(s):
+            counts.setdefault(contact_key(a.attrs.get("href")), []).append(a.attrs.get("href", ""))
+        out += [(_section_name(html, s), hrefs[0], len(hrefs)) for hrefs in counts.values() if len(hrefs) > 1]
+    return out
+
+
+def contact_problems(files) -> list:
+    """Quality issues: a contact link shown twice in one section (the header button, the footer and the phone bar
+    are outside the sections and don't count)."""
+    from agent.schemas import Issue
+
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or not f.path.endswith(".html"):
+            continue
+        for name, href, times in repeated_contacts(f.content):
+            out.append(Issue(category="quality", path=f.path, detail=(
+                f'the section "{name}" shows the contact link "{href}" {times} times; show each contact link once '
+                "per section: keep the buttons, without a list of the same links beside them")))
+    return out
+
+
+def _is_contact_list(html: str, n: Node) -> bool:
+    if n.tag not in ("ul", "ol", "dl"):
+        return False
+    if "contact-list" in n.classes:
+        return True
+    items = [c for c in n.children if c.tag in ("li", "div")]
+    return bool(items) and all(any(x.tag == "a" and contact_key(x.attrs.get("href")) for x in c.walk()) for c in items)
+
+
+def one_contact_each(html: str) -> str:
+    """In a section with contact buttons and a contact list beside them, the buttons stay: a list entry whose link a
+    button already has goes, one with a link no button has becomes a button beside the others, and one without a
+    link (an address, the hours) stays. A list left empty goes."""
+    edits = []
+    for s in top_sections(tree(html)):
+        lists = [n for n in s.walk() if _is_contact_list(html, n) and not _in_item(n, s)]
+        buttons = [a for a in _section_contacts(s) if "button" in a.classes and not any(_inside(a, lst) for lst in lists)]
+        if not lists or not buttons:
+            continue
+        keys = {contact_key(a.attrs.get("href")) for a in buttons}
+        added: list[str] = []
+        for lst in lists:
+            entries = [c for c in lst.children if c.tag in ("li", "div", "dt", "dd")]
+            gone = []
+            for c in entries:
+                links = [x for x in c.walk() if x.tag == "a" and contact_key(x.attrs.get("href"))]
+                if not links:
+                    continue
+                for a in links:
+                    key = contact_key(a.attrs.get("href"))
+                    if key not in keys:
+                        keys.add(key)
+                        label = _ICON_ONLY.sub("", html[a.inner:a.close]).strip()
+                        added.append(f'<a class="button button--ghost" href="{a.attrs["href"]}">{label}</a>')
+                gone.append(c)
+            if len(gone) == len(entries):
+                edits.append((lst.start, lst.end, ""))
+            else:
+                edits += [(c.start, c.end, "") for c in gone]
+        if added:
+            last = buttons[-1]
+            edits.append((last.end, last.end, "".join(added)))
+    return splice(html, edits)
+
+
+def mark_contact_section(html: str) -> str:
+    """The contact section gets the class section--contact (the shop style centres it)."""
+    s = contact_section(html)
+    if s is None or "section--contact" in s.classes:
+        return html
+    start = html[s.start:s.inner]
+    cls = re.search(r"""\bclass\s*=\s*(["'])(.*?)\1""", start, re.IGNORECASE | re.DOTALL)
+    new = (start[:cls.start(2)] + (cls.group(2) + " section--contact").strip() + start[cls.end(2):] if cls
+           else re.sub(r"^<(\w+)", r'<\1 class="section--contact"', start))
+    return html[:s.start] + new + html[s.inner:]
+
+
+# ---- contact cards are not products ----------------------------------------------------------------------------
+# A live build drew "Get in touch" as <ul class="products">: a Telegram card and a Phone card, each with its button.
+# It read as two goods for sale, and as products it kept the page from getting its order band.
+
+# A way to reach someone, by name, in the languages we build in.
+_CHANNEL = re.compile(
+    r"\b(?:telegram|whats\s?app|viber|signal|messenger|instagram|phone|telephone|call(?: us)?|mobile|e-?mail|mail|"
+    r"chat|message us|write to us|dm)\b|(?<!\w)(?:تلگرام|واتس\s?اپ|واتساپ|اینستاگرام|تلفن|تماس|موبایل|ایمیل|"
+    r"تيليجرام|تلغرام|واتساب|انستغرام|هاتف|اتصل|بريد)|телеграм|ватсап|вотсап|инстаграм|телефон|звон|почт|вайбер|"
+    r"հեռախոս|զանգ|տելեգրամ|վաթսափ|teléfono|llámanos|correo|téléphone|appelez|courriel|telefon|anruf|e-posta|"
+    r"arayın|telefono|chiamaci|ligue", re.IGNORECASE)
+# The contact itself: a number, @name or an email address.
+_CONTACT_ITSELF = re.compile(r"^\s*(?:\+?\d[\d\s().-]{6,}\d|@\w[\w.]*|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)\s*$")
+
+
+def _names_a_channel(html: str, card: Node) -> bool:
+    """A card about a way to reach the shop, not a thing for sale with an order button: its heading names the channel
+    ("Telegram", "Phone"), a link shows the contact itself (a number, @name, an email), or, without a heading, the
+    card is only a few words naming the channel. "Rice" with "Order on Telegram" is a product."""
+    head = card.find("h2", "h3", "h4")
+    if head is not None and _CHANNEL.search(_text(html, head)):
+        return True
+    if any(_CONTACT_ITSELF.match(_text(html, a)) for a in card.walk() if a.tag == "a"):
+        return True
+    return head is None and len(_text(html, card).split()) <= 4 and bool(_CHANNEL.search(_text(html, card)))
+
+
+def is_contact_cards(html: str, lst: Node) -> bool:
+    """A card list that says how to reach the shop, not what it sells: no pictures or prices, and either every card's
+    links are contact links (a chat, a number, an email, Instagram; at least one in all) and every card names its
+    channel or shows the contact (_names_a_channel), or the list is in the contact section."""
+    items = _items(lst)
+    if not items or any(x.tag in ("img", "picture", "video") or "product__price" in x.classes
+                        for c in items for x in c.walk()) or any(_PRICE.search(_text(html, c)) for c in items):
+        return False
+    links = [x for c in items for x in c.walk() if x.tag == "a"]
+    if links and all(contact_key(a.attrs.get("href")) for a in links) and all(_names_a_channel(html, c) for c in items):
+        return True
+    section = _section_of(lst)
+    contact = contact_section(html)
+    return section is not None and contact is not None and section.start == contact.start
+
+
+def contact_cards_to_buttons(html: str) -> str:
+    """Each `.products` list of contact cards (is_contact_cards) written as the contact section's buttons in a
+    <div class="actions">: each card's contact link once (a link the section already shows elsewhere is left out),
+    the first filled and the rest the second button. A card with no link (an address, the hours) stays as a line."""
+    root = tree(html)
+    edits = []
+    for lst in [n for n in root.walk() if "products" in n.classes and n.tag in ("ul", "ol", "div")]:
+        if not is_contact_cards(html, lst):
+            continue
+        section = _section_of(lst)
+        seen = {contact_key(a.attrs.get("href")) for a in (_section_contacts(section) if section is not None else ())
+                if not _inside(a, lst)}
+        lines, buttons = [], []
+        for c in _items(lst):
+            links = [x for x in c.walk() if x.tag == "a" and contact_key(x.attrs.get("href"))]
+            if not links:
+                words = _text(html, c)
+                if words:
+                    lines.append(f"<p>{words}</p>")
+                continue
+            a = next((x for x in links if "button" in x.classes), links[0])
+            key = contact_key(a.attrs.get("href"))
+            if key in seen:
+                continue
+            seen.add(key)
+            label = html[a.inner:a.close].strip() or _text(html, c.find("h3", "h4") or a)
+            start = html[a.start:a.inner]
+            cls = "button" if not buttons else "button button--ghost"
+            start = (re.sub(r"""\bclass\s*=\s*(["']).*?\1""", f'class="{cls}"', start, count=1, flags=re.I | re.S)
+                     if re.search(r"\bclass\s*=", start, re.I) else re.sub(r"^<a\b", f'<a class="{cls}"', start))
+            buttons.append(f"{start}{label}</a>")
+        out = "".join(lines) + (f'<div class="actions">{"".join(buttons)}</div>' if buttons else "")
+        edits.append((lst.start, lst.end, out))
+    return splice(html, edits)
+
+
+# ---- a shop without products: one order band before the contact section ------------------------------------
+
+def has_products(html: str) -> bool:
+    """A product list (`.products` that is what the shop sells, not steps or kinds)."""
+    return any(_is_product_list(html, n) and not is_steps(html, n)
+               for n in tree(html).walk() if "products" in n.classes)
+
+
+_ORDER_HREF = re.compile(r"^https?://(?:wa\.me/\+?\d|(?:api|web)\.whatsapp\.com/send/?\?(?:[^#]*&)?phone=\d|(?:t|telegram)\.me/[^/?#\s]+)", re.IGNORECASE)
+
+
+def _page_body(root: Node) -> list[Node]:
+    """Links outside the header, the footer and our phone bar."""
+    return [n for n in root.walk() if n.tag == "a" and not any(
+        p.tag in ("header", "footer") or "site-header" in p.classes or "site-footer" in p.classes
+        or "action-bar" in p.classes for p in _ancestors(n))]
+
+
+def order_links(html: str) -> list[Node]:
+    """The page's order links, each once, in page order: its WhatsApp and Telegram links, else its phone (tel:)."""
+    root = tree(html)
+    links = _page_body(root) or [n for n in root.walk() if n.tag == "a"]
+    chats, calls, seen = [], [], set()
+    for a in links:
+        href = a.attrs.get("href") or ""
+        key = contact_key(href)
+        if key is None or key in seen:
+            continue
+        if _ORDER_HREF.match(href):
+            chats.append(a)
+            seen.add(key)
+        elif key.startswith("tel:"):
+            calls.append(a)
+            seen.add(key)
+    return chats or calls[:1]
+
+
+def needs_order_band(html: str, path: str, style: str) -> bool:
+    """The home page of a shop with no products and a way to order."""
+    return style == "shop" and path == "index.html" and not has_products(html) and bool(order_links(html))
+
+
+def order_band_problems(files, style: str) -> list:
+    """Quality issues: a shop's home page with no products needs exactly one section.order-band, before the contact
+    section, holding the order buttons. A section of other words and a stock photo is not one."""
+    from agent.schemas import Issue
+
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or f.path != "index.html" or not needs_order_band(f.content, f.path, style):
+            continue
+        root = tree(f.content)
+        bands = [n for n in top_sections(root) if "order-band" in n.classes]
+        contact = contact_section(f.content, root)
+        keys = {contact_key(a.attrs.get("href")) for a in order_links(f.content)}
+        if len(bands) != 1:
+            out.append(Issue(category="quality", path=f.path, detail=(
+                f"the page has {len(bands)} order bands; a shop with no products shows one <section "
+                'class="order-band"> (an <h2> on how to order, one line and <div class="actions"> with the order '
+                "buttons) before the contact section")))
+            continue
+        band = bands[0]
+        if not any(contact_key(a.attrs.get("href")) in keys for a in band.walk() if a.tag == "a"):
+            out.append(Issue(category="quality", path=f.path, detail=(
+                'the order band (section.order-band) has no order button; put the order links in its <div class="actions">')))
+        if contact is not None and band.start > contact.start:
+            out.append(Issue(category="quality", path=f.path, detail=(
+                "the order band (section.order-band) comes after the contact section; put it before")))
+    return out

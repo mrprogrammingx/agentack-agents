@@ -4,7 +4,8 @@ On a phone only (base.css: width up to 640 px and height from 560 px) a bar is f
 at most three actions, in this order: write (WhatsApp; else Telegram; else email), call (the first tel: link), map (the
 first link to a map service). Each is a link the page already contains, with an icon from our set and a label in the
 page's language. The page gets no bar when it has none of them, or a bar of its own (class "action-bar" not ours).
-Sizes (base.css): 44 to 52 px high and at most 6.5% of the screen, under the drawn check's limits (agent/render.py:
+A link to another site (WhatsApp, Telegram, a map) opens in a new tab (target="_blank" rel="noopener"), so the page
+stays open behind the app; tel: and mailto: open as they are. Sizes (base.css): 44 to 52 px high and at most 6.5% of the screen, under the drawn check's limits (agent/render.py:
 BAR_MAX_PX, BAR_SHARE, and the header and the bar together under HEADER_SHARE); the page gets matching bottom padding
 (body:has(> .action-bar)) so the footer and the last lines stay clear. The bar is written again on each run.
 """
@@ -129,8 +130,9 @@ def add_bar(html: str, language: str = "en") -> str:
     for kind, href in items:
         icon, key = _KINDS[kind]
         text = (kind == "whatsapp" and scan.wording) or label(key, lang)
+        new_tab = ' target="_blank" rel="noopener"' if re.match(r"^(?:https?:)?//", href, re.I) else ""
         parts.append(
-            f'<a href="{htmllib.escape(href, quote=True)}"><span class="icon" data-icon="{icon}">{icon_svg(icon)}</span>'
+            f'<a href="{htmllib.escape(href, quote=True)}"{new_tab}><span class="icon" data-icon="{icon}">{icon_svg(icon)}</span>'
             f"<span>{htmllib.escape(text)}</span></a>"
         )
     bar = f'\n<nav class="action-bar" aria-label="{htmllib.escape(label("bar", lang), quote=True)}" {MARK}>{"".join(parts)}</nav>'

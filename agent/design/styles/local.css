@@ -7,7 +7,7 @@
   .site-header .brand { font-size: 1.8rem; flex-basis: 100%; justify-content: center; }
   .site-nav ul { justify-content: center; }
 }
-.button { border-radius: 4px; }
+:root { --button-radius: 4px; }
 .hero { text-align: center; justify-items: center; }
 .hero > .container { text-align: center; }
 .hero h1, .hero .lead { margin-inline: auto; }

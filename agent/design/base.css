@@ -102,9 +102,21 @@ a:hover { text-decoration-thickness: 2px; }
 .site-nav a[aria-current="page"] { color: var(--accent); box-shadow: inset 0 -3px 0 -1px currentColor; border-radius: 0; background: none; }
 
 /* Buttons */
-.button { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 48px; max-width: 100%; padding: .7rem 1.4rem; line-height: 1.25; text-align: center; border-radius: 999px; border: 2px solid var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; text-decoration: none; transition: transform .15s ease, box-shadow .15s ease; }
-.button:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
-.button--ghost { background: transparent; color: var(--accent); }
+/* Filled, with a soft shadow; lifted and a little darker under the pointer, pressed back down on a click, and a
+   clear ring when reached by keyboard. Darker by filter, so a button a page colours itself darkens the same way.
+   The second button (.button--ghost) is filled too, in a light tint of the accent with the text colour (on a
+   dark section a light tint of its text colour), never a thin outline; both keep text at 4.5:1 or more. */
+.button { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 48px; max-width: 100%; padding: .8rem 1.6rem; line-height: 1.25; text-align: center; border-radius: var(--button-radius, 999px); border: 2px solid var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; letter-spacing: .01em; text-decoration: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08), 0 6px 16px -8px rgba(0, 0, 0, .35); transition: transform .15s ease, box-shadow .15s ease, filter .15s ease; }
+/* The header's button keeps the header as tall as before: the same height, only the finish changes. */
+.site-header .button { padding: .7rem 1.4rem; letter-spacing: normal; }
+.button:hover { transform: translateY(-2px); filter: brightness(.93); box-shadow: 0 2px 4px rgba(0, 0, 0, .08), 0 12px 24px -10px rgba(0, 0, 0, .4); }
+.button:active { transform: translateY(0); filter: brightness(.86); box-shadow: 0 1px 2px rgba(0, 0, 0, .14); }
+.button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: var(--button-radius, 999px); }
+:is(.section--dark, .hero--photo, .site-footer) .button:focus-visible { outline-color: var(--on-dark); }
+@media (prefers-reduced-motion: reduce) { .button, .button:hover, .button:active { transition: none; transform: none; } }
+.button--ghost { background: color-mix(in srgb, var(--accent) 13%, var(--surface)); color: var(--ink); border-color: transparent; }
+:is(.section--dark, .hero--photo, .site-footer) .button--ghost { background: color-mix(in srgb, var(--on-dark) 14%, transparent); color: var(--on-dark); border-color: color-mix(in srgb, var(--on-dark) 30%, transparent); }
 /* A WhatsApp button is a normal accent .button with the chat icon (the icon says WhatsApp). The brand green is
    only for a person who asks for it: add .button--whatsapp-green; no page writes a green of its own. */
 .button--whatsapp-green { background: var(--whatsapp); border-color: var(--whatsapp); color: #fff; }
@@ -128,7 +140,6 @@ a:hover { text-decoration-thickness: 2px; }
 .hero--photo h1, .hero--photo .lead, .hero--photo .eyebrow, .hero--photo p { color: var(--on-dark) !important; text-shadow: 0 1px 12px rgba(0,0,0,.45); }
 .hero--photo .container { position: relative; z-index: 1; }
 .hero--photo .lead { color: var(--on-dark-muted); }
-.hero--photo .button--ghost { color: var(--on-dark); border-color: var(--on-dark); }
 .hero--split .container { display: grid; gap: var(--space-4); align-items: center; }
 @media (min-width: 860px) { .hero--split .container { grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); } }
 .hero__media img { border-radius: var(--radius); box-shadow: var(--shadow); aspect-ratio: 4 / 5; object-fit: cover; width: 100%; }
