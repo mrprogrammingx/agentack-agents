@@ -490,9 +490,20 @@ def test_a_text_picture_behind_the_hero_is_blocked(path, content):
     assert [i.category for i in found] == [quality.BROKEN]
 
 
-def test_a_text_picture_beside_the_text_is_fine():
-    page = ('<section class="hero hero--split"><div class="container"><div class="hero__media">'
-            '<img src="images/card.webp"></div></div></section>')
+@pytest.mark.parametrize("inner", [
+    '<div class="hero__media"><img src="images/card.webp"></div>',
+    '<img src="images/card.webp" alt="">',
+    '<picture><source srcset="images/card.webp 1x, images/other.webp 2x"><img src="images/x.webp"></picture>',
+])
+def test_a_text_picture_anywhere_in_the_hero_is_blocked(inner):
+    page = f'<section class="hero hero--split"><div class="container"><h1>Hi</h1>{inner}</div></section>'
+    found = quality.text_heroes([f("index.html", page)], {"images/card.webp"})
+    assert [i.category for i in found] == [quality.BROKEN] and "never in the hero" in found[0].detail
+
+
+def test_a_text_picture_in_a_later_section_is_fine():
+    page = ('<section class="hero"><div class="container"><h1>Hi</h1></div></section>'
+            '<section class="section"><div class="container"><img src="images/card.webp"></div></section>')
     assert quality.text_heroes([f("index.html", page)], {"images/card.webp"}) == []
 
 
@@ -530,11 +541,13 @@ def test_a_title_card_behind_the_hero_goes_back_to_the_builder():
     card = SiteFile(path="images/card.webp", content=base64.b64encode(title_card()).decode(), encoding="base64")
     note = images.ImageNote(path=card.path, width=1600, height=900, bytes=1000, role="photo")
     hero = '<section class="hero hero--photo"><img class="hero__bg" src="images/card.webp" alt=""></section>'
-    beside = ('<section class="hero hero--split"><div class="container"><div class="hero__media">'
-              '<img src="images/card.webp" alt=""></div></div></section>')
-    llm = FakeLLM([(MasterPlan, FA_PLAN), (SiteFiles, built(hero)), (SiteFiles, built(beside)), (Review, review())])
+    llm = FakeLLM([(MasterPlan, FA_PLAN), (SiteFiles, built(hero)), (Review, review())])
     events = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=FakeAgenTack().client(), models=MODELS,
                                images=[(card, note)]))
     assert events[-1].type == "published"
-    assert "never a hero background" in llm.calls[1].prompt
-    assert "is a hero background" in llm.calls[2].prompt
+    assert "never in the hero" in llm.calls[1].prompt
+    # Fixed in code, no second round: the card leaves the hero for a section of its own, whole, and stays in the site.
+    index = next(x.content for x in events[-1].files if x.path == "index.html")
+    hero, rest = index.split("<main>", 1)[1].split("</section>", 1)
+    assert "card.webp" not in hero and 'src="images/card.webp"' in rest
+    assert "images/card.webp" in {x.path for x in events[-1].files}

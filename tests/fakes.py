@@ -43,6 +43,10 @@ class FakeLLM:
 
     def chat(self, model, system, messages, schema, on_text=None):
         with self._lock:
+            # The pipeline asks whether each of the person's pictures fits the business (stock.picture_checker).
+            # Unless a test scripts that answer, it is "yes", and the call is not recorded.
+            if schema.__name__ == "PhotoFit" and not (self.script and self.script[0][0].__name__ == "PhotoFit"):
+                return {"fits": True}
             self.calls.append(Call(model, schema.__name__, messages[-1]["content"]))
             assert self.script, f"unexpected LLM call for {schema.__name__}"
             expected, response = self.script.pop(0)

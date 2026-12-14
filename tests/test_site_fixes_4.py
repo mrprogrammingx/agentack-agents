@@ -251,7 +251,8 @@ def test_the_published_shop_shows_how_to_order_and_asks_for_products():
 
 def test_the_shop_style_and_prompts_forbid_an_invented_product_list():
     shop = (Path(__file__).parent.parent / "agent" / "design" / "styles" / "shop.md").read_text(encoding="utf-8")
-    assert "With no products named by the person, there is no product list at all" in shop
+    assert "A product list the person named nothing of is removed in code" in shop
+    assert "never a product list, never made-up items" in shop and "never `.products`" in shop
     assert "list the kinds of things they said they sell" not in shop
     assert "no product list or product cards at all" in (PROMPTS / "builder.md").read_text(encoding="utf-8")
     assert "encryption" in (PROMPTS / "reviewer.md").read_text(encoding="utf-8")

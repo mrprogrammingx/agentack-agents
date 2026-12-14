@@ -1305,7 +1305,7 @@ _MEASURE = """
     if (!rows || !shown(g) || g.closest('nav, footer, header')) continue;
     const kids = [...g.children].filter((k) => shown(k) && !['absolute', 'fixed'].includes(getComputedStyle(k).position)
       && k.getBoundingClientRect().height > 0);
-    const list = g.matches('.grid, .products, .steps, .rows, .work') || kids.every((k) => k.classList.contains('card'));
+    const list = g.matches('.grid, .products, .tiles, .steps, .rows, .work') || kids.every((k) => k.classList.contains('card'));
     if (kids.length < 2 || !list) continue;
     const boxes = kids.map((k) => k.getBoundingClientRect());
     const first = Math.min(...boxes.map((b) => b.top));

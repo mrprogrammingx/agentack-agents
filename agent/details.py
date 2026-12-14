@@ -104,3 +104,66 @@ def line(kinds: list[str], language: str) -> str:
     opening, names, separator, closing = texts
     stop = "" if opening.startswith("Ինչ") else "."
     return f"{opening} {separator.join(names[ALL_KINDS.index(k)] for k in kinds)}{stop or '։'} {closing}"
+
+
+# A picture the person attached that is not about their business (agent/stock.picture_checker): its file is kept,
+# never deleted, but it is not shown on the site. language -> (one picture, several pictures)
+_PICTURE = {
+    "en": ("The picture you attached doesn't seem to be about your business, so it isn't shown on the site. "
+           "Send a photo of your shop or products to use instead.",
+           "The pictures you attached don't seem to be about your business, so they aren't shown on the site. "
+           "Send photos of your shop or products to use instead."),
+    "fa": ("به نظر نمی‌رسد تصویری که فرستادید دربارهٔ کسب‌وکار شما باشد، برای همین در سایت نمایش داده نمی‌شود. "
+           "به‌جایش عکسی از فروشگاه یا محصولات‌تان بفرستید.",
+           "به نظر نمی‌رسد تصویرهایی که فرستادید دربارهٔ کسب‌وکار شما باشند، برای همین در سایت نمایش داده نمی‌شوند. "
+           "به‌جایشان عکس‌هایی از فروشگاه یا محصولات‌تان بفرستید."),
+    "ar": ("لا يبدو أن الصورة التي أرفقتها تتعلق بنشاطك التجاري، لذلك لا تظهر على الموقع. "
+           "أرسل صورة لمتجرك أو منتجاتك لنستخدمها بدلًا منها.",
+           "لا يبدو أن الصور التي أرفقتها تتعلق بنشاطك التجاري، لذلك لا تظهر على الموقع. "
+           "أرسل صورًا لمتجرك أو منتجاتك لنستخدمها بدلًا منها."),
+    "ru": ("Похоже, картинка, которую вы прислали, не связана с вашим делом, поэтому её нет на сайте. "
+           "Пришлите взамен фото вашего магазина или товаров.",
+           "Похоже, картинки, которые вы прислали, не связаны с вашим делом, поэтому их нет на сайте. "
+           "Пришлите взамен фото вашего магазина или товаров."),
+    "uk": ("Схоже, картинка, яку ви надіслали, не стосується вашої справи, тому її немає на сайті. "
+           "Надішліть натомість фото вашого магазину чи товарів.",
+           "Схоже, картинки, які ви надіслали, не стосуються вашої справи, тому їх немає на сайті. "
+           "Надішліть натомість фото вашого магазину чи товарів."),
+    "hy": ("Ձեր կցած նկարը կարծես ձեր բիզնեսի մասին չէ, ուստի այն կայքում չի ցուցադրվում։ "
+           "Փոխարենը ուղարկեք ձեր խանութի կամ ապրանքների լուսանկարը։",
+           "Ձեր կցած նկարները կարծես ձեր բիզնեսի մասին չեն, ուստի դրանք կայքում չեն ցուցադրվում։ "
+           "Փոխարենը ուղարկեք ձեր խանութի կամ ապրանքների լուսանկարներ։"),
+    "es": ("Parece que la imagen que adjuntaste no tiene que ver con tu negocio, así que no se muestra en el sitio. "
+           "Envía una foto de tu tienda o de tus productos para usarla en su lugar.",
+           "Parece que las imágenes que adjuntaste no tienen que ver con tu negocio, así que no se muestran en el sitio. "
+           "Envía fotos de tu tienda o de tus productos para usarlas en su lugar."),
+    "fr": ("L’image que vous avez jointe ne semble pas concerner votre activité, elle n’est donc pas affichée sur le site. "
+           "Envoyez plutôt une photo de votre boutique ou de vos produits.",
+           "Les images que vous avez jointes ne semblent pas concerner votre activité, elles ne sont donc pas affichées "
+           "sur le site. Envoyez plutôt des photos de votre boutique ou de vos produits."),
+    "de": ("Das Bild, das Sie angehängt haben, scheint nichts mit Ihrem Geschäft zu tun zu haben, deshalb wird es auf "
+           "der Website nicht gezeigt. Schicken Sie stattdessen ein Foto Ihres Ladens oder Ihrer Produkte.",
+           "Die Bilder, die Sie angehängt haben, scheinen nichts mit Ihrem Geschäft zu tun zu haben, deshalb werden sie "
+           "auf der Website nicht gezeigt. Schicken Sie stattdessen Fotos Ihres Ladens oder Ihrer Produkte."),
+    "pt": ("A imagem que você anexou não parece ser sobre o seu negócio, por isso não aparece no site. "
+           "Envie uma foto da sua loja ou dos seus produtos para usar no lugar.",
+           "As imagens que você anexou não parecem ser sobre o seu negócio, por isso não aparecem no site. "
+           "Envie fotos da sua loja ou dos seus produtos para usar no lugar."),
+    "it": ("L’immagine che hai allegato non sembra riguardare la tua attività, quindi non è mostrata sul sito. "
+           "Invia una foto del tuo negozio o dei tuoi prodotti da usare al suo posto.",
+           "Le immagini che hai allegato non sembrano riguardare la tua attività, quindi non sono mostrate sul sito. "
+           "Invia foto del tuo negozio o dei tuoi prodotti da usare al loro posto."),
+    "tr": ("Eklediğiniz resim işletmenizle ilgili görünmüyor, bu yüzden sitede gösterilmiyor. "
+           "Bunun yerine dükkânınızın ya da ürünlerinizin bir fotoğrafını gönderin.",
+           "Eklediğiniz resimler işletmenizle ilgili görünmüyor, bu yüzden sitede gösterilmiyor. "
+           "Bunların yerine dükkânınızın ya da ürünlerinizin fotoğraflarını gönderin."),
+}
+
+
+def picture_line(count: int, language: str) -> str:
+    """One plain sentence for `count` attached pictures that don't fit the business, in `language` (English when
+    we have no words for it: the person must hear about their picture); "" for none."""
+    if count <= 0:
+        return ""
+    texts = _PICTURE.get((language or "").strip().lower().replace("_", "-").split("-")[0], _PICTURE["en"])
+    return texts[min(count, len(texts)) - 1]

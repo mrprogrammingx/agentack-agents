@@ -6,6 +6,7 @@ A `preview` without "url" carries the round's files: the service stores them as 
 and fills in the URL. Agents never publish; the URL comes only from AgenTack's response.
 """
 
+import base64
 import logging
 import queue
 import re
@@ -22,7 +23,7 @@ from agent.agents import builder, planner, reviewer
 from agent.design import styles
 from agent.events import clip, clip_list
 from agent.llm import FallbackLLM, LLMClient, LLMError
-from agent.stock import photo_checker
+from agent.stock import photo_checker, picture_checker
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.schemas import Issue, MadeUp, MasterPlan, Review, SiteFile, SiteFiles
 
@@ -213,11 +214,24 @@ def _run(
         return
     yield Event("plan", _plan_event(plan))
     name = site_name(plan.site_name) if allow_name and not follow_up else None
-    own_photos = any(n.role.strip().lower() != "logo" for _, n in images)
+    # The person's new pictures (never a logo), each asked once whether it is about this business. One that isn't
+    # keeps its file, stays out of the hero, gets no section of its own, and is named in the closing message
+    # (details.picture_line): it is never dropped without a word. Nor does it, or a picture that is mostly text,
+    # count as a photo for the first screen: the site gets stock photos as if the person had sent none.
+    own = [f for f, n in images if n.role.strip().lower() != "logo"]
+    off: set[str] = set()
+    if own:
+        with _timed("picture_fit"):
+            fits_site = picture_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name)
+            off = {f.path for f in own if not fits_site(base64.b64decode(f.content))}
+        if off:
+            log.info("pipeline.unfit_pictures count=%d", len(off))
+    not_hero = off | quality.heavy_images(own)
+    own_photos = any(f.path not in not_hero for f in own)
     if stock is not None and not follow_up and not own_photos and plan.photo_queries:
         with _timed("stock"):
             fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name)
-            images = [*images, *stock.photos(plan.photo_queries, limits, [f for f, _ in images], fits=fits)]
+            images = [*images, *stock.photos(plan.photo_queries[:6 if plan.style == "shop" else 3], limits, [f for f, _ in images], fits=fits)]
 
     # Binary files ride along unchanged: the site's current ones, replaced or joined by new images.
     image_files = [f for f, _ in images]
@@ -233,8 +247,7 @@ def _run(
     ours = any(f.path == autofix.BASE_CSS for f in carry)
     before = {f.path: f.content for f in current_files or [] if f.encoding == "utf8"}
     heavy = quality.heavy_images(carry)
-    notes = [replace(n, role=f"{n.role} with large text: never a hero background") if n.path in heavy
-             and n.role.strip().lower() != "logo" else n for n in notes]
+    notes = [_role_note(n, heavy, off) for n in notes]
 
     def drawn_issues(attempt: "_Attempt") -> list[Issue]:
         """The drawn-page check for the pages this build changed (all of them on a new site)."""
@@ -314,7 +327,7 @@ def _run(
         files, fixed = autofix.autofix(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules, whatsapp_green=green,
-            heavy=heavy, given=given,
+            heavy=heavy, given=given, off=off,
         )
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
@@ -324,10 +337,11 @@ def _run(
         # As the Builder wrote them: a fix in code must never hide that a file stops part-way.
         found = checks.incomplete([f for f in built.files if f.path not in carry_paths])
         found += checks.check_site(files, limits, allowed_urls)
-        found += quality.text_heroes(files, heavy)
+        found += quality.text_heroes(files, heavy | off)
         found += [
             i for i in quality.check_quality(
                 files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before,
+                not_hero=heavy | off,
             ) if i not in found
         ]
         doubts: list[str] = []
@@ -430,6 +444,8 @@ def _run(
         add = details.line(details.missing(plan.useful_details, chosen.files, given, products=no_products), talk) if ours else ""
         if left_out:
             add = " ".join(filter(None, [structure.ask_for_work(talk), add]))
+        unshown = sum(1 for f in chosen.files if f.path in off)  # never dropped: kept in the files, named here
+        add = " ".join(filter(None, [details.picture_line(unshown, talk), add]))
         yield Event("summary", summary_event(
             chosen.built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add,
         ))
@@ -609,6 +625,20 @@ def site_name(text: str) -> str | None:
 
 def _vague_fail() -> Issue:
     return Issue(category="other", detail="The reviewer did not approve the site. Re-check it against the request.")
+
+
+def _role_note(note, heavy: set[str], off: set[str]):
+    """What the Builder is told about one picture beyond its role: never in the hero when it is mostly text or
+    not about the business, and no section built around one that is not about the business."""
+    if note.role.strip().lower() == "logo":
+        return note
+    role = note.role
+    if note.path in heavy:
+        role += " with large text: never in the hero (not beside the headline, not as a background)"
+    if note.path in off:
+        role += ("; not about this business: never in the hero, build no section "
+                 "around it, leave it out of the page")
+    return replace(note, role=role) if role != note.role else note
 
 
 @contextmanager

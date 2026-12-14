@@ -138,3 +138,47 @@ def files(style: str, lang: str, images: list[SiteFile] | None = None) -> list[S
     built = [SiteFile(path="index.html", content=html), SiteFile(path="styles.css", content=f":root{{{PALETTES[style]}{fonts}}}"),
              base_css(style), *(images or [])]
     return autofix(built, site_name=t["name"], logos=set(), uploaded={f.path for f in images or []}, language=lang)[0]
+
+
+TILES_WA = "https://wa.me/37410000000"  # the placeholder number (+374 10 000000)
+# A shop whose person named no products (agent/design/styles/shop.md): a split hero with the store photo, the kinds of
+# things sold as photo tiles (never .products), and a bold band to order.
+TILES = {
+    "en": {"h1": "Groceries and household goods", "lead": "Everyday shopping, ordered by message.", "head": "What we sell",
+           "kinds": [("Pantry", "Rice, pasta, jars and tins."), ("Cleaning", "For the kitchen and the floor."),
+                     ("Toiletries", "Soap, shampoo and the like."), ("Drinks", "Water, juice and tea."), ("Snacks", "")],
+           "band": "Order on WhatsApp", "band_text": "Write what you need and we will put it together.", "cta": "Order on WhatsApp"},
+    "fa": {"h1": "خواربار و لوازم خانه", "lead": "خرید روزانه، با یک پیام.", "head": "چه می‌فروشیم",
+           "kinds": [("خواربار", "برنج، ماکارونی، کنسرو و شیشه."), ("شوینده", "برای آشپزخانه و کف خانه."),
+                     ("بهداشتی", "صابون، شامپو و مانند آن."), ("نوشیدنی", "آب، آبمیوه و چای."), ("تنقلات", "")],
+           "band": "سفارش در واتساپ", "band_text": "بنویسید چه می‌خواهید تا آماده کنیم.", "cta": "سفارش در واتساپ"},
+}
+
+
+def shop_without_products(lang: str, images: list[SiteFile], kinds: int = 4) -> list[SiteFile]:
+    """The product-less shop page with `kinds` category tiles; images[0] is the store photo, the rest the tiles."""
+    t, s = TILES[lang], TEXT[lang]["shop"]
+    photos = [f.path for f in images]
+    tiles = "".join(
+        f'<li class="tile"><img class="tile__media" src="{photos[1 + n]}" width="600" height="400" alt="">'
+        f'<h3>{a}</h3>{f"<p>{b}</p>" if b else ""}</li>' for n, (a, b) in enumerate(t["kinds"][:kinds]))
+    body = (f'<section class="hero hero--split"><div class="container"><div class="hero__content"><h1>{t["h1"]}</h1>'
+            f'<p class="lead">{t["lead"]}</p><div class="actions"><a class="button" href="{TILES_WA}">{t["cta"]}</a></div></div>'
+            f'<div class="hero__media"><img src="{photos[0]}" width="1200" height="800" alt=""></div></div></section>'
+            f'<section class="section" id="list"><div class="container"><div class="section__head"><h2>{t["head"]}</h2></div>'
+            f'<ul class="tiles">{tiles}</ul></div></section>'
+            f'<section class="order-band"><div class="container"><h2>{t["band"]}</h2><p>{t["band_text"]}</p>'
+            f'<div class="actions"><a class="button" href="{TILES_WA}">{t["cta"]}</a></div></div></section>')
+    footer = (f'<footer class="site-footer"><div class="container"><div><a class="brand" href="index.html">{s["name"]}</a></div>'
+              f'<p class="footer-bottom">© 2026 {s["name"]}</p></div></footer>')
+    header = (f'<header class="site-header"><div class="container"><a class="brand" href="index.html">{s["name"]}</a>'
+              f'<nav class="site-nav"><ul><li><a href="index.html" aria-current="page">{s["home"]}</a></li>'
+              f'<li><a href="#list">{t["head"]}</a></li></ul></nav></div></header>')
+    html = (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{s["name"]}</title><meta name="description" content="{t["lead"]}"><link rel="stylesheet" href="base.css">'
+            f'<link rel="stylesheet" href="styles.css"></head><body>{header}<main>{body}</main>{footer}</body></html>')
+    fonts = '--font-heading:"Vazirmatn";--font-body:"Vazirmatn";' if lang == "fa" else \
+        '--font-heading:"Manrope", system-ui, sans-serif;--font-body:"Manrope", system-ui, sans-serif;'
+    built = [SiteFile(path="index.html", content=html), SiteFile(path="styles.css", content=f":root{{{PALETTES['shop']}{fonts}}}"),
+             base_css("shop"), *images]
+    return autofix(built, site_name=s["name"], logos=set(), uploaded={f.path for f in images}, language=lang)[0]
