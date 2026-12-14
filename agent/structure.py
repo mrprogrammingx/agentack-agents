@@ -966,3 +966,186 @@ def order_band_problems(files, style: str) -> list:
             out.append(Issue(category="quality", path=f.path, detail=(
                 "the order band (section.order-band) comes after the contact section; put it before")))
     return out
+
+
+# ---- one number per step ---------------------------------------------------------------------------------------
+# A live build wrote <ol class="steps"> with its own <span class="badge">1</span> in each step; base.css numbers the
+# steps too, so each showed its number twice. Inside any .steps list, only the style's number is left.
+
+# An element that holds only a step's number (or nothing), by its class: a badge, step-num, step__number, …
+_STEP_MARK = re.compile(
+    r"""\s*<(?P<t>span|div|strong|b|em|i|p|small)\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:badge|step-?num\w*|step__\w+|"""
+    r"""\w+__num\w*|num|number|count|counter|step)\b[^"']*["'][^>]*>\s*(?:(?:step|шаг|крок|مرحله|خطوة|քայլ)\s*)?"""
+    r"""[\d۰-۹٠-٩]*\s*[.):]?\s*</(?P=t)>""", re.IGNORECASE)
+# "1. ", "2) ", "Step 3: ", "4 – " before a step's words (never "1-hour" or "24/7": a mark and a space must follow).
+_STEP_TEXT_NUMBER = r"(?:(?:step|шаг|крок|مرحله|خطوة|քայլ)\s*)?[\d۰-۹٠-٩]+\s*(?:[.):]|\s[-–])\s+"
+_STEP_LEAD = re.compile(rf"^\s*(?:{_NUMBER_EL}|{_STEP_TEXT_NUMBER})", re.IGNORECASE)
+_STEP_HEAD = re.compile(rf"(<h[2-4]\b[^>]*>)\s*{_STEP_TEXT_NUMBER}", re.IGNORECASE)
+
+
+def clean_steps(html: str) -> str:
+    """Every `.steps` list with only the style's own number: each step's number badges, number spans and a leading
+    "1." or "Step 1:" (before the step, or at the start of its heading) taken out. Any `.steps`, whoever wrote it."""
+    edits = []
+    for lst in (n for n in tree(html).walk() if "steps" in n.classes and n.end > n.inner):
+        for li in (c for c in lst.children if c.tag == "li" and c.end > c.inner):
+            inner = html[li.inner:li.close]
+            new = _STEP_MARK.sub("", inner)
+            new = _STEP_LEAD.sub("", new, count=1)
+            new = _STEP_HEAD.sub(r"\1", new, count=1)
+            if new != inner:
+                edits.append((li.inner, li.close, new.strip()))
+    return splice(html, edits)
+
+
+# ---- tiles in the classes shop.css draws -------------------------------------------------------------------------
+# A live build wrapped each tile in <a class="tile__link"> and put its words in its own .tile__overlay: the titles
+# were drawn as underlined links. The tiles are written again in the classes the style owns.
+
+TILE_CLASSES = {"tiles", "tile", "tile__media", "tile__link"}
+
+
+def _tile_lists(root: Node) -> list[Node]:
+    return [n for n in root.walk() if "tiles" in n.classes and n.end > n.inner]
+
+
+def _foreign_tile_classes(lst: Node) -> list[str]:
+    return list(dict.fromkeys(c for n in lst.walk() for c in n.classes if c.startswith("tile") and c not in TILE_CLASSES))
+
+
+def _with_class(start_tag: str, cls: str) -> str:
+    if re.search(r"""\bclass\s*=""", start_tag, re.IGNORECASE):
+        return re.sub(r"""\bclass\s*=\s*(["']).*?\1""", f'class="{cls}"', start_tag, count=1, flags=re.IGNORECASE | re.DOTALL)
+    return re.sub(r"^<(\w+)", rf'<\1 class="{cls}"', start_tag)
+
+
+def normalise_tiles(html: str) -> str:
+    """Each `.tiles` list written in shop.css's own classes: <li class="tile">, an optional <a class="tile__link">
+    around the tile (its href and other attributes kept), <img class="tile__media">, the <h3> and at most one line.
+    A wrapper of the Builder's own (.tile__overlay, .tile__body) goes, its words kept. A list already in those
+    classes is left as it is."""
+    edits = []
+    for lst in _tile_lists(tree(html)):
+        items = [c for c in lst.children if c.tag in ("li", "div", "article", "a")]
+        links = [next((x for x in ([c] if c.tag == "a" else c.walk()) if x.tag == "a"), None) for c in items]
+        if not _foreign_tile_classes(lst) and all(a is None or "tile__link" in a.classes for a in links) \
+                and all(c.tag == "li" for c in items):
+            continue
+        out = []
+        for c, a in zip(items, links):
+            img = c.find("img") if c.tag != "img" else c
+            head = c.find("h2", "h3", "h4")
+            line = next((x for x in c.walk() if x.tag == "p" and _text(html, x)), None)
+            body = ""
+            if img is not None:
+                body += _with_class(html[img.start:img.inner], "tile__media")
+            if head is not None:
+                body += f"<h3>{html[head.inner:head.close].strip()}</h3>"
+            if line is not None:
+                body += f"<p>{html[line.inner:line.close].strip()}</p>"
+            if a is not None and a.attrs.get("href"):
+                body = _with_class(html[a.start:a.inner], "tile__link") + body + "</a>"
+            out.append(f'<li class="tile">{body}</li>')
+        start = _with_class(html[lst.start:lst.inner], "tiles") if lst.tag in ("ul", "ol") else '<ul class="tiles">'
+        tag = lst.tag if lst.tag in ("ul", "ol") else "ul"
+        edits.append((lst.start, lst.end, f"{start}{''.join(out)}</{tag}>"))
+    return splice(html, edits)
+
+
+def tile_class_problems(files) -> list:
+    """Quality issues: tiles in classes the shop style doesn't draw (.tile__overlay): autofix writes them again, so
+    this only teaches the next round."""
+    from agent.schemas import Issue
+
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or not f.path.endswith(".html"):
+            continue
+        for lst in _tile_lists(tree(f.content)):
+            if foreign := _foreign_tile_classes(lst):
+                out.append(Issue(category="quality", path=f.path, detail=(
+                    f"the tiles use {', '.join('.' + c for c in foreign)}, which the style doesn't draw; write each tile "
+                    'as <li class="tile"> with <img class="tile__media">, an <h3> and at most one <p> (a link around '
+                    'them is <a class="tile__link">), and no classes of your own')))
+    return out
+
+
+# ---- tiles name only the kinds of goods the person named --------------------------------------------------------
+# A live build was asked "What kinds of items do you sell?", kept "A mix of things", and invented "Everyday Finds",
+# "Specialty Items" and "Fresh Picks". A tile's heading must come from the person's own words or answers.
+
+def tile_headings(html: str) -> list[str]:
+    root = tree(html)
+    return [_text(html, h) for lst in _tile_lists(root) for c in lst.children
+            if (h := c.find("h2", "h3", "h4")) is not None]
+
+
+def unnamed_tiles(html: str, said: str, site_name: str = "") -> list[str]:
+    """The tile headings that don't come from the person's words (`said`: the request and every answer): fewer than
+    half of a heading's own words share a start of four letters with a word the person used."""
+    words, skip = set(_words(said)), set(_words(site_name))
+    return [h for h in tile_headings(html) if not _named_loosely(h, words, skip)]
+
+
+def unnamed_tile_problems(files, said: str, site_name: str = "") -> list:
+    """Quality issues: tiles naming kinds of goods the person never named (autofix replaces them; a lesson only)."""
+    from agent.schemas import Issue
+
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or not f.path.endswith(".html"):
+            continue
+        if made_up := unnamed_tiles(f.content, said, site_name):
+            out.append(Issue(category="quality", path=f.path, detail=(
+                f"the tiles name kinds of goods the person never named ({', '.join(made_up[:4])}); a tile's heading is "
+                "a kind of goods in the person's own words; with none named, write no tiles: one section on what the "
+                "shop carries, with a store photo and a button to ask what is in stock")))
+    return out
+
+
+# ---- each picture once per page ----------------------------------------------------------------------------------
+# A live build showed the same shelf photo in its first tile and beside "How to order".
+
+def _src(n: Node) -> str:
+    return (n.attrs.get("src") or "").strip().split("#")[0].split("?")[0].removeprefix("./")
+
+
+def page_pictures(html: str, root: Node | None = None) -> list[Node]:
+    """The page's pictures (<img> with a file), the hero's included; not in the header, the footer or the phone bar,
+    not a logo (the same logo in the header and the footer is right) and not an inline data: picture."""
+    from agent.quality import _LOGO_WORD  # quality imports this module
+
+    root = root or tree(html)
+    out = []
+    for n in root.walk():
+        src = _src(n)
+        if n.tag != "img" or not src or src.startswith("data:") or _LOGO_WORD.search(src.rsplit("/", 1)[-1]):
+            continue
+        if any(p.tag in ("header", "footer") or {"site-header", "site-footer", "action-bar"} & set(p.classes)
+               for p in _ancestors(n)):
+            continue
+        out.append(n)
+    return out
+
+
+def repeated_pictures(html: str) -> list[tuple[str, int]]:
+    """(picture, times) for each picture shown more than once on the page."""
+    counts: dict[str, int] = {}
+    for n in page_pictures(html):
+        counts[_src(n)] = counts.get(_src(n), 0) + 1
+    return [(src, times) for src, times in counts.items() if times > 1]
+
+
+def picture_problems(files) -> list:
+    """Quality issues: a picture shown twice on one page, the hero included (autofix swaps or removes the second)."""
+    from agent.schemas import Issue
+
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or not f.path.endswith(".html"):
+            continue
+        for src, times in repeated_pictures(f.content):
+            out.append(Issue(category="quality", path=f.path, detail=(
+                f"the picture {src} is shown {times} times on this page; show each picture at most once per page, the "
+                "first screen included: use another photo or none")))
+    return out

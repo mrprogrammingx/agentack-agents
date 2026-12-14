@@ -12,8 +12,10 @@ check is off for the rest of the build (photos are used as before); at most MAX_
 Two cheap filters in code come first, before any vision question: a picture that is mostly text or signs
 (agent/images.text_heavy) is skipped, and so is one whose library tags name lettering, a sign or a brand, or, for a
 shop, goods of a kind it doesn't sell (a clothes rack on a grocery's site; off_kind). The vision question itself
-says the same: no readable brands, labels, shop signs or foreign text as the main subject, and only the kinds of
-goods the plan names (`categories`); a mood shot of no particular goods fits.
+says the same: no readable brands, labels, shop signs or foreign text as the main subject, no written words as a main
+subject in any language ("Online Shopping" on a box), and only the kinds of goods the plan names (`categories`); a mood
+shot of no particular goods fits. A shop with an About page gets one more search for it, within MAX_STOCK
+(agent/pipeline.py, `roles`).
 Off when no key is set. Any failure means fewer photos, never a failed build.
 """
 
@@ -44,7 +46,10 @@ _BLOCKED = re.compile(r"\b(logo|brand|trademark|selfie|portrait of)\b", re.I)
 # Library tags that say the picture is about its lettering: a sign, a label, a brand, an advert.
 _LETTERING = re.compile(
     r"\b(?:logo|logos|brand|brands|branded|trademark|signage|signboard|shop sign|store sign|neon sign|lettering|"
-    r"label|labels|text|typography|font|advertis\w*|billboard|poster|packaging|newspaper|menu board)\b", re.I)
+    r"label|labels|text|texts|typography|font|advertis\w*|billboard|poster|packaging|newspaper|menu board|"
+    r"words?|letters?|alphabet|inscription|slogan|quotes?|quotation|headline|caption|message|writing|written|"
+    r"handwriting|calligraphy|chalkboard|blackboard|letterboard|lightbox|scrabble|sign|signs|"
+    r"online shopping|e-?commerce|concept)\b", re.I)
 # Kinds of goods a stock photo can show. A photo tagged with one is about those goods, and on a shop that names
 # other kinds it suggests something the shop doesn't sell. Each kind: the words that name it in tags, and the
 # words in the plan that say the shop does sell it.
@@ -92,13 +97,17 @@ class Stock:
 
     def photos(
         self, queries: list[str], limits: Limits, existing: list[SiteFile] | None = None, fits: Fits | None = None,
-        categories: list[str] | None = None, summary: str = "",
+        categories: list[str] | None = None, summary: str = "", roles: list[str] | None = None,
     ) -> list[tuple[SiteFile, ImageNote]]:
         """Up to MAX_STOCK photos, one per query, as images/stock-<query>.webp within the images budget.
         With `fits`, a photo it turns down is skipped for the query's next candidate. Before that, in code: a
         candidate that is mostly text, tagged as lettering or a brand, or (with `categories`, a shop's kinds of
-        goods) tagged as goods it doesn't sell is skipped too (off_kind)."""
-        queries = [q.strip()[:60] for q in queries if q.strip() and not _BLOCKED.search(q)][:MAX_STOCK]
+        goods) tagged as goods it doesn't sell is skipped too (off_kind). `roles`: the role a query's photo is given
+        instead of "stock photo of …" (the About page's extra search), by position; empty keeps the default."""
+        roles = roles or []
+        kept = [(q.strip()[:60], roles[n] if n < len(roles) else "") for n, q in enumerate(queries)
+                if q.strip() and not _BLOCKED.search(q)][:MAX_STOCK]
+        queries = [q for q, _ in kept]
         budget = limits.max_images_bytes - sum(file_bytes(f) for f in existing or [] if f.encoding == "base64")
         out: list[tuple[SiteFile, ImageNote]] = []
         taken: set[str] = {f.path for f in existing or []}
@@ -121,7 +130,7 @@ class Stock:
                 path, n = f"images/stock-{_safe_name(query)}-{n}.webp", n + 1
             taken.add(path)
             budget -= len(data)
-            role = f"stock photo of {alt or query}"[:80]
+            role = (f"{kept[i][1]}: {alt or query}" if kept[i][1] else f"stock photo of {alt or query}")[:80]
             out.append(
                 (
                     SiteFile(path=path, content=base64.b64encode(data).decode(), encoding="base64"),
@@ -179,7 +188,9 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
         "product (makeup brushes on a dentist's site, a pizza on a bakery's) does not fit; nor does a "
         "logo, a brand or text. A photo does not fit when its main subject is readable brand names, product "
         "labels or packaging, shop signs, or writing in a language other than the site's: a shelf of branded "
-        "goods, a shop front with its sign, a street of foreign signs. Small, blurred or unreadable lettering in "
+        "goods, a shop front with its sign, a street of foreign signs. Nor does a photo where written words are "
+        "a main subject, in any language, the site's own included: a box, bag, card, screen or sign with a word "
+        "or slogan on it (\"Online Shopping\", \"Sale\"), letters spelling a message, a quote or a headline. Small, blurred or unreadable lettering in "
         "the background is fine. When the business sells only some kinds of goods, a photo whose main subject is "
         "goods of another kind (a clothes rack for a grocery shop) does not fit; a general photo of a shop, a "
         "counter or a scene without a particular kind of goods does."

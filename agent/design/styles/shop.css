@@ -56,6 +56,16 @@
 .tile__media { display: block; width: 100%; max-width: none; aspect-ratio: 4 / 3; height: auto; object-fit: cover; border-radius: 0; }
 .tile h3 { margin: .85rem 1rem; font-size: 1.2rem; overflow-wrap: break-word; }
 .tile p { margin: -.35rem 1rem 1rem; color: var(--muted); font-size: .95rem; }
+/* A tile that is a link (<a class="tile__link"> around it): the whole card is the link, never underlined words; it
+   lifts on hover and shows a ring on keyboard focus. */
+.tile__link { display: flex; flex-direction: column; flex: 1 1 auto; text-decoration: none; border-radius: inherit; }
+.tiles .tile a.tile__link.tile__link { color: var(--ink) !important; }  /* outweighs base.css's light links in a dark section */
+.tile__link h3 { color: var(--ink); }
+.tile__link p { color: var(--muted); }
+.tile:has(> .tile__link) { transition: transform .2s ease, box-shadow .2s ease; }
+.tile:has(> .tile__link:hover) { transform: translateY(-4px); box-shadow: 0 2px 4px rgba(0, 0, 0, .08), 0 14px 32px rgba(0, 0, 0, .14); }
+.tile__link:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .tile:has(> .tile__link:hover) { transform: none; } }
 /* No tile alone beside an empty space: a last one left over takes its whole row, its photo kept low. */
 .tiles > li:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .tiles > li:last-child:nth-child(odd) .tile__media { aspect-ratio: 16 / 7; }
@@ -86,7 +96,18 @@
 .section--contact :is(h2, .section__head, .lead, p) { margin-inline: auto; max-width: 40rem; }
 .section--contact :is(.actions, .center .actions) { justify-content: center; }
 .section--contact :is(.contact-list, .faq, details, form, address, dl) { text-align: start; }
-.section--contact .contact-list { width: fit-content; max-width: 100%; margin-inline: auto; }
+/* A contact list on its own (the order band holds the buttons): a card of large rows, centred, never two small
+   links on an empty background. */
+.section--contact .contact-list { width: min(100%, 26rem); margin: var(--space-3) auto 0; padding: var(--space-1) var(--space-3); gap: 0; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.5); box-shadow: var(--shadow); }
+.section--contact .contact-list li { min-height: 4.25rem; padding-block: var(--space-2); gap: var(--space-2); font-size: 1.1rem; font-weight: 600; overflow-wrap: anywhere; }
+.section--contact .contact-list li + li { border-top: 1px solid var(--line); }
+.section--contact .contact-list a { color: var(--ink); text-decoration: none; }
+.section--contact .contact-list a:hover { color: var(--accent); }
+.section--contact.section--dark .contact-list { background: color-mix(in srgb, var(--on-dark) 8%, transparent); color: var(--on-dark); border-color: color-mix(in srgb, var(--on-dark) 22%, transparent); box-shadow: none; }
+.section--contact.section--dark .contact-list li + li { border-top-color: color-mix(in srgb, var(--on-dark) 18%, transparent); }
+/* A photo under a page's first heading (agent/autofix.about_photo): wide and low, never a full screen. */
+.section__photo { display: block; width: 100%; max-width: none; height: auto; aspect-ratio: 16 / 7; object-fit: cover; border-radius: var(--radius); box-shadow: var(--shadow); margin-block: var(--space-2) var(--space-3); }
+@media (max-width: 640px) { .section__photo { aspect-ratio: 4 / 3; } }
 /* A compact strip of a footer. */
 .site-footer { padding-block: var(--space-3) var(--space-2); }
 .site-footer nav ul { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }

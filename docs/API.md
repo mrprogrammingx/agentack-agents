@@ -299,11 +299,13 @@ The code checks started (AgenTack's upload rules, links, the sandbox rules). No 
 
 ### `checks`
 
-The result of the code checks. An empty list means they all passed.
+The result of the code checks. An empty list means they all passed. Otherwise it holds one plain progress line
+in the person's language ("Fixing a few details…"): the problems themselves (file names, CSS, line numbers) go to
+the Builder and the log, never to the person.
 
 | Field | Type | Max length | Max items | Required | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `problems` | string[] | 160 | 5 | yes | Short descriptions of the first problems found. |
+| `problems` | string[] | 160 | 5 | yes | Empty when all passed, else one plain progress line to show. |
 
 ### `reviewing`
 
@@ -311,11 +313,13 @@ The Reviewer started. No fields.
 
 ### `review`
 
-The Reviewer's result. An empty list means it approved the site.
+The Reviewer's result. An empty list means it approved the site. Otherwise it holds one plain progress line in the
+person's language ("Fixing a few details…"); the Reviewer's own notes go to the Builder and the log, never to the
+person.
 
 | Field | Type | Max length | Max items | Required | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `issues` | string[] | 160 | 5 | yes | Short descriptions of the most important issues. |
+| `issues` | string[] | 160 | 5 | yes | Empty when approved, else one plain progress line to show. |
 | `round` | integer | | | yes | The round that was reviewed. |
 
 ### `fixing`

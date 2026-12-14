@@ -71,7 +71,7 @@ def clean_questions(questions: list[Question]) -> list[dict]:
         if recommended not in values:
             recommended = options[0]["value"]
         ids.add(qid)
-        out.append(
+        out.append(no_vague_kinds(
             {
                 "id": qid,
                 "text": text,
@@ -79,7 +79,7 @@ def clean_questions(questions: list[Question]) -> list[dict]:
                 "recommended": recommended,
                 "allow_custom": bool(q.allow_custom),
             }
-        )
+        ))
         if len(out) == MAX_PLANNER_QUESTIONS:
             break
     log.info(
@@ -89,6 +89,38 @@ def clean_questions(questions: list[Question]) -> list[dict]:
     if out:
         out.append({**DETAILS, "options": [dict(o) for o in DETAILS["options"]]})
     return out
+
+
+# A question on what a shop sells, and an answer that names nothing ("A mix of things", "Various", "Everything").
+_KINDS_QUESTION = re.compile(
+    r"\b(?:what|which)\b.{0,30}\b(?:kinds?|types?|sorts?|categor\w*)\b|\bwhat (?:do|will) you (?:sell|carry|offer)\b|"
+    r"\b(?:products?|goods|items)\b.{0,20}\bsell\b|"
+    r"چه (?:نوع|چیزهایی|محصولاتی|کالاهایی)|چه چیزی می ?‌?فروش|ماذا تبيع|أي نوع|какие товары|что вы продаете|что вы продаёте|"
+    r"какого рода|що ви продаєте|ինչ եք վաճառում|ի՞նչ ապրանք|qué (?:tipo|vendes)|quel(?:s|le)? (?:type|genre)|was verkaufen|"
+    r"welche (?:art|produkte)|que (?:tipo|vende)|che (?:tipo|cosa vendi)|ne (?:tür|satıyorsunuz)", re.IGNORECASE)
+_VAGUE = re.compile(
+    r"\b(?:a )?mix(?:ed| of)?\b|\bvarious\b|\bvariety\b|\beverything\b|\ball (?:kinds|sorts|types)\b|\bassorted\b|"
+    r"\bgeneral (?:goods|store|items)\b|\bmiscellaneous\b|\ba bit of everything\b|\bdifferent things\b|"
+    r"همه ?‌?چیز|انواع|متنوع|مختلف|کمی از همه|مجموعه‌ای از|متنوعة|كل شيء|مختلفة|всё|все подряд|разное|разные|смешанн|"
+    r"різне|все підряд|ամեն ինչ|տարբեր|variado|de todo|un peu de tout|divers|gemischt|alles|di tutto|vari|her şey|çeşitli",
+    re.IGNORECASE)
+WRITE_OWN = "write_own"
+
+
+def no_vague_kinds(question: dict) -> dict:
+    """A question on what kinds of goods a shop sells never recommends a vague option ("A mix of things"): the
+    person who keeps the recommendation would get made-up kinds. Then "Write your own" comes first and is the
+    recommended option (a 4th option makes room), and the person may write their own."""
+    options = question["options"]
+    chosen = next((o for o in options if o["value"] == question["recommended"]), None)
+    if chosen is None or not _VAGUE.search(f"{chosen['label']} {chosen['value'].replace('_', ' ')}"):
+        return question
+    if not _KINDS_QUESTION.search(question["text"]) and not _VAGUE.search(chosen["label"]):
+        return question
+    own = {"value": WRITE_OWN, "label": i18n.text("kinds.own", "en"), "description": i18n.text("kinds.own.d", "en")}
+    rest = [o for o in options if o["value"] != WRITE_OWN][:3]
+    log.info("questions.vague_recommendation id=%s", question["id"])
+    return {**question, "options": [own, *rest], "recommended": WRITE_OWN, "allow_custom": True}
 
 
 def ensure_name_question(questions: list[dict], request: str, site_name: str, suggestions: list[str]) -> list[dict]:
@@ -186,6 +218,10 @@ def localize(questions: list[dict], language: str, translated=None) -> list[dict
     """Our own questions (`name`, `details`) in the person's language; the Planner's stay as written."""
     out = []
     for q in questions:
+        if any(o["value"] == WRITE_OWN for o in q["options"]):  # ours, in a question of the Planner's
+            q = {**q, "options": [{**o, "label": i18n.text("kinds.own", language, translated),
+                                   "description": i18n.text("kinds.own.d", language, translated)}
+                                  if o["value"] == WRITE_OWN else o for o in q["options"]]}
         if q["id"] not in ("name", "details"):
             out.append(q)
             continue

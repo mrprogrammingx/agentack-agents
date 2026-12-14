@@ -157,13 +157,10 @@ def test_full_sequence_with_a_fix_round():
         ("preview", 2),
     ]
     checks = [e.data for e in events if e.type == "checks"]
-    assert checks[0]["problems"] == [
-        'index.html: contains placeholder text (lorem ipsum, [Your ...] or a note like "Add your address"); '
-        "remove it: leave out what the person did not give"
-    ]
+    assert checks[0]["problems"] == ["Fixing a few details…"]  # the note itself goes to the Builder, not the person
     assert checks[1] == checks[2] == {"problems": []}
     reviews = [e.data for e in events if e.type == "review"]
-    assert reviews == [{"issues": ["index.html: Hours are missing"], "round": 1}, {"issues": [], "round": 2}]
+    assert reviews == [{"issues": ["Fixing a few details…"], "round": 1}, {"issues": [], "round": 2}]
     assert [e.data["path"] for e in events if e.type == "file"][:4] == ["index.html", "about.html", "styles.css", "script.js"]
 
 
@@ -175,7 +172,7 @@ def test_event_lists_are_cut_to_the_contract():
     events = run(llm)
     for e in events:
         if e.type == "review":
-            assert len(e.data["issues"]) == 5 and all(len(i) <= 160 for i in e.data["issues"])
+            assert e.data["issues"] == ["Fixing a few details…"]  # one plain line, never the notes themselves
 
 
 def test_events_never_carry_file_contents():
