@@ -223,7 +223,7 @@ def _inside_a_column(n: Node) -> bool:
 
 # ---- CSS that redraws the style's lists ------------------------------------------------------------------
 
-_OWNED = re.compile(r"\.(?:rows|steps|menu|menu__[\w-]+|products|product|product__[\w-]+|work|work__[\w-]+)(?![\w-])")
+_OWNED = re.compile(r"\.(?:rows|steps|menu|menu__[\w-]+|products|product|product__[\w-]+|work|work__[\w-]+|tiles|tile|tile__[\w-]+|order-band)(?![\w-])")
 _RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 
 

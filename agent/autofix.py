@@ -67,11 +67,12 @@ _HAS_FONT_LINK = re.compile(r"<link\b[^>]*https://(?:%s)/" % "|".join(map(re.esc
 def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
-    whatsapp_green: bool = False, heavy: set[str] | None = None, given: str = "",
+    whatsapp_green: bool = False, heavy: set[str] | None = None, given: str = "", off: set[str] | None = None,
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log). `heavy`: the pictures that are mostly
     text (quality.heavy_images; found here when not given). `given`: the person's own words, for the number a
-    Telegram or WhatsApp button needs (contact_number)."""
+    Telegram or WhatsApp button needs (contact_number). `off`: the person's pictures that don't fit the business
+    (agent/stock.picture_checker): kept in the site, never in the hero (out_of_hero)."""
     year = (today or date.today()).year
     notes: list[str] = []
     removed = {
@@ -184,7 +185,11 @@ def autofix(
     if pruned:
         notes.append("removed CSS rules no page uses")
     if has_base:
-        out, whole = show_whole(out, quality.heavy_images(out) if heavy is None else heavy)
+        heavy = quality.heavy_images(out) if heavy is None else heavy
+        out, moved = out_of_hero(out, heavy, off or set())
+        if moved:
+            notes.append("took pictures with text in them, or that don't fit the business, out of the hero")
+        out, whole = show_whole(out, heavy)
         if whole:
             notes.append("showed pictures with text in them whole")
     if has_base:
@@ -211,6 +216,74 @@ _GREEN_WORD = (r"(?<![^\W\d_])(?:(?:green(?:ish)?|brand(?:ed)?\s+colou?rs?|verde
                r"yeşil|سبز(?:\s?رنگ)?|зел[её]н(?:ый|ая|ое|ые|ого|ой|ому|ую|ым|ыми|ых|ом)|կանաչ(?:ը|ագույն\w*)?)(?!\w)|"
                r"رنگ\s+(?:برند|سازمانی)|(?:و|ب|لل)?(?:ال)?(?:[أا]خضر|خضراء)(?!\w)|фирменн\w+\s+цвет)")
 _ASKS_GREEN = re.compile(rf"{_WA_WORD}[^.!?\n]{{0,40}}?{_GREEN_WORD}|{_GREEN_WORD}[^.!?\n]{{0,40}}?{_WA_WORD}", re.I)
+
+
+_HERO_PICTURE = re.compile(r"<picture\b.*?</picture>|<img\b[^>]*>", re.I | re.S)
+_EMPTY_MEDIA = re.compile(r"""<(div|figure)\b[^>]*\bclass\s*=\s*["'][^"']*\bhero__media\b[^"']*["'][^>]*>\s*</\1>""", re.I)
+_CLASS_ATTR = re.compile(r"""\bclass\s*=\s*(["'])(.*?)\1""", re.I | re.S)
+
+
+def _relative(path: str, page: str) -> str:
+    return "../" * page.count("/") + path
+
+
+def out_of_hero(files: list[SiteFile], heavy: set[str], off: set[str]) -> tuple[list[SiteFile], bool]:
+    """No picture with large text in it (`heavy`) or that doesn't fit the business (`off`) in a page's hero, as
+    an <img> or a <picture>. The first one there gives its place to a stock photo when the site has one. One with
+    text that fits the business moves, as it was, into a section of its own straight after the hero (show_whole
+    keeps it uncropped); one that doesn't fit is only taken out: no section is built around it. The file itself
+    always stays in the site; agent/details.py tells the person about one that doesn't fit."""
+    unfit = heavy | off
+    stock = next((f.path for f in files if f.encoding == "base64" and f.path.startswith("images/stock-")
+                  and f.path not in unfit), None)
+    if not unfit:
+        return files, False
+    out, changed = [], False
+    for f in files:
+        if f.encoding != "utf8" or extension(f.path) != "html":
+            out.append(f)
+            continue
+        html = f.content
+        m = quality._HERO_OPEN.search(html)
+        end = quality._SECTION_EDGE.search(html, m.end()) if m else None
+        if m is None or end is None:
+            out.append(f)
+            continue
+        region = html[m.start(): end.start()]
+        moved: list[str] = []
+        used_stock = stock is None or any(
+            resolve(f.path, ref) == stock for ref in quality.hero_pictures(html))
+
+        def swap(pic: re.Match) -> str:
+            nonlocal used_stock
+            el = pic.group(0)
+            refs = {resolve(f.path, r) for r in quality.hero_pictures(f'<div class="hero">{el}</div>')}
+            if not refs & unfit:
+                return el
+            if refs & (heavy - off):  # no longer a hero's background where it goes
+                moved.append(re.sub(r"\s*\bhero__bg\b", "", el).replace(' class=""', ""))
+            if used_stock:
+                return ""
+            used_stock = True
+            img = el if el.lower().startswith("<img") else (_IMG.search(el) or pic).group(0)
+            cls = _CLASS_ATTR.search(img)
+            # alt="": the stock photo is a mood picture, and the old alt described the picture it replaces
+            return f'<img{f" class={cls.group(1)}{cls.group(2)}{cls.group(1)}" if cls else ""} src="{_relative(stock, f.path)}" alt="">'
+
+        new_region = _HERO_PICTURE.sub(swap, region)
+        if new_region == region:
+            out.append(f)
+            continue
+        new_region = _EMPTY_MEDIA.sub("", new_region)
+        if not re.search(r"<img\b|url\(", new_region, re.I):  # a photo or split hero left with no picture: a plain one
+            opening = re.sub(r"\s*\bhero--(?:split|photo)\b", "", new_region[:m.end() - m.start()])
+            new_region = opening + new_region[m.end() - m.start():]
+        changed = True
+        after = end.end() if end.group(0).lower() == "</section>" else end.start()
+        sections = "".join(f'<section class="section"><div class="container">{el}</div></section>' for el in moved)
+        html = html[:m.start()] + new_region + html[end.start():after] + sections + html[after:]
+        out.append(f.model_copy(update={"content": html}))
+    return out, changed
 
 
 WHOLE_START, WHOLE_END = "/* agentack:whole */", "/* end agentack:whole */"

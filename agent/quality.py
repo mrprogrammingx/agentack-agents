@@ -120,11 +120,13 @@ def is_logo_path(path: str) -> bool:
 def check_quality(
     files: list[SiteFile], *, logos: set[str] = frozenset(), uploaded: set[str] = frozenset(),
     today: date | None = None, request: str | None = None, before: dict[str, str] | None = None,
+    not_hero: set[str] = frozenset(),
 ) -> list[Issue]:
     """`logos`: paths the person uploaded as their logo; `uploaded`: all their uploaded image paths.
     `request`: everything the person wrote, for a new site; facts the site states must come from it.
     `before`: on a follow-up, each page's HTML before this build; on a site without base.css, only
     class names and unsized icons this build added are reported (the person's own pages are theirs).
+    `not_hero`: pictures that must stay out of the hero (text_heroes); they never make a hero without a picture wrong.
     """
     year = (today or date.today()).year
     issues: list[Issue] = []
@@ -137,7 +139,7 @@ def check_quality(
     css = {f.path: f.content for f in files if f.encoding == "utf8" and extension(f.path) == "css"}
     paths = {f.path for f in files}
     has_font_files = any(extension(p) in FONT_FILE_EXTENSIONS for p in paths)
-    photos = {p for p in uploaded if extension(p) in _PHOTO_EXTENSIONS and p not in logos and p in paths}
+    photos = {p for p in uploaded if extension(p) in _PHOTO_EXTENSIONS and p not in logos and p in paths} - not_hero
 
     for f in files:
         name = f.path.rsplit("/", 1)[-1]
@@ -364,30 +366,44 @@ def heavy_images(files: list[SiteFile]) -> set[str]:
     return out
 
 
+_PIC_TAG = re.compile(r"<(?:img|source)\b[^>]*>", re.I)
+_SRC = re.compile(r"""\bsrc\s*=\s*["']([^"']+)""", re.I)
+_SRCSET = re.compile(r"""\bsrcset\s*=\s*["']([^"']+)""", re.I)
+
+
+def hero_pictures(html: str) -> list[str]:
+    """Every picture a hero section shows: an <img>, a <picture>'s <source>s, a srcset, or a CSS url() on the
+    hero or in its style block. The hero runs from its opening tag to the next section boundary."""
+    refs: list[str] = []
+    for m in _HERO_OPEN.finditer(html):
+        refs += _URL.findall(m.group(0))
+        end = _SECTION_EDGE.search(html, m.end())
+        region = html[m.start(): end.start() if end else len(html)]
+        refs += _URL.findall(region)
+        for tag in _PIC_TAG.findall(region):
+            refs += _SRC.findall(tag)
+            for srcset in _SRCSET.findall(tag):
+                refs += [part.split()[0] for part in srcset.split(",") if part.split()]
+    return refs
+
+
 def text_heroes(files: list[SiteFile], heavy: set[str]) -> list[Issue]:
-    """A picture that is mostly text used as a hero background: the headline lands on its words."""
+    """A picture that must not be in the hero: one with large text in it (a title card, poster or screenshot),
+    or one that does not fit the business. Any way of showing it counts: <img>, <picture>, srcset or background."""
     out = []
     for f in files:
         ext = extension(f.path)
         if not heavy or f.encoding != "utf8" or ext not in ("html", "css"):
             continue
-        refs: list[str] = []
-        if ext == "html":
-            for m in _HERO_OPEN.finditer(f.content):
-                tag = m.group(0)
-                refs += _URL.findall(tag)
-                end = _SECTION_EDGE.search(f.content, m.end())
-                for img in re.findall(r"<img\b[^>]*>", f.content[m.end(): end.start() if end else None], re.I):
-                    if "hero--photo" in tag or "hero__bg" in img:
-                        refs += re.findall(r"""\bsrc\s*=\s*["']([^"']+)""", img, re.I)
+        refs: list[str] = hero_pictures(f.content) if ext == "html" else []
         for selector, body in re.findall(r"([^{}<>]*)\{([^{}]*)\}", f.content):
             if "hero" in selector and "hero__media" not in selector:
                 refs += _URL.findall(body)
         for path in sorted({resolve(f.path, ref) for ref in refs} & heavy):
             out.append(Issue(category="broken", path=f.path, detail=(
-                f"{path} has large text in it (a title card, poster or screenshot) and is a hero background; "
-                "never put it behind text: use .hero--split with it in .hero__media, or show it in a section, "
-                'whole (style="object-fit: contain")')))
+                f"{path} is in the hero (the first screen) but has large text in it (a title card, poster or "
+                "screenshot) or does not fit the business: never in the hero, as a picture or a background; "
+                "move it into a later section, whole (style=\"object-fit: contain\"), or use a stock photo there")))
     return out
 
 

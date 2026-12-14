@@ -202,14 +202,14 @@ def test_a_real_no_still_skips_to_the_next_candidate():
     assert [n.role for _, n in found] == ["stock photo of dentist 2"] and len(llm.calls) == 2
 
 
-def test_at_most_six_checks_per_build_then_photos_count_as_fitting():
+def test_at_most_eight_checks_per_build_then_photos_count_as_fitting():
     from agent.stock import MAX_FIT_CHECKS
 
-    assert MAX_FIT_CHECKS == 6
-    llm = FakeLLM([(PhotoFit, {"fits": False})] * 6)
+    assert MAX_FIT_CHECKS == 8  # a shop with no products: the store and up to five kinds, some skipped once
+    llm = FakeLLM([(PhotoFit, {"fits": False})] * 8)
     check = photo_checker(llm, "r", "a dentist")
-    assert [check(jpeg(), "q") for _ in range(8)] == [False] * 6 + [True] * 2
-    assert len(llm.calls) == 6
+    assert [check(jpeg(), "q") for _ in range(10)] == [False] * 8 + [True] * 2
+    assert len(llm.calls) == 8
 
 
 def test_pipeline_asks_the_reviewer_model_whether_each_photo_fits():

@@ -29,9 +29,9 @@ from agent.schemas import PhotoFit, SiteFile
 
 log = logging.getLogger(__name__)
 
-MAX_STOCK = 3
+MAX_STOCK = 6  # a shop with no products named: the store, then one photo tile per kind of thing sold
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
-MAX_FIT_CHECKS = 6  # photos shown to the vision model per build; after that, photos count as fitting
+MAX_FIT_CHECKS = 8  # photos shown to the vision model per build; after that, photos count as fitting
 CHECK_PX = 512  # the photo is shown to the vision model this large (longest side)
 Fits = Callable[[bytes, str], bool]  # (encoded photo, search) -> does it fit the site?
 # Never a stock logo, a brand or a person's likeness standing in for the business's own.
@@ -157,6 +157,50 @@ def photo_checker(llm, model: str, summary: str) -> Fits:
             return True
 
     return fits
+
+
+def picture_checker(llm, model: str, summary: str) -> Callable[[bytes], bool]:
+    """photo_checker's question for the person's own pictures: is this picture about this business at all (a
+    software advert sent for a grocery shop is not)? A "no" never removes the picture: the pipeline keeps the
+    file, keeps it out of the hero and tells the person (agent/details.picture_line). Same failure rule: after
+    the first error every picture counts as fitting."""
+    system = (
+        "You check a picture the owner of a small business sent for its website. Answer whether it fits: it must "
+        "be about this business, such as its shop, its products, its work, its place or its people. A picture of "
+        "something else does not fit: an advert for another product or service (a software advert sent for a "
+        "grocery shop), another trade, or an unrelated poster. A logo or sign of this business fits."
+    )
+    state = {"asked": 0, "off": False}
+
+    def fits(data: bytes) -> bool:
+        if state["off"] or state["asked"] >= MAX_FIT_CHECKS:
+            return True
+        state["asked"] += 1
+        try:
+            question = (
+                f"The business: {summary.strip()[:400] or 'a small business'}\n"
+                "Is this picture about this business, so that it fits its website?"
+            )
+            content = [{"text": question}, image_block(_small_jpeg(data), "jpeg")]
+            answer = llm.chat(model, system, [{"role": "user", "content": content}], PhotoFit)
+            return bool(answer.get("fits"))
+        except Exception as exc:  # never a failed build
+            state["off"] = True
+            log.warning("upload.fit_error error=%s", type(exc).__name__)
+            return True
+
+    return fits
+
+
+def _small_jpeg(data: bytes) -> bytes:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as img:
+        small = img.convert("RGB")
+        small.thumbnail((CHECK_PX, CHECK_PX))
+        buffer = io.BytesIO()
+        small.save(buffer, "JPEG", quality=80)
+    return buffer.getvalue()
 
 
 class Pixabay(Stock):

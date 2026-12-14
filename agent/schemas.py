@@ -51,7 +51,7 @@ class MasterPlan(BaseModel):
     content_notes: str = Field(default="", description="Facts the person gave; what is missing, never invented")
     photo_queries: list[str] = Field(
         default_factory=list,
-        description="Up to 3 short English stock-photo searches for a new site without the person's own photos",
+        description="Up to 3 short English stock-photo searches for a new site without the person's own photos; for a shop with no products named, up to 6: the store first, then one per kind of thing sold",
     )
     useful_details: list[str] = Field(
         default_factory=list,

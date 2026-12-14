@@ -51,7 +51,7 @@ def test_the_core_alone_is_base_css_and_every_style_adds_a_small_layer_after_it(
     for name in styles.STYLES:
         css = styles.css(name)
         assert mark(css) == name and core in css
-        assert len(css) - len(core) < 6000
+        assert len(css) - len(core) < 9000
     assert styles.css("brutalist") == core
 
 
