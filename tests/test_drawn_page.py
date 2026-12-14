@@ -267,9 +267,8 @@ def test_a_site_drawn_broken_goes_back_to_the_builder_and_is_fixed():
     events = run(llm, agentack, draw=draw)
     assert events[-1].type == "published"
     assert "1264×1264" in llm.calls[2].prompt  # the Builder was told what was broken
-    assert [e.data["problems"] for e in events if e.type == "checks"][0] == [
-        "index.html: an icon is drawn 1264×1264 px at desktop size"
-    ]
+    # The person reads a plain line; the note itself went to the Builder (above) and the log.
+    assert [e.data["problems"] for e in events if e.type == "checks"][0] == ["Fixing a few details…"]
 
 
 def test_a_site_still_broken_after_the_last_round_is_not_published():

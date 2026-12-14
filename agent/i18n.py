@@ -43,6 +43,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "The site uses a short description instead.",
         "refused": "This site can't be built: it looks like it could be used to trick people, "
         "for example a fake login, payment or official page.",
+        "kinds.own": "Write your own",
+        "kinds.own.d": "Name the kinds of things you sell.",
+        "progress.checking": "Checking the site…",
+        "progress.fixing": "Fixing a few details…",
     },
     "fa": {
         "name": "نام کسب‌وکار یا پروژهٔ شما چیست؟ این نام در سایت نمایش داده می‌شود.",
@@ -55,6 +59,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "سایت به‌جای نام، یک توضیح کوتاه نشان می‌دهد.",
         "refused": "این سایت ساخته نمی‌شود: ممکن است برای فریب دیگران استفاده شود، "
         "مثلاً صفحهٔ ورود، پرداخت یا صفحهٔ رسمیِ جعلی.",
+        "kinds.own": "خودم می‌نویسم",
+        "kinds.own.d": "بنویسید چه نوع چیزهایی می‌فروشید.",
+        "progress.checking": "در حال بررسی سایت…",
+        "progress.fixing": "در حال درست کردن چند جزئیات…",
     },
     "ar": {
         "name": "ما اسم نشاطك التجاري أو مشروعك؟ سيظهر على الموقع.",
@@ -67,6 +75,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "يستخدم الموقع وصفًا قصيرًا بدلًا من الاسم.",
         "refused": "لا يمكن إنشاء هذا الموقع: يبدو أنه قد يُستخدم لخداع الناس، "
         "مثل صفحة تسجيل دخول أو دفع أو صفحة رسمية مزيفة.",
+        "kinds.own": "اكتب بنفسك",
+        "kinds.own.d": "اذكر أنواع الأشياء التي تبيعها.",
+        "progress.checking": "نراجع الموقع…",
+        "progress.fixing": "نصلح بعض التفاصيل…",
     },
     "ru": {
         "name": "Как называется ваш бизнес или проект? Название будет на сайте.",
@@ -79,6 +91,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "Вместо названия на сайте будет короткое описание.",
         "refused": "Этот сайт нельзя создать: его можно использовать для обмана людей, "
         "например как поддельную страницу входа, оплаты или официальную страницу.",
+        "kinds.own": "Напишу сам",
+        "kinds.own.d": "Назовите, какие товары вы продаёте.",
+        "progress.checking": "Проверяем сайт…",
+        "progress.fixing": "Исправляем несколько мелочей…",
     },
     "uk": {
         "name": "Як називається ваш бізнес або проєкт? Назва буде на сайті.",
@@ -91,6 +107,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "Замість назви на сайті буде короткий опис.",
         "refused": "Цей сайт не можна створити: його можна використати для обману людей, "
         "наприклад як підроблену сторінку входу, оплати чи офіційну сторінку.",
+        "kinds.own": "Напишу сам",
+        "kinds.own.d": "Назвіть, які товари ви продаєте.",
+        "progress.checking": "Перевіряємо сайт…",
+        "progress.fixing": "Виправляємо кілька дрібниць…",
     },
     "hy": {
         "name": "Ինչպե՞ս է կոչվում ձեր բիզնեսը կամ նախագիծը։ Անունը կերևա կայքում։",
@@ -103,6 +123,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "Անվան փոխարեն կայքում կլինի կարճ նկարագրություն։",
         "refused": "Այս կայքը հնարավոր չէ ստեղծել. այն կարող է օգտագործվել մարդկանց խաբելու համար, "
         "օրինակ՝ որպես կեղծ մուտքի, վճարման կամ պաշտոնական էջ։",
+        "kinds.own": "Կգրեմ ինքս",
+        "kinds.own.d": "Նշեք, թե ինչ տեսակի ապրանքներ եք վաճառում։",
+        "progress.checking": "Ստուգում ենք կայքը…",
+        "progress.fixing": "Ուղղում ենք մի քանի մանրուք…",
     },
     "es": {
         "name": "¿Cómo se llama tu negocio o proyecto? Aparecerá en el sitio.",
@@ -115,6 +139,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "El sitio usa una breve descripción en su lugar.",
         "refused": "No se puede crear este sitio: parece que podría usarse para engañar a la gente, "
         "por ejemplo una página falsa de inicio de sesión, de pago u oficial.",
+        "kinds.own": "Escribir los míos",
+        "kinds.own.d": "Di qué tipo de cosas vendes.",
+        "progress.checking": "Revisando el sitio…",
+        "progress.fixing": "Arreglando algunos detalles…",
     },
     "fr": {
         "name": "Quel est le nom de votre entreprise ou projet ? Il apparaîtra sur le site.",
@@ -127,6 +155,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "Le site affiche une courte description à la place.",
         "refused": "Ce site ne peut pas être créé : il pourrait servir à tromper des gens, "
         "par exemple une fausse page de connexion, de paiement ou officielle.",
+        "kinds.own": "J'écris moi-même",
+        "kinds.own.d": "Indiquez les types d'articles que vous vendez.",
+        "progress.checking": "Vérification du site…",
+        "progress.fixing": "Quelques détails à corriger…",
     },
     "de": {
         "name": "Wie heißt Ihr Unternehmen oder Projekt? Der Name erscheint auf der Website.",
@@ -139,6 +171,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "Die Website zeigt stattdessen eine kurze Beschreibung.",
         "refused": "Diese Website kann nicht erstellt werden: Sie könnte dazu dienen, Menschen zu täuschen, "
         "zum Beispiel als gefälschte Anmelde-, Zahlungs- oder offizielle Seite.",
+        "kinds.own": "Selbst eingeben",
+        "kinds.own.d": "Nennen Sie, welche Art von Waren Sie verkaufen.",
+        "progress.checking": "Die Website wird geprüft…",
+        "progress.fixing": "Ein paar Details werden verbessert…",
     },
     "pt": {
         "name": "Qual é o nome do seu negócio ou projeto? Ele aparecerá no site.",
@@ -151,6 +187,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "O site usa uma breve descrição no lugar do nome.",
         "refused": "Não é possível criar este site: parece que poderia ser usado para enganar pessoas, "
         "por exemplo uma página falsa de login, de pagamento ou oficial.",
+        "kinds.own": "Escrever os meus",
+        "kinds.own.d": "Diga que tipo de coisas você vende.",
+        "progress.checking": "Verificando o site…",
+        "progress.fixing": "Ajustando alguns detalhes…",
     },
     "it": {
         "name": "Come si chiama la tua attività o il tuo progetto? Apparirà sul sito.",
@@ -163,6 +203,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "Il sito usa una breve descrizione al posto del nome.",
         "refused": "Questo sito non può essere creato: potrebbe servire a ingannare le persone, "
         "per esempio una falsa pagina di accesso, di pagamento o ufficiale.",
+        "kinds.own": "Scrivo io",
+        "kinds.own.d": "Indica che tipo di cose vendi.",
+        "progress.checking": "Controllo del sito…",
+        "progress.fixing": "Sistemiamo qualche dettaglio…",
     },
     "tr": {
         "name": "İşletmenizin veya projenizin adı nedir? Sitede görünecek.",
@@ -175,6 +219,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "name.no_name.d": "Site, isim yerine kısa bir açıklama kullanır.",
         "refused": "Bu site oluşturulamaz: insanları kandırmak için kullanılabilir, "
         "örneğin sahte bir giriş, ödeme veya resmî sayfa olarak.",
+        "kinds.own": "Kendim yazayım",
+        "kinds.own.d": "Ne tür şeyler sattığınızı yazın.",
+        "progress.checking": "Site kontrol ediliyor…",
+        "progress.fixing": "Birkaç ayrıntı düzeltiliyor…",
     },
 }
 
@@ -330,7 +378,7 @@ def text(key: str, language: str, translated: InterfaceTexts | None = None) -> s
     own = TEXTS.get(language, {}).get(key)
     if own:
         return own
-    if translated is not None and language != "en":
+    if translated is not None and language != "en" and key in FIELDS:
         field, limit = FIELDS[key]
         value = " ".join(str(getattr(translated, field, "") or "").split())
         if value and len(value) <= limit and "<" not in value:

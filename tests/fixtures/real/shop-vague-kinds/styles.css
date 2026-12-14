@@ -1,0 +1,34 @@
+:root {
+  --bg: #faf9f7;
+  --surface: #ffffff;
+  --tint: #f0ebe4;
+  --ink: #2c2c2c;
+  --muted: #5a5a5a;
+  --accent: #0a6edf;
+  --on-accent: #ffffff;
+  --dark: #1a1a2e;
+  --on-dark: #f0ebe4;
+  --on-dark-muted: #a8a8c0;
+  --font-heading: 'Montserrat', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --radius: 12px;
+}
+
+/* ── Reveal animation ───────────────────────────────────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  .reveal {
+    opacity: 0;
+    transform: translateY(20px);
+    transition: opacity 0.5s ease, transform 0.5s ease;
+  }
+  .reveal.visible {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* agentack:contrast */
+body.ac-page--about div.split.split--reverse span.eyebrow { color: #2c2c2c !important; }
+body.ac-page--about p.lead { color: #ffffff !important; }
+body.ac-page--index div.container.center p.lead { color: #ffffff !important; }
+/* end agentack:contrast */

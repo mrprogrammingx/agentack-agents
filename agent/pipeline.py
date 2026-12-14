@@ -207,6 +207,7 @@ def _run(
     # own unless the person asked for another look.
     plan = plan.model_copy(update={"style": styles.choose(plan.style, request, current_style)})
     restyle = follow_up and plan.style != current_style
+    said: str | None = None  # a new site's request and every answer: a shop's tiles name their kinds from these
     if not follow_up:
         said = "\n".join([request, *(a["answer"] for a in _answers(answers))])
         plan = structure.scrub_plan(plan, said)
@@ -237,8 +238,15 @@ def _run(
             kinds = plan.photo_queries[:6] if plan.style == "shop" else []
             fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, categories=kinds,
                                  language=plan.language)
-            images = [*images, *stock.photos(plan.photo_queries[:6 if plan.style == "shop" else 3], limits,
-                                             [f for f, _ in images], fits=fits, categories=kinds, summary=plan.summary)]
+            queries = plan.photo_queries[:6 if plan.style == "shop" else 3]
+            roles: list[str] = []
+            if plan.style == "shop" and len(queries) < 6 and any(_ABOUT_PAGE.search(p.path) for p in plan.pages):
+                # One more search for the About page's first section, within the limit: the store's search again
+                # (a photo already taken is skipped, so it finds the next one).
+                roles = [""] * len(queries) + ["stock photo for the About page's first section"]
+                queries = [*queries, queries[0]]
+            images = [*images, *stock.photos(queries, limits, [f for f, _ in images], fits=fits, categories=kinds,
+                                             summary=plan.summary, roles=roles)]
 
     # Binary files ride along unchanged: the site's current ones, replaced or joined by new images.
     image_files = [f for f, _ in images]
@@ -315,6 +323,8 @@ def _run(
 
     attempts: list[_Attempt] = []
     issues: list[Issue] = []
+    # The language the person writes in: the checks and the review reach them as a plain line in it.
+    talk_language = i18n.resolve_language(request, plan.request_language, plan.language)
     base = shown
     rounds = 0
     while True:
@@ -334,7 +344,7 @@ def _run(
         files, fixed = autofix.autofix(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules, whatsapp_green=green,
-            heavy=heavy, given=given, off=off,
+            heavy=heavy, given=given, off=off, said=said,
         )
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
@@ -359,8 +369,13 @@ def _run(
             if style:
                 found += [i for i in structure.contact_problems(files) if i not in found]
                 found += [i for i in structure.order_band_problems(files, style) if i not in found]
-                # Steps the Builder wrote as products: autofix rewrote them, so this only teaches the next round.
-                lessons = structure.steps_as_products([f for f in built.files if f.encoding == "utf8"])
+                # What autofix put right (steps as products, tiles in classes of its own, invented kinds, a picture
+                # twice on a page): these only teach the next round, never make one.
+                written = [f for f in built.files if f.encoding == "utf8"]
+                lessons = structure.steps_as_products(written) + structure.tile_class_problems(written)
+                lessons += structure.picture_problems(written)
+                if said is not None and style == "shop":
+                    lessons += structure.unnamed_tile_problems(written, said, plan.site_name)
             if not follow_up:  # on a follow-up nothing is questioned: the person may be asking for exactly that
                 unmentioned, doubts = structure.review_unmentioned(files, given)
                 found += [i for i in unmentioned if i not in found]
@@ -368,14 +383,14 @@ def _run(
         if not found:  # drawing is only worth it once the code checks pass
             attempt.check_issues = drawn_issues(attempt)
         attempts.append(attempt)
-        yield Event("checks", {"problems": clip_list(map(_issue_text, attempt.check_issues), 160, 5)})
+        yield Event("checks", progress("problems", attempt.check_issues, talk_language))
         if not attempt.check_issues:
             yield Event("reviewing")
             attempt.review = do_review(attempt)
             if safety_refused(attempt):
                 yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
                 return
-            yield Event("review", _review_event(attempt))
+            yield Event("review", _review_event(attempt, talk_language))
 
         if attempt.ok:
             chosen = attempt
@@ -411,7 +426,7 @@ def _run(
                 if safety_refused(chosen):
                     yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
                     return
-                yield Event("review", _review_event(chosen))
+                yield Event("review", _review_event(chosen, talk_language))
 
         left_out = False
         if ours and not follow_up and plan.style == "portfolio" and not chosen.rejected:
@@ -477,6 +492,9 @@ def _run(
         return
 
 
+_ABOUT_PAGE = re.compile(r"(?:^|/)about(?:[-_]us)?\.html?$", re.IGNORECASE)
+
+
 def _answers(answers: list[dict] | None) -> list[dict]:
     """The answers that are answers: words about the questions themselves ("ask in English") are no fact."""
     return [a for a in answers or [] if not (a.get("own") and about_the_questions(a["answer"]))]
@@ -524,8 +542,18 @@ def _issue_text(issue: Issue) -> str:
     return f"{issue.path}: {issue.detail}" if issue.path else issue.detail
 
 
-def _review_event(attempt: _Attempt) -> dict:
-    return {"issues": clip_list(map(_issue_text, attempt.review.issues), 160, 5), "round": attempt.round}
+def _review_event(attempt: _Attempt, language: str = "en") -> dict:
+    return {**progress("issues", attempt.review.issues, language), "round": attempt.round}
+
+
+def progress(field: str, issues: list[Issue], language: str) -> dict:
+    """What the person reads of the checks or the review: nothing when all is well, else one plain progress line in
+    their language ("Fixing a few details…"). The notes themselves (file names, classes, CSS, line numbers) go to
+    the log and to the Builder, never to the person; plain_words is the last guard on the line."""
+    if issues:
+        log.info("pipeline.%s n=%d notes=%s", field, len(issues), " | ".join(_issue_text(i)[:300] for i in issues[:8]))
+    line = plain_words(i18n.text("progress.fixing", language)) if issues else ""
+    return {field: [clip(line, 160)] if line else []}
 
 
 OWN_PHOTOS = {

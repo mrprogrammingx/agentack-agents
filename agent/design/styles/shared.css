@@ -7,3 +7,10 @@
 .steps > li::before { content: counter(step); display: block; font-family: var(--font-heading); font-size: 2rem; font-weight: 700; color: var(--accent); line-height: 1.2; }
 .steps > li:lang(fa)::before { content: counter(step, persian); }
 .steps > li:lang(ar)::before { content: counter(step, arabic-indic); }
+/* One number per step, the style's: a badge or number of the page's own inside a step is never drawn as well. */
+.steps > li :is(.badge, [class*="step-num"], [class*="step__num"]) { display: none !important; }
+/* Steps in a column beside a picture (.split): one under another, the number at the start, no rule between them. */
+.split .steps { flex-direction: column; flex-wrap: nowrap; gap: var(--space-2); }
+.split .steps > li { flex: none; border-top: 0; padding-top: 0; display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); column-gap: var(--space-2); align-items: start; }
+.split .steps > li::before { grid-row: 1 / span 20; line-height: 1.1; }
+.split .steps > li > * { grid-column: 2; }

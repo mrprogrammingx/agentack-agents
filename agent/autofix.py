@@ -31,7 +31,13 @@
 - on a styled site, a list of steps written as products becomes .steps, a card list of contact links (Telegram,
   Phone) written as products becomes the contact section's buttons, and a section shows each contact link once
   (the buttons, not a list of the same links: agent/structure.py); in the shop style the contact section is marked
-  to be centred, and a home page with no products gets its order band before the contact section (add_order_band).
+  to be centred, and a home page with no products gets its order band before the contact section (add_order_band);
+- on a styled site, a step in any .steps list loses the number badges and "1." the Builder wrote: the style numbers
+  it (structure.clean_steps); in the shop style the tiles are written in the classes shop.css draws
+  (structure.normalise_tiles), and on a new site a tile naming a kind of goods the person never named goes, a section
+  left with none becoming one "What we carry" block with a store photo and a button to ask (carry_block);
+- on a site we built, each picture is shown at most once per page, the hero included (one_picture_each), and a shop's
+  About page with no picture gets a stock photo no page uses (about_photo).
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
@@ -75,11 +81,14 @@ def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
     whatsapp_green: bool = False, heavy: set[str] | None = None, given: str = "", off: set[str] | None = None,
+    said: str | None = None,
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log). `heavy`: the pictures that are mostly
     text (quality.heavy_images; found here when not given). `given`: the person's own words, for the number a
     Telegram or WhatsApp button needs (contact_number). `off`: the person's pictures that don't fit the business
-    (agent/stock.picture_checker): kept in the site, never in the hero (out_of_hero)."""
+    (agent/stock.picture_checker): kept in the site, never in the hero (out_of_hero). `said`: on a new site, the
+    request and every answer, which a shop's tiles must name their kinds from (carry_block); None (a follow-up)
+    leaves the tiles alone."""
     year = (today or date.today()).year
     notes: list[str] = []
     removed = {
@@ -129,6 +138,20 @@ def autofix(
             if stepped != listed:
                 notes.append("wrote steps as steps, not products")
             listed = stepped
+            numbered = structure.clean_steps(listed)
+            if numbered != listed:
+                notes.append("left one number per step")
+            listed = numbered
+            if style == "shop":
+                tiled = structure.normalise_tiles(listed)
+                if tiled != listed:
+                    notes.append("wrote the tiles in the style's classes")
+                listed = tiled
+                if said is not None:
+                    carried = carry_block(listed, said, site_name, language)
+                    if carried != listed:
+                        notes.append("left out tiles of kinds the person never named")
+                    listed = carried
             boxed = structure.add_containers(listed)
             if boxed != listed:
                 notes.append("added containers")
@@ -219,6 +242,13 @@ def autofix(
         out, moved = out_of_hero(out, heavy, off or set())
         if moved:
             notes.append("took pictures with text in them, or that don't fit the business, out of the hero")
+        if style == "shop":
+            out, pictured = about_photo(out, heavy | (off or set()))
+            if pictured:
+                notes.append("gave the About page a photo")
+        out, once = one_picture_each(out, heavy | (off or set()))
+        if once:
+            notes.append("showed each picture once per page")
         out, whole = show_whole(out, heavy)
         if whole:
             notes.append("showed pictures with text in them whole")
@@ -771,3 +801,203 @@ def link_phones(html: str) -> str:
 def _link(m: re.Match) -> str:
     href = tel_href(m.group(0))
     return f'<a href="{href}">{m.group(0)}</a>' if href else m.group(0)
+
+
+# ---- no invented kinds of goods: one "What we carry" block -----------------------------------------------------------
+
+# (heading, line, chat button, call button) in the page's language.
+CARRY = {
+    "en": ("What we carry", "Ask us what's in stock today.", "Message us to ask what's in stock", "Call us to ask what's in stock"),
+    "fa": ("چه چیزهایی داریم", "بپرسید امروز چه چیزهایی موجود است.", "پیام بدهید و بپرسید چه موجود است", "تماس بگیرید و بپرسید چه موجود است"),
+    "ar": ("ما نقدّمه", "اسألنا عمّا هو متوفر اليوم.", "راسلنا لتسأل عمّا هو متوفر", "اتصل بنا لتسأل عمّا هو متوفر"),
+    "ru": ("Что у нас есть", "Спросите, что есть в наличии сегодня.", "Напишите нам, чтобы узнать о наличии", "Позвоните, чтобы узнать о наличии"),
+    "uk": ("Що в нас є", "Запитайте, що є в наявності сьогодні.", "Напишіть нам, щоб дізнатися про наявність", "Зателефонуйте, щоб дізнатися про наявність"),
+    "hy": ("Ինչ ունենք", "Հարցրեք, թե ինչ կա այսօր։", "Գրեք մեզ՝ հարցնելու, թե ինչ կա", "Զանգահարեք՝ հարցնելու, թե ինչ կա"),
+    "es": ("Lo que tenemos", "Pregúntanos qué hay disponible hoy.", "Escríbenos para saber qué hay disponible", "Llámanos para saber qué hay disponible"),
+    "fr": ("Ce que nous proposons", "Demandez-nous ce qui est disponible aujourd'hui.", "Écrivez-nous pour savoir ce qui est en stock", "Appelez-nous pour savoir ce qui est en stock"),
+    "de": ("Was wir führen", "Fragen Sie uns, was heute vorrätig ist.", "Schreiben Sie uns, was vorrätig ist", "Rufen Sie an und fragen Sie, was vorrätig ist"),
+    "pt": ("O que temos", "Pergunte-nos o que há em estoque hoje.", "Envie uma mensagem e pergunte o que há em estoque", "Ligue e pergunte o que há em estoque"),
+    "it": ("Cosa offriamo", "Chiedici cosa è disponibile oggi.", "Scrivici per sapere cosa è disponibile", "Chiamaci per sapere cosa è disponibile"),
+    "tr": ("Neler var", "Bugün stokta ne olduğunu bize sorun.", "Stokta ne olduğunu sormak için yazın", "Stokta ne olduğunu sormak için arayın"),
+}
+
+
+def _code(language: str) -> str:
+    return (language or "en").strip().lower().replace("_", "-").split("-")[0]
+
+
+def carry_block(html: str, said: str, site_name: str = "", language: str = "en") -> str:
+    """Tiles that name only kinds of goods the person named (structure.unnamed_tiles: from their request and
+    answers). An invented one goes; with none of theirs left, the section becomes one "What we carry" block: its own
+    heading and line (ours when it has none), a store photo (its first tile's) and one button to ask what is in stock,
+    and no tiles."""
+    made_up = set(structure.unnamed_tiles(html, said, site_name))
+    if not made_up:
+        return html
+    root = structure.tree(html)
+    edits = []
+    for lst in structure._tile_lists(root):
+        tiles = [c for c in lst.children if c.end > c.inner]
+        kept = [c for c in tiles if (h := c.find("h2", "h3", "h4")) is None or structure.text_of(html, h) not in made_up]
+        if kept:
+            edits += [(c.start, c.end, "") for c in tiles if c not in kept]
+            continue
+        heading, line, chat, call = CARRY.get(_code(language), CARRY["en"])
+        section = structure._section_of(lst)
+        head = section.find("h2") if section is not None else None
+        words = next((x for x in section.walk() if x.tag == "p" and not structure._inside(x, lst)
+                      and structure.text_of(html, x)), None) if section is not None else None
+        img = lst.find("img")
+        links = structure.order_links(html)
+        button = ""
+        if links:
+            href = links[0].attrs.get("href", "")
+            phone = href.lower().startswith("tel:")
+            icon = "phone" if phone else "chat"
+            button = (f'<div class="actions"><a class="button" href="{href}"><span class="icon" data-icon="{icon}">'
+                      f'{icon_svg(icon)}</span>{call if phone else chat}</a></div>')
+        text = (f"<h2>{html[head.inner:head.close].strip() if head is not None else heading}</h2>"
+                f"<p>{html[words.inner:words.close].strip() if words is not None else line}</p>{button}")
+        if img is not None:
+            picture = re.sub(r"""\s*\bclass\s*=\s*(["']).*?\1""", "", html[img.start:img.inner], count=1, flags=re.I | re.S)
+            body = f'<div class="split"><div>{text}</div><div>{picture}</div></div>'
+        else:
+            body = f'<div class="center">{text}</div>'
+        if section is None:
+            edits.append((lst.start, lst.end, body))
+            continue
+        start = html[section.start:section.inner]
+        edits.append((section.start, section.end, f'{start}<div class="container">{body}</div></section>'))
+    return structure.splice(html, edits)
+
+
+# ---- each picture once per page ----------------------------------------------------------------------------------
+
+_SRC_ATTR = re.compile(r"""(\bsrc\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
+
+
+def _set_attr(tag: str, name: str, value: str) -> str:
+    pattern = re.compile(rf"""(\s{name}\s*=\s*)(["']).*?\2""", re.I | re.S)
+    if pattern.search(tag):
+        return pattern.sub(lambda m: f'{m.group(1)}"{value}"', tag, count=1)
+    return re.sub(r"\s*(/?)>$", lambda m: f' {name}="{value}"{m.group(1)}>', tag, count=1)
+
+
+def _image_size(f: SiteFile) -> tuple[int, int] | None:
+    import base64
+    import io
+
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(f.content))) as img:
+            return img.size
+    except Exception:  # an unreadable picture: no size, the tag keeps its own
+        return None
+
+
+def _stock(files: list[SiteFile], unfit: set[str]) -> list[SiteFile]:
+    return sorted((f for f in files if f.encoding == "base64" and f.path.startswith("images/stock-")
+                   and f.path not in unfit), key=lambda f: f.path)
+
+
+def _used(files: list[SiteFile]) -> dict[str, set[str]]:
+    """Each page's pictures, as site paths."""
+    return {f.path: {resolve(f.path, structure._src(n)) for n in structure.page_pictures(f.content)}
+            for f in files if f.encoding == "utf8" and extension(f.path) == "html"}
+
+
+def _show(tag: str, f: SiteFile, page: str) -> str:
+    """An <img> start tag showing the stock photo `f` instead, as a mood picture (alt=""), sized to it."""
+    tag = _set_attr(_set_attr(tag, "src", _relative(f.path, page)), "alt", "")
+    if size := _image_size(f):
+        if re.search(r"\swidth\s*=", tag, re.I):
+            tag = _set_attr(tag, "width", str(size[0]))
+        if re.search(r"\sheight\s*=", tag, re.I):
+            tag = _set_attr(tag, "height", str(size[1]))
+    return tag
+
+
+def one_picture_each(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:
+    """Each picture at most once per page, the hero included: the first use stays, a later one shows a stock photo no
+    page uses yet (else one this page doesn't), or goes, with a box left holding nothing; a .split left with one
+    column becomes a plain block."""
+    stock = _stock(files, set(unfit))
+    used = _used(files)
+    out, changed = [], False
+    for f in files:
+        if f.encoding != "utf8" or extension(f.path) != "html" or not structure.repeated_pictures(f.content):
+            out.append(f)
+            continue
+        html = f.content
+        seen: set[str] = set()
+        edits = []
+        for img in structure.page_pictures(html):
+            path = resolve(f.path, structure._src(img))
+            if path not in seen:
+                seen.add(path)
+                continue
+            everywhere = set().union(*used.values())
+            pick = next((s for s in stock if s.path not in everywhere), None) or next(
+                (s for s in stock if s.path not in used[f.path] and s.path not in seen), None)
+            if pick is not None:
+                used[f.path].add(pick.path)
+                seen.add(pick.path)
+                edits.append((img.start, img.inner, _show(html[img.start:img.inner], pick, f.path)))
+                continue
+            box = img
+            while box.parent is not None and box.parent.tag in ("div", "figure", "picture", "a") \
+                    and not structure.text_of(html, box.parent) and len(box.parent.children) == 1:
+                box = box.parent
+            edits.append((box.start, box.end, ""))
+            split = box.parent
+            if split is not None and "split" in split.classes and len([c for c in split.children if c is not box]) == 1:
+                start = html[split.start:split.inner]
+                names = [c for c in split.classes if c not in ("split", "split--reverse")]
+                edits.append((split.start, split.inner, _with_classes(start, names)))
+        html = structure.splice(html, edits)
+        changed = True
+        out.append(f.model_copy(update={"content": html}))
+    return out, changed
+
+
+def _with_classes(start_tag: str, names: list[str]) -> str:
+    if names:
+        return _CLASS.sub(lambda m: f'{m.group(1)}{m.group(2)}{" ".join(names)}{m.group(2)}', start_tag, count=1)
+    return re.sub(r"""\s*\bclass\s*=\s*(["']).*?\1""", "", start_tag, count=1, flags=re.I | re.S)
+
+
+# ---- a shop's About page gets a photo -----------------------------------------------------------------------------
+
+_ABOUT = re.compile(r"(?:^|/)about(?:[-_]us)?\.html?$", re.I)
+
+
+def about_photo(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:
+    """A shop's About page with no picture gets a stock photo no page uses (agent/pipeline.py searches one more for
+    it, within the stock limit) in its first section, under its heading: <img class="section__photo">."""
+    used = _used(files)
+    everywhere = set().union(*used.values()) if used else set()
+    spare = [s for s in _stock(files, set(unfit)) if s.path not in everywhere]
+    out, changed = [], False
+    for f in files:
+        if not spare or f.encoding != "utf8" or not _ABOUT.search(f.path) or used.get(f.path):
+            out.append(f)
+            continue
+        html = f.content
+        root = structure.tree(html)
+        main = root.find("main") or root
+        first = next(iter(structure.top_sections(main)), None)
+        if first is None:
+            out.append(f)
+            continue
+        head = next((x for x in first.walk() if "section__head" in x.classes), None) or first.find("h1", "h2")
+        box = next((c for c in first.children if "container" in c.classes), first)
+        at = head.end if head is not None else box.inner
+        pick = spare.pop(0)
+        size = _image_size(pick)
+        dims = f' width="{size[0]}" height="{size[1]}"' if size else ""
+        tag = f'<img class="section__photo" src="{_relative(pick.path, f.path)}" alt=""{dims} loading="lazy">'
+        out.append(f.model_copy(update={"content": html[:at] + tag + html[at:]}))
+        changed = True
+    return out, changed
+

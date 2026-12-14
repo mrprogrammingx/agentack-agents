@@ -112,8 +112,11 @@ def prune(css: str, used: set[str], scripts: str) -> str:
     """`css` without the dead rules (nested rules in @media, @supports, @layer and @container too)."""
     parts = []
     for prelude, body in _blocks(css):
-        if body is None or contrast_fix.START in prelude:
+        if body is None:
             parts.append(prelude)
+            continue
+        if contrast_fix.START in prelude:  # the generated colour block: its first rule kept whole, never judged
+            parts.append(f"{prelude}{{{body}}}")
             continue
         head = re.sub(r"/\*.*?\*/", "", prelude, flags=re.S).strip().lower()
         if head.startswith(_NESTED):
