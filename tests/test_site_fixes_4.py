@@ -404,7 +404,7 @@ def test_live_telegram_buttons_to_contact_html_get_the_sites_number():
     number = autofix.contact_number("", [f("index.html", snippet)])
     assert number == "37410000000"
     html, gone = autofix.fix_messaging_links(snippet, number)
-    assert gone == [] and f'<a class="button" href="https://t.me/{NUMBER}">Order on Telegram</a>' in html
+    assert gone == [] and f'<a class="button" href="https://t.me/{NUMBER}" target="_blank" rel="noopener">Order on Telegram</a>' in html
     assert f'href="tel:{NUMBER}"' in html  # the call link stays a call link
 
 
@@ -496,7 +496,7 @@ def test_the_live_logo_named_telegram_stays_a_link_home():
     assert '<a class="brand" href="index.html">Telegram Trading</a>' in page
     html, gone = autofix.fix_messaging_links(page, "37410000000", "Telegram Trading")
     assert gone == [] and '<a class="brand" href="index.html">Telegram Trading</a>' in html
-    assert f'<a class="button" href="https://t.me/{NUMBER}">Order on Telegram</a>' in html
+    assert f'<a class="button" href="https://t.me/{NUMBER}" target="_blank" rel="noopener">Order on Telegram</a>' in html
     assert 'href="index.html" aria-current="page">Home</a>' in html  # the nav is untouched
     # The check does not report the logo either.
     assert [m[2] for m in quality.messaging_mismatches(page, "Telegram Trading")] == ["Order on Telegram"]
@@ -512,10 +512,10 @@ def test_a_name_the_person_gave_with_telegram_in_it_is_never_rewritten():
         assert autofix.fix_messaging_links(link, "37410000000", name) == (link, []), link
     order = '<a class="button" href="#order">Order on Telegram</a>'
     assert autofix.fix_messaging_links(order, "37410000000", name)[0] == (
-        f'<a class="button" href="https://t.me/{NUMBER}">Order on Telegram</a>')
+        f'<a class="button" href="https://t.me/{NUMBER}" target="_blank" rel="noopener">Order on Telegram</a>')
     page = en_page(f'<section class="section"><p>{links[2]}</p><p>{order}</p></section>').replace(
         "Parcel Corner", name)
     out, _ = autofix.autofix([f("index.html", page), base_css("shop")], site_name=name, logos=set(), uploaded=set(),
                              language="en", given=f"My shop {name}, order on Telegram: +374 10 000000")
     html = next(x.content for x in out if x.path == "index.html")
-    assert brand_links(html) == ["index.html"] and links[2] in html and f'href="https://t.me/{NUMBER}">Order on' in html
+    assert brand_links(html) == ["index.html"] and links[2] in html and f'href="https://t.me/{NUMBER}" target="_blank" rel="noopener">Order on' in html

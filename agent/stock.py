@@ -9,6 +9,11 @@ Before a photo is used, a vision model (the Reviewer's) is asked whether it fits
 search (a dentist site once got a photo of makeup brushes): one that doesn't is skipped for the next
 candidate, and with none that fit the site gets fewer photos, never a wrong one. If the model errors, the
 check is off for the rest of the build (photos are used as before); at most MAX_FIT_CHECKS per build.
+Two cheap filters in code come first, before any vision question: a picture that is mostly text or signs
+(agent/images.text_heavy) is skipped, and so is one whose library tags name lettering, a sign or a brand, or, for a
+shop, goods of a kind it doesn't sell (a clothes rack on a grocery's site; off_kind). The vision question itself
+says the same: no readable brands, labels, shop signs or foreign text as the main subject, and only the kinds of
+goods the plan names (`categories`); a mood shot of no particular goods fits.
 Off when no key is set. Any failure means fewer photos, never a failed build.
 """
 
@@ -23,7 +28,7 @@ from urllib.parse import urlparse
 import httpx
 
 from agent.checks import Limits, file_bytes
-from agent.images import ImageError, ImageNote, _encode, _safe_name
+from agent.images import ImageError, ImageNote, _encode, _safe_name, text_heavy
 from agent.llm import image_block
 from agent.schemas import PhotoFit, SiteFile
 
@@ -36,6 +41,40 @@ CHECK_PX = 512  # the photo is shown to the vision model this large (longest sid
 Fits = Callable[[bytes, str], bool]  # (encoded photo, search) -> does it fit the site?
 # Never a stock logo, a brand or a person's likeness standing in for the business's own.
 _BLOCKED = re.compile(r"\b(logo|brand|trademark|selfie|portrait of)\b", re.I)
+# Library tags that say the picture is about its lettering: a sign, a label, a brand, an advert.
+_LETTERING = re.compile(
+    r"\b(?:logo|logos|brand|brands|branded|trademark|signage|signboard|shop sign|store sign|neon sign|lettering|"
+    r"label|labels|text|typography|font|advertis\w*|billboard|poster|packaging|newspaper|menu board)\b", re.I)
+# Kinds of goods a stock photo can show. A photo tagged with one is about those goods, and on a shop that names
+# other kinds it suggests something the shop doesn't sell. Each kind: the words that name it in tags, and the
+# words in the plan that say the shop does sell it.
+_KINDS = {
+    "clothes": r"cloth(?:es|ing)|fashion|apparel|garments?|dress(?:es)?|shirts?|t-shirts?|jeans|jackets?|coats?|clothes ?rack|hangers?|boutique|wardrobe",
+    "shoes": r"shoes?|sneakers?|boots|footwear|heels",
+    "jewellery": r"jewel(?:le)?ry|necklaces?|earrings?|bracelets?",
+    "cosmetics": r"cosmetics?|make-?up|lipsticks?|perfumes?|nail polish",
+    "alcohol": r"wine|beer|liquor|whiske?y|vodka|alcohol|cocktails?",
+    "tobacco": r"cigarettes?|tobacco|cigars?",
+    "electronics": r"electronics?|laptops?|smartphones?|computers?|headphones?|televisions?",
+    "furniture": r"furniture|sofas?|armchairs?|couch",
+    "toys": r"toys?|teddy",
+    "books": r"books?|bookshop|bookstore|library",
+    "flowers": r"flowers?|bouquets?|florist",
+}
+_KIND_RE = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _KINDS.items()}
+
+
+def off_kind(tags: str, categories: list[str] | tuple[str, ...], summary: str = "") -> str | None:
+    """The kind of goods a photo's library tags name that the shop doesn't sell, or None. Only when the plan names
+    the kinds it sells (`categories`): a kind counts as sold when those or the business's summary name it. A photo
+    whose tags name no kind (a mood shot of a street or a counter) is never off."""
+    if not categories:
+        return None
+    sold = " ".join([*categories, summary])
+    for kind, pattern in _KIND_RE.items():
+        if pattern.search(tags) and not pattern.search(sold):
+            return kind
+    return None
 
 
 class Stock:
@@ -52,10 +91,13 @@ class Stock:
         raise NotImplementedError
 
     def photos(
-        self, queries: list[str], limits: Limits, existing: list[SiteFile] | None = None, fits: Fits | None = None
+        self, queries: list[str], limits: Limits, existing: list[SiteFile] | None = None, fits: Fits | None = None,
+        categories: list[str] | None = None, summary: str = "",
     ) -> list[tuple[SiteFile, ImageNote]]:
         """Up to MAX_STOCK photos, one per query, as images/stock-<query>.webp within the images budget.
-        With `fits`, a photo it turns down is skipped for the query's next candidate."""
+        With `fits`, a photo it turns down is skipped for the query's next candidate. Before that, in code: a
+        candidate that is mostly text, tagged as lettering or a brand, or (with `categories`, a shop's kinds of
+        goods) tagged as goods it doesn't sell is skipped too (off_kind)."""
         queries = [q.strip()[:60] for q in queries if q.strip() and not _BLOCKED.search(q)][:MAX_STOCK]
         budget = limits.max_images_bytes - sum(file_bytes(f) for f in existing or [] if f.encoding == "base64")
         out: list[tuple[SiteFile, ImageNote]] = []
@@ -67,7 +109,7 @@ class Stock:
             if share < 10_000:
                 break
             try:
-                found = self._one(query, share, used_urls, used_data, fits)
+                found = self._one(query, share, used_urls, used_data, fits, categories or [], summary)
             except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
                 log.info("stock.skip reason=%s", type(exc).__name__)
                 continue
@@ -88,9 +130,13 @@ class Stock:
             )
         return out
 
-    def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None):
+    def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None,
+             categories: list[str] | None = None, summary: str = ""):
         for url, alt in self._find(query):
             if url in used_urls:
+                continue
+            if _LETTERING.search(alt) or off_kind(alt, categories or [], summary):
+                log.info("stock.off_tags")
                 continue
             if urlparse(url).scheme != "https" or urlparse(url).hostname not in self.PHOTO_HOSTS:
                 continue
@@ -110,6 +156,9 @@ class Stock:
                         continue
                     used_data.add(digest)
                     data, dims = _encode(raw, "photo", max_bytes)
+                    if text_heavy(data):  # signs, labels, a poster: cheap, so before the vision question
+                        log.info("stock.text_heavy")
+                        continue
                     if fits is not None and not fits(data, query):
                         log.info("stock.unfit")
                         continue
@@ -117,16 +166,23 @@ class Stock:
         return None
 
 
-def photo_checker(llm, model: str, summary: str) -> Fits:
+def photo_checker(llm, model: str, summary: str, categories: list[str] | None = None, language: str = "") -> Fits:
     """A `fits` for Stock.photos, made once per build: asks `llm` (a vision model) one yes/no question per
     photo, at most MAX_FIT_CHECKS times. A "no" skips the photo. After the first error (the model can't
     see images, a timeout, a bad answer) the check is off for the rest of the build and photos count as
-    fitting, as before the check existed: an outage never costs the site its photos."""
+    fitting, as before the check existed: an outage never costs the site its photos. `categories`: the kinds of
+    goods a shop sells (the plan's), so a photo of other goods doesn't fit; `language`: the site's language, so a
+    photo whose subject is text in another one doesn't fit."""
     system = (
         "You check stock photos for a small business's website. Answer whether the photo fits: it must "
         "plainly show something this business and the search are about. A photo of an unrelated trade or "
         "product (makeup brushes on a dentist's site, a pizza on a bakery's) does not fit; nor does a "
-        "logo, a brand or text."
+        "logo, a brand or text. A photo does not fit when its main subject is readable brand names, product "
+        "labels or packaging, shop signs, or writing in a language other than the site's: a shelf of branded "
+        "goods, a shop front with its sign, a street of foreign signs. Small, blurred or unreadable lettering in "
+        "the background is fine. When the business sells only some kinds of goods, a photo whose main subject is "
+        "goods of another kind (a clothes rack for a grocery shop) does not fit; a general photo of a shop, a "
+        "counter or a scene without a particular kind of goods does."
     )
     state = {"asked": 0, "off": False}
 
@@ -142,11 +198,14 @@ def photo_checker(llm, model: str, summary: str) -> Fits:
                 small.thumbnail((CHECK_PX, CHECK_PX))
                 buffer = io.BytesIO()
                 small.save(buffer, "JPEG", quality=80)
-            question = (
-                f"The business: {summary.strip()[:400] or 'a small business'}\n"
-                f"The photo was found by searching: {query}\n"
-                "Does this photo fit this business's website and this topic?"
-            )
+            kinds = ", ".join(c.strip() for c in categories or [] if c.strip())[:300]
+            question = "\n".join(filter(None, [
+                f"The business: {summary.strip()[:400] or 'a small business'}",
+                f"The kinds of goods it sells (only these): {kinds}" if kinds else "",
+                f"The site's language: {language}" if language else "",
+                f"The photo was found by searching: {query}",
+                "Does this photo fit this business's website and this topic?",
+            ]))
             content = [{"text": question}, image_block(buffer.getvalue(), "jpeg")]
             answer = llm.chat(model, system, [{"role": "user", "content": content}], PhotoFit)
             return bool(answer.get("fits"))

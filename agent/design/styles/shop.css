@@ -1,11 +1,14 @@
 
 /* ---- style: shop. Compact header, a short intro, then the products. ---- */
 :root { --radius: 8px; }
-.site-header { background: var(--surface); color: var(--ink); border-bottom: 3px solid var(--accent); backdrop-filter: none; }
+/* A hairline under the header, not a thick accent bar. */
+.site-header { background: var(--surface); color: var(--ink); border-bottom: 1px solid var(--line); box-shadow: 0 1px 3px rgba(0, 0, 0, .04); backdrop-filter: none; }
 .site-header .brand { color: var(--ink); font-size: 1.2rem; }
 .site-header .container { padding-block: .4rem; }
 .site-nav a { border-radius: 6px; }
-.button { border-radius: 6px; }
+/* Buttons: a softer square than the core's pill, a little larger. */
+:root { --button-radius: 10px; }
+.button { padding: .85rem 1.65rem; font-size: 1.02rem; }
 .hero.hero--intro { min-height: 0; padding-block: var(--space-2); gap: var(--space-2); }
 .hero--intro > .container { padding-block: var(--space-2); }
 .hero--intro h1 { font-size: clamp(1.7rem, 3.5vw, 2.5rem) !important; max-width: none; }
@@ -76,6 +79,14 @@
 .order-band a:not(.button) { color: var(--on-accent); }
 .order-band .actions { justify-content: center; }
 .order-band .button { background: var(--on-accent); color: var(--accent); border-color: var(--on-accent); min-height: 48px; }
+.order-band .button:focus-visible { outline-color: var(--on-accent); }
+/* The contact section (marked in code, agent/structure.mark_contact_section): its heading, text and buttons
+   centred, each line no wider than reads well; a list, an FAQ or a form inside keeps its text at the start. */
+.section--contact { text-align: center; }
+.section--contact :is(h2, .section__head, .lead, p) { margin-inline: auto; max-width: 40rem; }
+.section--contact :is(.actions, .center .actions) { justify-content: center; }
+.section--contact :is(.contact-list, .faq, details, form, address, dl) { text-align: start; }
+.section--contact .contact-list { width: fit-content; max-width: 100%; margin-inline: auto; }
 /* A compact strip of a footer. */
 .site-footer { padding-block: var(--space-3) var(--space-2); }
 .site-footer nav ul { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }

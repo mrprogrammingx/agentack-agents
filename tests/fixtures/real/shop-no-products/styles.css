@@ -1,0 +1,51 @@
+:root {
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --tint: #f3f0ff;
+  --ink: #1a1a1a;
+  --muted: #555555;
+  --accent: #5254d4;
+  --on-accent: #ffffff;
+  --dark: #18181b;
+  --on-dark: #f4f4f5;
+  --on-dark-muted: #a1a1aa;
+  --font-heading: 'Inter', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --radius: 0.75rem;
+}
+
+/* ── Action bar: darker accent so white text clears 4.5:1 ── */
+.action-bar a:first-child {
+  background: #4547b8;
+}
+
+/* ── Tiles CTA ── */
+.tiles-cta {
+  margin-top: var(--space-lg);
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+.tiles-cta a {
+  color: var(--accent);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tiles-cta a {
+    text-decoration: none;
+    border-bottom: 2px solid transparent;
+    transition: border-color .2s;
+  }
+  .tiles-cta a:hover {
+    border-color: var(--accent);
+  }
+}
+
+/* ── Accent hover on buttons ── */
+@media (prefers-reduced-motion: no-preference) {
+  .button:not(.button--ghost):hover {
+    filter: brightness(1.08);
+  }
+}
