@@ -1328,6 +1328,8 @@ _MEASURE = """
     const last = Math.max(...boxes.map((b) => b.top));
     const inLast = boxes.filter((b) => Math.abs(b.top - last) < 8);
     if (inLast.length !== 1 || !sideBySide) continue;
+    // A card beside a taller card that reaches down to it (a bento grid) shares that row: not alone.
+    if (boxes.some((b) => b !== inLast[0] && b.top < last - 8 && b.bottom >= inLast[0].bottom - 8)) continue;
     const lone = kids[boxes.indexOf(inLast[0])];
     if (inLast[0].width < 0.8 * g.getBoundingClientRect().width) {
       out.orphans.push({ where: label(g), n: kids.length });

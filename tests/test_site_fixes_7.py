@@ -227,15 +227,17 @@ def test_tile_headings_must_come_from_the_persons_words():
     assert structure.unnamed_tiles(named, NAMED) == []
 
 
-def test_invented_tiles_become_one_what_we_carry_block():
+def test_invented_tiles_become_the_general_photo_grid():
+    # Since the shop redesign: the invented words go, the photos stay as a grid with no words on them (it was one
+    # photo beside the heading).
     html = autofix.carry_block(en_page(ORDER + TILES.format(a="Everyday Finds", b="Specialty Items", c="Fresh Picks")),
                                VAGUE, "Parcel Corner", "en")
-    assert 'class="tiles"' not in html and "Everyday Finds" not in html
+    assert "Everyday Finds" not in html and "<h3>" not in html
     block = html[html.index('section--tint'):]
-    assert "<h2>What we carry</h2><p>A carefully chosen mix.</p>" in block
-    assert f'<a class="button" href="{TG}"><span class="icon" data-icon="chat">' in block
+    assert '<div class="section__head"><h2>What we carry</h2><p>A carefully chosen mix.</p></div><ul class="tiles">' in block
+    assert '<li class="tile"><img class="tile__media" src="images/stock-a.webp" alt=""></li>' in block
+    assert f'</ul><div class="actions"><a class="button" href="{TG}"><span class="icon" data-icon="chat">' in block
     assert "Message us to ask what's in stock</a>" in block
-    assert '<div class="split"><div><h2>' in block and '<img src="images/stock-a.webp" alt="">' in block
 
 
 def test_named_kinds_stay_and_an_invented_one_among_them_goes():
@@ -322,13 +324,13 @@ def test_a_shop_with_an_about_page_searches_one_more_photo_within_the_limit():
     builder = next(c for c in llm.calls if c.schema == "SiteFiles").prompt
     assert "stock photo for the About page's first section" in builder
     assert events[-1].type == "published"
-    six = [*queries, "toiletries", "drinks", "snacks"]
+    eight = [*queries, "toiletries", "drinks", "snacks", "spices", "bread"]  # the limit is 8 since the shop redesign
     seen.clear()
-    llm = FakeLLM([(MasterPlan, plan(style="shop", summary="A small shop", photo_queries=six)),
-                   *[(PhotoFit, {"fits": True})] * 6, (SiteFiles, page), (Review, review())])
+    llm = FakeLLM([(MasterPlan, plan(style="shop", summary="A small shop", photo_queries=eight)),
+                   *[(PhotoFit, {"fits": True})] * 8, (SiteFiles, page), (Review, review())])
     list(run_pipeline("a small shop, order on telegram +374 10 000000", llm=llm, agentack=FakeAgenTack().client(),
-                      models=MODELS, stock=hits_for(six, seen)))
-    assert [r.url.params["query"] for r in seen if r.url.host == "api.pexels.com"] == six  # already at the limit
+                      models=MODELS, stock=hits_for(eight, seen)))
+    assert [r.url.params["query"] for r in seen if r.url.host == "api.pexels.com"] == eight  # already at the limit
 
 
 def test_a_stock_role_can_be_given_per_search():
@@ -438,13 +440,15 @@ def test_the_real_pages_after_autofix():
     steps = index.split('<ol class="steps">')[1].split("</ol>")[0]
     assert "badge" not in steps and not re.search(r">\s*\d\.?\s*<", steps)
     assert re.findall(r"<h3>([^<]+)</h3>", steps) == ["Browse", "Message @example", "We confirm &amp; arrange"]
-    assert 'class="tiles"' not in index and "tile__" not in index
     for made_up in ("Everyday Finds", "Specialty Items", "Fresh Picks"):
         assert made_up not in index
     carry = index[index.index("<h2>What we carry</h2>"):]
     carry = carry[:carry.index("</section>")]
     assert "Message us to ask what's in stock</a>" in carry and f'href="{TG}" target="_blank" rel="noopener"' in carry
-    assert '<img src="images/stock-curated-product-shelf-lifestyle.webp"' in carry
+    # Since the shop redesign: the tiles' photos stay as a grid with no words on them.
+    assert carry.count('<li class="tile"><img class="tile__media"') == 3 and "<h3>" not in carry
+    assert '<img class="tile__media" src="images/stock-curated-product-shelf-lifestyle.webp"' in carry
+    assert structure.plain_sections(index) == []
     for page in (index, about):
         assert structure.repeated_pictures(page) == []
     assert re.search(r'</h1>\s*</div><img class="section__photo" src="images/stock-[\w-]+\.webp" alt="" width="640" '

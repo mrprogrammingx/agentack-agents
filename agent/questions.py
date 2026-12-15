@@ -174,8 +174,47 @@ def has_platform_brand(name: str) -> bool:
 
 
 def brand_free(names: list[str], given: str) -> list[str]:
-    """`names` without those holding a platform brand, unless the person's own words (`given`) hold that name."""
-    return [n for n in names if not has_platform_brand(n) or _named_in(given, n)]
+    """`names` without those holding a platform brand, unless the person's own words (`given`) hold that name, and
+    without those made from a Telegram, WhatsApp or Instagram username of theirs (from_username)."""
+    return [n for n in names if (not has_platform_brand(n) or _named_in(given, n)) and not from_username(n, given)]
+
+
+# ---- never a username as the shop's name ------------------------------------------------------------------------
+# A live build was named "Openss" after the person's Telegram @openss: a username is an address, not a name. A name
+# made from one is dropped in code unless the person also wrote it as a name ("my shop Openss, Telegram @openss").
+
+_HANDLE = re.compile(
+    r"(?<![\w.@])@([A-Za-z][\w.]{2,31})|(?:t|telegram)\.me/([A-Za-z][\w]{2,31})|"
+    r"instagram\.com/([A-Za-z0-9_][\w.]{1,29})|(?:wa\.me|whatsapp\.com)/(?:message/)?([A-Za-z]\w{2,31})", re.I)
+_URL = re.compile(r"\bhttps?://\S+|\b(?:www\.)?(?:t|telegram)\.me/\S+|\binstagram\.com/\S+|\bwa\.me/\S+", re.I)
+_HANDLE_WORDS = {"shop", "store", "official", "online", "the", "my", "our", "am", "ir", "co", "uz", "ru", "bot", "channel", "group"}
+
+
+def handles(text: str) -> set[str]:
+    """The usernames in `text` (@name, t.me/name, instagram.com/name), folded to their letters and digits; also each
+    without its everyday words ("openss_shop" -> "openssshop" and "openss")."""
+    out: set[str] = set()
+    for m in _HANDLE.finditer(text or ""):
+        raw = next(g for g in m.groups() if g).strip("._").casefold()
+        out.add(re.sub(r"[^0-9a-z]", "", raw))
+        parts = [w for w in re.split(r"[._\d]+", raw) if w]
+        core = "".join(w for w in parts if w not in _HANDLE_WORDS)
+        if len(core) >= 3:
+            out.add(core)
+    return {h for h in out if len(h) >= 3}
+
+
+def from_username(name: str, given: str) -> bool:
+    """True when `name` is one of the person's usernames (handles) set as a name ("Openss" from @openss), and the
+    person never wrote it as a name outside the usernames and links."""
+    folded = re.sub(r"[^0-9a-z]", "", unicodedata.normalize("NFKC", name or "").casefold())
+    if len(folded) < 3 or folded not in handles(given):
+        return False
+    return not _named_in(_without_handles(given), name)
+
+
+def _without_handles(text: str) -> str:
+    return _HANDLE.sub(" ", _URL.sub(" ", text or ""))
 
 
 def without_brand_options(questions: list[dict], given: str) -> list[dict]:
@@ -205,8 +244,11 @@ _NO_NAME = {"value": "no_name", "label": "No name", "description": "The site use
 
 
 def _named_in(request: str, site_name: str) -> bool:
+    """The person wrote `site_name` as a name: a username or a link holding it (@openss, t.me/openss) is not that."""
     name = _fold(site_name)
-    return bool(name) and name in _fold(request)
+    if not name:
+        return False
+    return name in _fold(_without_handles(request))
 
 
 def _fold(text: str) -> str:
@@ -316,3 +358,84 @@ def answers_text(resolved: list[dict], skipped: bool) -> str:
     if skipped:
         return "Skipped the questions (used the recommended choices)."
     return "Answers: " + "; ".join(f"{clip(r['question'], 60)} {r['answer']}" for r in resolved)
+
+
+# ---- a shop is never built without knowing what it sells ---------------------------------------------------------
+# A live build was asked what it sells, kept "A mix of things", and showed one laptop photo and three lines of filler.
+# When the person's answer on the kinds of goods is vague, or they were never asked and their words name none, a shop
+# asks once more before building, in their language, with examples: "Write your own" or "Skip". A skip builds the
+# grid from general shop photos, with no kinds named (agent/pipeline.py).
+
+KINDS_ID = "kinds_more"
+_KINDS_ID = re.compile(r"kind|categor|sell|goods|product|carry|items", re.I)
+# What is left of a vague answer once its vague words are gone: nothing that names goods.
+_FILLER = frozenset({
+    "a", "an", "the", "of", "and", "or", "all", "some", "lots", "lot", "many", "much", "other", "others", "etc", "stuff",
+    "things", "thing", "items", "item", "goods", "products", "product", "kinds", "kind", "sorts", "sort", "types", "type",
+    "we", "i", "sell", "have", "it", "depends", "basically", "just", "really", "different", "misc", "general", "store",
+    "shop", "online", "more", "less", "everyday", "random", "small", "little", "bit", "write", "your", "own", "skip",
+    "چیز", "چیزها", "جنس", "اجناس", "کالا", "کالاها", "و", "از", "همه", "чего", "товары", "вещи", "и", "всего", "شيء",
+    "أشياء", "منتجات", "و", "ապրանքներ", "իրեր", "և", "подряд", "cosas", "de", "y", "choses", "et", "dinge", "und",
+})
+
+
+def vague_kinds(answer: str | None) -> bool:
+    """True when an answer on what a shop sells names no goods: empty, a vague one ("A mix of things", "Various",
+    "Everything"), or one of our own option labels ("Write your own", "Skip") chosen without words."""
+    text = " ".join((answer or "").split())
+    if not text:
+        return True
+    folded = text.casefold()
+    if any(folded == i18n.text(k, code).casefold() for code in i18n.TEXTS for k in ("kinds.own", "kinds.skip")):
+        return True
+    if not _VAGUE.search(text):
+        return False
+    rest = _VAGUE.sub(" ", text)
+    words = [w.casefold() for w in re.findall(r"[^\W\d_]{2,}", rest)]
+    return not [w for w in words if w not in _FILLER]
+
+
+def kinds_answer(answers: list[dict]) -> str | None:
+    """The person's answer on the kinds of goods they sell (the last, if asked twice); None when never asked."""
+    found = None
+    for a in answers or []:
+        if a.get("id") == KINDS_ID or _KINDS_QUESTION.search(a.get("question", "")) or _KINDS_ID.search(a.get("id", "")):
+            found = a.get("answer", "") if a.get("own") or a.get("id") != KINDS_ID else ""
+    return found
+
+
+def asked_kinds_again(answers: list[dict]) -> bool:
+    return any(a.get("id") == KINDS_ID for a in answers or [])
+
+
+def kinds_skipped(answers: list[dict]) -> bool:
+    """The person was asked once more and gave no kinds (Skip, or no words of their own)."""
+    return asked_kinds_again(answers) and vague_kinds(kinds_answer(answers))
+
+
+def needs_kinds_question(style: str, request: str, answers: list[dict] | None, kinds_named: bool) -> bool:
+    """Ask once more what a shop sells: a shop (`style`), not asked again before, and either its answer on the kinds
+    of goods is vague, or it was never asked and the person's words name none (`kinds_named`, decided by the
+    caller from their words and the plan)."""
+    if style != "shop" or asked_kinds_again(answers or []):
+        return False
+    answer = kinds_answer(answers or [])
+    if answer is not None:
+        return vague_kinds(answer)
+    return not kinds_named
+
+
+def kinds_question(language: str, translated=None) -> dict:
+    """Our question on the kinds of goods, in the person's language: "Write your own" (recommended) or "Skip"."""
+    return {
+        "id": KINDS_ID,
+        "text": i18n.text("kinds.again", language, translated),
+        "options": [
+            {"value": WRITE_OWN, "label": i18n.text("kinds.own", language, translated),
+             "description": i18n.text("kinds.own.d", language, translated)},
+            {"value": "skip", "label": i18n.text("kinds.skip", language, translated),
+             "description": i18n.text("kinds.skip.d", language, translated)},
+        ],
+        "recommended": WRITE_OWN,
+        "allow_custom": True,
+    }

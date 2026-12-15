@@ -9,16 +9,16 @@ import re
 from pathlib import Path
 
 from agent.agents.builder import today_line
-from agent.design import fonts
+from agent.design import fonts, styles
 from agent import i18n
 from agent.questions import (
-    PLATFORM_BRAND, about_the_questions, brand_free, clean_questions, ensure_name_question, has_platform_brand,
+    PLATFORM_BRAND, about_the_questions, brand_free, clean_questions, ensure_name_question, from_username,
     localize, without_brand_options,
 )
 from agent.schemas import InterfaceTexts, MasterPlan, PlanWithQuestions, SiteFile
 
 PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8") + (
-    "\n## Fonts by script\n" + fonts.describe() + "\n" + i18n.planner_instructions()
+    "\n## Fonts by script\n" + fonts.describe() + "\n" + i18n.planner_instructions() + styles.shop_palettes_text()
 )
 _INDEX_PREVIEW_CHARS = 12_000
 log = logging.getLogger(__name__)
@@ -107,11 +107,15 @@ _KEPT = {"request_language", "interface_texts"}
 def without_brand_name(plan: MasterPlan, given: str, others: list[str] = ()) -> MasterPlan:
     """The plan with a site name the Planner chose that holds a platform brand (Telegram, Instagram, Google…)
     replaced: by the first of its `others` without one, else by the name with the brand words taken out, else
-    none. A name in the person's own words (`given`) is theirs and stays."""
+    none. A name in the person's own words (`given`) is theirs and stays. A name made from the person's Telegram,
+    WhatsApp or Instagram username ("Openss" from @openss) is replaced the same way, never cut down."""
     name = plan.site_name
-    if not has_platform_brand(name) or brand_free([name], given):
+    if brand_free([name], given) or not name.strip():
         return plan
     spare = next((n for n in brand_free([n for n in others if n.strip()], given) if n.strip()), None)
+    if spare is None and from_username(name, given):
+        log.info("planner.username_name_dropped replaced=False")
+        return plan.model_copy(update={"site_name": ""})
     if spare is None:
         rest = " ".join(PLATFORM_BRAND.sub(" ", name).split()).strip(" -–—&+:,.")
         spare = rest if len(rest) >= 3 and not re.fullmatch(r"(?i)(?:the|my|our|shop|store|trading|market)", rest) else ""

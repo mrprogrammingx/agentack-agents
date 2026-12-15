@@ -18,7 +18,7 @@ DEFAULT = "clinic"
 # What the Reviewer is told, so it doesn't ask one style for another's pieces.
 REVIEWER_NOTES = {
     "clinic": "Calm and light: text with the photo beside it, numbered steps and plain service rows rather than icon cards.",
-    "shop": "A short intro and then the product grid: no large first screen; a card without a price, button or picture is right when the person gave none, and no product grid at all is right when the person named no products (fail a grid of products they never named); then photo tiles of general kinds of things (.tiles) and an order band are right, they are not products.",
+    "shop": "Image-led: with products, a short coloured intro and then the product grid; a card without a price, button or picture is right when the person gave none, and no product grid at all is right when the person named no products (fail a grid of products they never named). With none: a large photo first screen, a grid of stock photos (.tiles, captioned with kinds the person named, or with no captions at all when they named none: that is right, not missing words), number cards for the steps and a strong order band; they are not products.",
     "local": "Menu-style lists, not cards; dotted price lines only where there are prices; a plain colour first screen is right without a photo.",
     "portfolio": "Editorial: very large type, numbered work entries with thin rules, few boxes and much space on purpose; no icons needed.",
 }
@@ -26,6 +26,40 @@ _CORE = (_DESIGN / "base.css").read_text(encoding="utf-8")
 _SHARED = (_HERE / "shared.css").read_text(encoding="utf-8")
 _LAYERS = {s: (_HERE / f"{s}.css").read_text(encoding="utf-8") for s in STYLES}
 _PROMPTS = {s: (_HERE / f"{s}.md").read_text(encoding="utf-8") for s in STYLES}
+# The shop style's three palettes, by the shop's mood (the Planner picks one; shop.md and the Planner's prompt list them).
+# Each passes AA (4.5:1) for text, muted text and links on bg, surface, tint and the hero's two tints, for on-accent on
+# accent, on-accent-2 on accent-2, and on-dark and on-dark-muted on dark (tests/test_shop_redesign.py).
+SHOP_PALETTES: dict[str, dict[str, str]] = {
+    "warm": {"bg": "#fbf6ef", "surface": "#ffffff", "tint": "#f5e8d8", "ink": "#2a1c14", "muted": "#66503f",
+             "accent": "#a63d17", "on-accent": "#ffffff", "accent-2": "#f0b445", "on-accent-2": "#2a1c14",
+             "dark": "#2a1c14", "on-dark": "#fbf6ef", "on-dark-muted": "#dccbbb"},
+    "fresh": {"bg": "#f4faf6", "surface": "#ffffff", "tint": "#e1f0e7", "ink": "#0f241c", "muted": "#45594f",
+              "accent": "#0a6a4d", "on-accent": "#ffffff", "accent-2": "#ff9f80", "on-accent-2": "#0f241c",
+              "dark": "#0f2a21", "on-dark": "#f1f8f4", "on-dark-muted": "#b8cec4"},
+    "bold": {"bg": "#f7f6fc", "surface": "#ffffff", "tint": "#eae8fb", "ink": "#16142c", "muted": "#514f6b",
+             "accent": "#4a2bd1", "on-accent": "#ffffff", "accent-2": "#ff5f8f", "on-accent-2": "#16142c",
+             "dark": "#16142c", "on-dark": "#f7f6fc", "on-dark-muted": "#c6c3de"},
+}
+SHOP_MOODS = {"warm": "handmade, home, food gifts, candles, ceramics: earthy and cosy",
+              "fresh": "plants, beauty, kids, everyday goods: light and clean",
+              "bold": "fashion, gadgets, accessories, young buyers: strong and playful"}
+
+
+def palette_css(mood: str) -> str:
+    """The `:root` tokens of one shop palette, as a site's styles.css writes them."""
+    return ":root { " + " ".join(f"--{k}: {v};" for k, v in SHOP_PALETTES[mood].items()) + " }"
+
+
+def shop_palettes_text() -> str:
+    """The three palettes as the Planner and the Builder read them."""
+    lines = [f"- `{mood}` ({SHOP_MOODS[mood]}): " + ", ".join(f"{k} {v}" for k, v in p.items())
+             for mood, p in SHOP_PALETTES.items()]
+    return ("\n## Shop palettes (style `shop`)\nPick the one that fits the shop's mood and use exactly its colours: "
+            "one strong accent (buttons, links, numbers) and one secondary colour (accent-2: the eyebrow chip and "
+            "the hero's tint), with the text colours that pass contrast on them.\n" + "\n".join(lines) + "\n")
+
+
+_PROMPTS["shop"] += shop_palettes_text()
 _MARK = re.compile(r"\A/\* agentack-style: ([a-z]+) \*/")
 
 

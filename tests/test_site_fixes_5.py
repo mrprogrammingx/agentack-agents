@@ -177,10 +177,12 @@ def test_category_tiles_are_not_products():
     assert structure.strip_css(".tiles{display:block}.tile__media{height:9px}.order-band{color:red}.x{a:b}") == ".x{a:b}"
 
 
-def test_the_shop_layer_draws_tiles_one_to_a_row_on_a_narrow_phone():
+def test_the_shop_layer_draws_the_tiles_as_a_bento_grid_on_a_phone():
+    # Since the shop redesign the tiles are a photo grid: two columns on a phone, the first photo across both (they
+    # were one to a row under 480 px).
     css = styles.css("shop")
-    narrow = css[css.index("Under 480 px one tile to a row"):]
-    assert ".tiles { grid-template-columns: minmax(0, 1fr); }" in narrow
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 9rem" in css
+    assert ".tiles > li:first-child { grid-column: span 2; grid-row: span 2; }" in css
     assert ".order-band {" in css and "background: var(--accent)" in css
     # the drawn orphan and short-line checks measure the tiles like the other lists
     assert "g.matches('.grid, .products, .tiles," in inspect.getsource(render)

@@ -238,7 +238,10 @@ def build(body: str) -> dict:
 
 def test_the_published_shop_shows_how_to_order_and_asks_for_products():
     shop_plan = plan(site_name="Parcel Corner", style="shop", language="en", request_language="en", useful_details=[])
-    site = (SiteFiles, build(SHOP))
+    # Every section shows something to look at (since the shop redesign): a button in the intro, the steps as steps.
+    shown = SHOP.replace("<p>Order on Telegram.</p>", f'<p>Order on Telegram.</p><a class="button" href="https://t.me/{NUMBER}">Order</a>'
+                         ).replace("<ol>", '<ol class="steps">')
+    site = (SiteFiles, build(shown))
     llm = FakeLLM([(MasterPlan, shop_plan), site, (Review, review())])
     events = list(run_pipeline(f"{REQUEST}. My number is {NUMBER}", llm=llm, agentack=FakeAgenTack().client(),
                                models=MODELS))
