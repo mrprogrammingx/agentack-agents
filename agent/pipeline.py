@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 
 from agent import autofix, checks, details, i18n, quality, render, structure
 from agent import stock as stock_photos
-from agent.questions import about_the_questions, kinds_question, kinds_skipped, needs_kinds_question
+from agent.questions import about_the_questions, kinds_skipped, with_kinds_question
 from agent.agents import builder, planner, reviewer
 from agent.design import styles
 from agent.events import clip, clip_list
@@ -196,22 +196,17 @@ def _run(
             plan = planner.revise(llms.planner, models.planner, request, draft_plan, answers)
         elif ask and not follow_up:
             plan, questions = planner.plan_or_ask(llms.planner, models.planner, request)
+            if not plan.refusal.strip() and styles.choose(plan.style, request, None) == "shop" \
+                    and not kinds_named(plan, request):
+                # A shop whose request names no goods asks what it sells in these first questions, whatever the
+                # Planner asked: there is never a second round (the platform can't answer one).
+                language = i18n.resolve_language(request, plan.request_language, plan.language)
+                questions = with_kinds_question(questions, language, plan.interface_texts)
             if questions and not plan.refusal.strip():
                 yield Event("questions", {"questions": questions}, internal={"plan": plan})
                 return
         else:
             plan = planner.plan(llms.planner, models.planner, request, current_files, style=current_style)
-    if not follow_up and (ask or draft_plan is not None) and not plan.refusal.strip():
-        # A shop is never built without knowing what it sells: a vague answer on its kinds of goods ("A mix of
-        # things"), or none and no kinds in the person's words, asks once more, in their language (agent/questions.py).
-        heard = _answers(answers)
-        said_now = "\n".join([request, *(a["answer"] for a in heard)])
-        if needs_kinds_question(styles.choose(plan.style, request, None), request, heard, kinds_named(plan, said_now)):
-            language = i18n.resolve_language(request, plan.request_language, plan.language)
-            log.info("pipeline.kinds_question asked_before=%s", any(a["id"] != "details" for a in heard))
-            yield Event("questions", {"questions": [kinds_question(language, plan.interface_texts)]},
-                        internal={"plan": plan, "answers": answers or []})
-            return
     if plan.refusal.strip():
         yield Event("refused", {"reason": clip(plan.refusal, 300)})
         return

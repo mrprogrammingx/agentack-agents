@@ -17,8 +17,9 @@ from agent.autofix import carry_grid
 from agent.design import styles
 from agent.pipeline import kinds_named, run_pipeline, shop_queries
 from agent.questions import (
-    KINDS_ID, WRITE_OWN, brand_free, ensure_name_question, from_username, handles, kinds_answer, kinds_question,
-    kinds_skipped, needs_kinds_question, resolve_answers, vague_kinds, without_brand_options,
+    DETAILS, KIND_OPTIONS, KINDS_ID, SKIP, brand_free, chosen_kind, ensure_name_question, from_username, handles,
+    kinds_answer, kinds_question, kinds_skipped, resolve_answers, vague_kinds, with_kinds_question,
+    without_brand_options,
 )
 from agent.schemas import MasterPlan, PlanWithQuestions, Question, Option, Review, SiteFiles
 from tests import shop_redesign_pages as pages
@@ -213,35 +214,46 @@ def kinds_q(label="A mix of things", own=False):
     return {"id": "kinds", "question": "What kinds of items do you sell?", "answer": label, "own": own}
 
 
-def test_when_to_ask_once_more():
-    assert needs_kinds_question("shop", "my shop", [kinds_q()], kinds_named=True)  # vague answer: always
-    assert not needs_kinds_question("shop", "my shop", [kinds_q("Candles", own=True)], kinds_named=False)
-    assert needs_kinds_question("shop", "my shop", [], kinds_named=False)  # never asked, nothing named
-    assert not needs_kinds_question("shop", "my shop", [], kinds_named=True)
-    assert not needs_kinds_question("clinic", "my clinic", [kinds_q()], kinds_named=False)
-    again = {"id": KINDS_ID, "question": "Which things do you sell?", "answer": "Skip", "own": False}
-    assert not needs_kinds_question("shop", "my shop", [kinds_q(), again], kinds_named=False)  # once only
-    assert kinds_skipped([kinds_q(), again]) and not kinds_skipped([kinds_q()])
-    assert kinds_answer([kinds_q(), {**again, "answer": "candles", "own": True}]) == "candles"
+def test_what_the_kinds_answer_says():
+    skip = {"id": KINDS_ID, "question": "Which things do you sell?", "answer": "Skip", "own": False, "value": SKIP}
+    kind = {**skip, "answer": "Home decor & gifts", "value": "home_gifts"}
+    assert kinds_answer([]) is None and not kinds_skipped([])  # never asked
+    assert kinds_skipped([kinds_q()]) and kinds_skipped([skip])  # vague, or skipped: general shop photos
+    assert kinds_answer([kind]) == "Home decor & gifts" and not kinds_skipped([kind]) and chosen_kind(kind)
+    assert not kinds_skipped([kinds_q("Candles", own=True)]) and not chosen_kind(kinds_q("Candles", own=True))
 
 
 @pytest.mark.parametrize("lang, words", [("en", "For example: candles, ceramics, phone accessories, kids' clothes."),
                                          ("fa", "مثلاً: شمع، سفال"), ("ru", "Например: свечи"), ("hy", "Օրինակ՝ մոմեր")])
-def test_the_question_is_in_the_persons_language_with_examples_and_two_options(lang, words):
+def test_the_question_is_in_the_persons_language_with_concrete_kinds_and_skip(lang, words):
     q = kinds_question(lang)
-    assert words in q["text"] and len(q["text"]) <= 120 and q["allow_custom"] and q["recommended"] == WRITE_OWN
-    assert [o["value"] for o in q["options"]] == [WRITE_OWN, "skip"]
+    assert words in q["text"] and len(q["text"]) <= 120 and q["allow_custom"] and q["recommended"] == SKIP
+    assert [o["value"] for o in q["options"]] == [*KIND_OPTIONS, SKIP]  # no "Write your own": allow_custom is that
     from agent import events
     assert events.validate("questions", {"questions": [q]}) == []
     resolved = resolve_answers([q], {KINDS_ID: "candles and soap"})
     assert resolved[0]["own"] and resolved[0]["answer"] == "candles and soap"
+    [chosen] = resolve_answers([q], {KINDS_ID: "clothes"})
+    assert chosen["value"] == "clothes" and chosen_kind(chosen) and not kinds_skipped([chosen])
+    assert kinds_skipped(resolve_answers([q], "skip"))  # keeping the recommendation is a skip
+
+
+def test_the_kinds_are_written_in_every_language():
+    from agent import i18n
+    assert len(i18n.TEXTS) == 12
+    for code, texts in i18n.TEXTS.items():
+        labels = [texts[key] for key in KIND_OPTIONS.values()]
+        assert all(0 < len(label) <= 60 and not vague_kinds(label) for label in labels), code
+        assert len(set(labels)) == len(labels) and "kinds.own" not in texts, code
+    assert [o["label"] for o in kinds_question("en")["options"]] == [
+        "Home decor & gifts", "Clothes & accessories", "Beauty & personal care", "Skip"]
 
 
 def test_another_language_uses_the_planners_translation():
     from agent.schemas import InterfaceTexts
     texts = InterfaceTexts(kinds_question="Mitä myytte? Esimerkiksi: kynttilöitä, keramiikkaa.", kinds_skip="Ohita")
     q = kinds_question("fi", texts)
-    assert q["text"].startswith("Mitä myytte?") and q["options"][1]["label"] == "Ohita"
+    assert q["text"].startswith("Mitä myytte?") and q["options"][-1]["label"] == "Ohita"
 
 
 def test_kinds_are_named_from_the_persons_words_not_the_planners():
@@ -254,6 +266,29 @@ def test_kinds_are_named_from_the_persons_words_not_the_planners():
     assert kinds_named(made_up, "cups $12, bowls $18, we sell in our shop")  # two prices: products named
 
 
+def name_q():
+    return {"id": "name", "text": "Name?", "recommended": "name_1", "allow_custom": True,
+            "options": [{"value": "name_1", "label": "Parcel Corner", "description": ""},
+                        {"value": "no_name", "label": "No name", "description": ""}]}
+
+
+def goal_q(qid="goal", text="What is the goal?"):
+    return {"id": qid, "text": text, "recommended": "a", "allow_custom": False,
+            "options": [{"value": "a", "label": "Sell", "description": ""}, {"value": "b", "label": "Show", "description": ""}]}
+
+
+def test_the_kinds_question_joins_the_first_questions():
+    details = {**DETAILS}
+    assert [q["id"] for q in with_kinds_question([], "en")] == [KINDS_ID, "details"]
+    assert [q["id"] for q in with_kinds_question([name_q(), details], "en")] == ["name", KINDS_ID, "details"]
+    # A full set: the Planner's own question gives way, the name stays first and the details last.
+    assert [q["id"] for q in with_kinds_question([name_q(), goal_q(), details], "en")] == ["name", KINDS_ID, "details"]
+    theirs = [goal_q("what_sell", "What kinds of items do you sell?"), details]
+    assert with_kinds_question(theirs, "en") == theirs  # the Planner asked it: not twice
+    fa = with_kinds_question([], "fa")
+    assert fa[0]["options"][0]["label"] == "دکوراسیون خانه و هدیه" and fa[1]["text"] != DETAILS["text"]
+
+
 SAID = "I want a website for my online shop Parcel Corner, people order on Telegram @example or call +374 10 000000"
 VAGUE_PLAN = dict(style="shop", site_name="Parcel Corner", summary="A small shop", request_language="en",
                   photo_queries=["online shopping laptop", "everyday finds"])
@@ -263,43 +298,73 @@ def run(llm, request=SAID, **kw):
     return list(run_pipeline(request, llm=llm, agentack=FakeAgenTack().client(), models=MODELS, **kw))
 
 
-def test_a_detailed_request_naming_no_goods_is_asked_once_more_before_building():
+def test_a_detailed_request_naming_no_goods_asks_what_it_sells_in_the_first_questions():
     llm = FakeLLM([(MasterPlan, plan_dict(**VAGUE_PLAN))])
     events = run(llm, ask=True)
     assert [e.type for e in events] == ["planning", "questions"]
-    [q] = events[-1].data["questions"]
-    assert q["id"] == KINDS_ID and "candles, ceramics" in q["text"]
-    assert events[-1].internal["answers"] == []
+    [kinds, details] = events[-1].data["questions"]
+    assert kinds["id"] == KINDS_ID and "candles, ceramics" in kinds["text"] and details["id"] == "details"
+    assert "answers" not in events[-1].internal
 
 
-def test_a_vague_answer_asks_once_more_and_keeps_the_first_answers():
-    first = [kinds_q(), {"id": "details", "question": "Anything to show?", "answer": "Open 9 to 5", "own": True}]
-    llm = FakeLLM([(MasterPlan, plan_dict(**VAGUE_PLAN))])
-    events = run(llm, draft_plan=plan(**VAGUE_PLAN), answers=first)
-    assert events[-1].type == "questions" and events[-1].internal["answers"] == first
-    assert events[-1].data["questions"][0]["id"] == KINDS_ID
+def test_a_request_naming_its_goods_is_not_asked_about_them():
+    named = {**VAGUE_PLAN, "photo_queries": ["candle shop", "handmade candles"]}
+    llm = FakeLLM([(MasterPlan, plan_dict(**named)), (SiteFiles, PAGE), (Review, review())])
+    events = run(llm, request=SAID.replace("online shop", "online shop of handmade candles"), ask=True)
+    assert "questions" not in [e.type for e in events]
 
 
-def test_after_a_skip_the_shop_is_built_with_general_shop_photos():
+PAGE = {"files": [{"path": "index.html", "content": en_page("<p>Hi</p>")}], "summary": "A shop."}
+
+
+@pytest.mark.parametrize("answers", [
+    [kinds_q(), {"id": "details", "question": "Anything to show?", "answer": "Open 9 to 5", "own": True}],
+    [{"id": KINDS_ID, "question": "Which things do you sell?", "answer": "Skip", "own": False, "value": SKIP}],
+    [{"id": KINDS_ID, "question": "Which things do you sell?", "answer": "Home decor & gifts", "own": False,
+      "value": "home_gifts"}],
+    [],
+])
+def test_an_answers_stream_never_ends_in_questions(answers):
+    llm = FakeLLM([(MasterPlan, plan_dict(**VAGUE_PLAN)), (SiteFiles, PAGE), (Review, review())])
+    events = run(llm, draft_plan=plan(**VAGUE_PLAN), answers=answers)
+    assert "questions" not in [e.type for e in events] and events[-1].type != "questions"
+    assert events[-1].type in ("published", "renamed")
+
+
+def test_after_a_vague_answer_or_a_skip_the_shop_is_built_with_general_shop_photos():
     from tests.test_stock import pexels
 
-    seen = []
-    answers = [kinds_q(), {"id": KINDS_ID, "question": "Which things do you sell?", "answer": "Skip", "own": False}]
-    page = {"files": [{"path": "index.html", "content": en_page("<p>Hi</p>")}], "summary": "A shop."}
-    llm = FakeLLM([(MasterPlan, plan_dict(**VAGUE_PLAN)), (SiteFiles, page), (Review, review())])
-    events = run(llm, draft_plan=plan(**VAGUE_PLAN), answers=answers, stock=pexels(seen=seen))
-    assert "questions" not in [e.type for e in events]
-    searched = [r.url.params["query"] for r in seen if r.url.host == "api.pexels.com"]
-    assert searched[0] == stock.SHOP_HERO and len(searched) >= 5
-    assert set(searched[1:]) <= {*stock.GENERAL_SHOP, stock.SHOP_HERO}  # the About page's extra search is the hero's
+    for answers in ([kinds_q()], [{"id": KINDS_ID, "question": "Which things do you sell?", "answer": "Skip",
+                                   "own": False, "value": SKIP}]):
+        seen = []
+        llm = FakeLLM([(MasterPlan, plan_dict(**VAGUE_PLAN)), (SiteFiles, PAGE), (Review, review())])
+        events = run(llm, draft_plan=plan(**VAGUE_PLAN), answers=answers, stock=pexels(seen=seen))
+        assert "questions" not in [e.type for e in events]
+        searched = [r.url.params["query"] for r in seen if r.url.host == "api.pexels.com"]
+        assert searched[0] == stock.SHOP_HERO and len(searched) >= 5
+        assert set(searched[1:]) <= {*stock.GENERAL_SHOP, stock.SHOP_HERO}  # the About page's extra search is the hero's
 
 
-def test_the_service_keeps_both_rounds_of_answers():
+def test_a_chosen_kind_is_named_and_captions_a_tile():
+    chosen = {"id": KINDS_ID, "question": "Which things do you sell?", "answer": "Clothes & accessories", "own": False,
+              "value": "clothes"}
+    llm = FakeLLM([(MasterPlan, plan_dict(**VAGUE_PLAN))])
+    planner.revise(llm, "m", SAID, plan(**VAGUE_PLAN), [chosen])
+    assert "Clothes & accessories (a kind of goods the person chose: it is named, and a photo tile" in llm.calls[0].prompt
+    said = "\n".join([SAID, chosen["answer"]])
+    tile = ('<section><ul class="tiles"><li class="tile"><img class="tile__media" src="images/stock-a.webp" alt="">'
+            '<h3>Clothes &amp; accessories</h3></li></ul></section>')
+    assert structure.unnamed_tiles(en_page(tile), said) == []
+    assert not kinds_skipped([chosen])
+
+
+def test_the_service_has_no_second_round():
     import inspect
 
     from agent import service
     source = inspect.getsource(service)
-    assert '[*(pending.get("answers") or []), *resolved]' in source and '"answers": event.internal.get("answers")' in source
+    assert '"answers": resolved,' in source and 'pending.get("answers")' not in source
+    assert 'event.internal.get("answers")' not in source
 
 
 # ---- Part B: never a username as the name ----------------------------------------------------------------------------
@@ -331,6 +396,32 @@ def test_the_name_question_never_recommends_the_username():
                             {"value": "corner", "label": "Parcel Corner", "description": ""}]}
     [kept] = without_brand_options([question], said)
     assert [o["label"] for o in kept["options"]] == ["Parcel Corner", "No name"] and kept["recommended"] == "corner"
+
+
+def test_names_near_a_username_or_explained_by_one_are_dropped():
+    said = "create a website for my online shop, order on Telegram: @openss"
+    question = {"id": "name", "text": "Name?", "recommended": "open", "allow_custom": True, "options": [
+        {"value": "open", "label": "Open Shop", "description": "matches your Telegram handle"},
+        {"value": "openss", "label": "Openss Store", "description": "based on your Telegram username"}]}
+    assert without_brand_options([question], said) == []  # none left: the name question is ours again
+    assert from_username("Open Shop", said) and from_username("Openss Store", said)  # a start of 4+ letters; equal
+    assert not from_username("Ope Shop", said)  # a start of fewer than 4 letters is no match
+    assert not from_username("Open Shop", "my shop Open Shop, order on Telegram: @openss")  # written as a name
+    # The person wrote the name themselves: it stays, whatever the Planner's note says.
+    own = "my shop Openss Store, order on Telegram: @openss"
+    assert [o["value"] for o in without_brand_options([question], own)[0]["options"]] == ["openss", "no_name"]
+    # Through the Planner: neither is offered nor becomes the plan's name.
+    q = Question(id="name", text="What should your shop be called?", recommended="open", allow_custom=True,
+                 options=[Option(value=o["value"], label=o["label"], description=o["description"])
+                          for o in question["options"]])
+    result = {**plan_dict(site_name="Open Shop", style="shop", request_language="en"),
+              "name_suggestions": ["Openss Store", "Parcel Corner"], "questions": [q.model_dump()]}
+    got, questions = planner.plan_or_ask(FakeLLM([(PlanWithQuestions, result)]), "m", said)
+    labels = [o["label"] for q in questions if q["id"] == "name" for o in q["options"]]
+    assert got.site_name == "Parcel Corner" and labels and not {"Open Shop", "Openss Store"} & set(labels)
+    plain = {**question, "options": [{"value": "a", "label": "Parcel Corner", "description": "short and warm"},
+                                     {"value": "b", "label": "Lamp Lane", "description": "easy to say"}]}
+    assert without_brand_options([plain], said) == [plain]
 
 
 def test_plan_or_ask_drops_the_username_name_everywhere():
