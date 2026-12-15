@@ -380,11 +380,13 @@ def _run(
         lessons: list[Issue] = []
         if ours:
             found += quality.unprovided_claims(files, given, before)
+            found += [i for i in structure.footer_pages_problems(files) if i not in found]
             style = styles.of_site(files)
             if style:
                 found += [i for i in structure.contact_problems(files) if i not in found]
                 found += [i for i in structure.order_band_problems(files, style) if i not in found]
                 found += [i for i in structure.section_visual_problems(files, style) if i not in found]
+                found += [i for i in structure.band_repeat_problems(files) if i not in found]
                 # What autofix put right (steps as products, tiles in classes of its own, invented kinds, a picture
                 # twice on a page): these only teach the next round, never make one.
                 written = [f for f in built.files if f.encoding == "utf8"]

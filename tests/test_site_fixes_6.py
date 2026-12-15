@@ -537,7 +537,9 @@ def test_the_real_page_after_autofix():
     band = html[html.index('<section class="order-band">'):html.index('id="contact"')]
     assert f'href="{LIVE_TG}"' in band and "<h2>Order on Telegram</h2>" in band
     contact = html[html.index('id="contact"'):html.index("</main>")]
-    assert "section--contact" in html and "contact-list" not in contact and "<h3>" not in contact  # buttons, not cards
+    # right after the band, the contact card (a list), not the band's button again; never product-like cards
+    assert "section--contact" in html and '<ul class="contact-list">' in contact and "<h3>" not in contact
+    assert 'class="button' not in contact
     assert contact.count(LIVE_TG) == 1 and contact.count(LIVE_TEL) == 1
     assert structure.contact_problems(files) == [] and structure.order_band_problems(files, "shop") == []
     assert structure.steps_as_products(files) == [] and not structure.has_products(html)
