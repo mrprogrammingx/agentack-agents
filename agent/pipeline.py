@@ -18,7 +18,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 from agent import autofix, checks, details, i18n, quality, render, structure
-from agent.questions import about_the_questions
+from agent import stock as stock_photos
+from agent.questions import about_the_questions, kinds_question, kinds_skipped, needs_kinds_question
 from agent.agents import builder, planner, reviewer
 from agent.design import styles
 from agent.events import clip, clip_list
@@ -200,6 +201,17 @@ def _run(
                 return
         else:
             plan = planner.plan(llms.planner, models.planner, request, current_files, style=current_style)
+    if not follow_up and (ask or draft_plan is not None) and not plan.refusal.strip():
+        # A shop is never built without knowing what it sells: a vague answer on its kinds of goods ("A mix of
+        # things"), or none and no kinds in the person's words, asks once more, in their language (agent/questions.py).
+        heard = _answers(answers)
+        said_now = "\n".join([request, *(a["answer"] for a in heard)])
+        if needs_kinds_question(styles.choose(plan.style, request, None), request, heard, kinds_named(plan, said_now)):
+            language = i18n.resolve_language(request, plan.request_language, plan.language)
+            log.info("pipeline.kinds_question asked_before=%s", any(a["id"] != "details" for a in heard))
+            yield Event("questions", {"questions": [kinds_question(language, plan.interface_texts)]},
+                        internal={"plan": plan, "answers": answers or []})
+            return
     if plan.refusal.strip():
         yield Event("refused", {"reason": clip(plan.refusal, 300)})
         return
@@ -211,7 +223,9 @@ def _run(
     if not follow_up:
         said = "\n".join([request, *(a["answer"] for a in _answers(answers))])
         plan = structure.scrub_plan(plan, said)
-        plan = planner.without_brand_name(plan, said)  # never "Telegram Trading" unless the person named it so
+        plan = planner.without_brand_name(plan, said)  # never "Telegram Trading", nor "Openss" from @openss
+        if plan.style == "shop":
+            plan = plan.model_copy(update={"photo_queries": shop_queries(plan, said, kinds_skipped(_answers(answers)))})
     if before_build is not None and (code := before_build()):
         yield Event("failed", {"code": code})
         return
@@ -235,18 +249,19 @@ def _run(
         with _timed("stock"):
             # A shop's searches are the store and then one per kind of thing sold: those kinds are what a photo
             # may show, so a clothes rack on a grocery's site is turned down (in code by its tags, then by the model).
-            kinds = plan.photo_queries[:6] if plan.style == "shop" else []
+            shop = plan.style == "shop"
+            kinds = plan.photo_queries[:stock_photos.MAX_STOCK] if shop else []
             fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, categories=kinds,
                                  language=plan.language)
-            queries = plan.photo_queries[:6 if plan.style == "shop" else 3]
+            queries = plan.photo_queries[:stock_photos.MAX_STOCK if shop else 3]
             roles: list[str] = []
-            if plan.style == "shop" and len(queries) < 6 and any(_ABOUT_PAGE.search(p.path) for p in plan.pages):
+            if shop and len(queries) < stock_photos.MAX_STOCK and any(_ABOUT_PAGE.search(p.path) for p in plan.pages):
                 # One more search for the About page's first section, within the limit: the store's search again
                 # (a photo already taken is skipped, so it finds the next one).
                 roles = [""] * len(queries) + ["stock photo for the About page's first section"]
                 queries = [*queries, queries[0]]
             images = [*images, *stock.photos(queries, limits, [f for f, _ in images], fits=fits, categories=kinds,
-                                             summary=plan.summary, roles=roles)]
+                                             summary=plan.summary, roles=roles, shop=shop)]
 
     # Binary files ride along unchanged: the site's current ones, replaced or joined by new images.
     image_files = [f for f, _ in images]
@@ -369,6 +384,7 @@ def _run(
             if style:
                 found += [i for i in structure.contact_problems(files) if i not in found]
                 found += [i for i in structure.order_band_problems(files, style) if i not in found]
+                found += [i for i in structure.section_visual_problems(files, style) if i not in found]
                 # What autofix put right (steps as products, tiles in classes of its own, invented kinds, a picture
                 # twice on a page): these only teach the next round, never make one.
                 written = [f for f in built.files if f.encoding == "utf8"]
@@ -490,6 +506,44 @@ def _run(
             files=chosen.files,
         )
         return
+
+
+# Words of a shop's photo searches that name no kind of goods: the shop itself, its look, its way of selling.
+_SHOP_WORDS = frozenset({
+    "shop", "shops", "store", "stores", "online", "shopping", "products", "product", "goods", "items", "shelves",
+    "shelf", "packaging", "package", "packages", "parcel", "parcels", "counter", "interior", "display", "retail",
+    "boutique", "market", "order", "orders", "delivery", "bags", "bag", "flat", "lay", "minimal", "white", "background",
+    "small", "local", "corner", "modern", "cozy", "colorful", "colourful", "table", "wooden", "assorted", "various",
+    "variety", "mixed", "general", "everyday", "concept", "lifestyle", "curated", "collection", "selection", "telegram",
+    "whatsapp", "instagram", "wrapped", "box", "boxes", "paper", "close", "closeup", "view",
+})
+
+
+def kinds_named(plan: MasterPlan, said: str) -> bool:
+    """The person's words name what the shop sells: two or more prices, or a word of the Planner's photo searches
+    for the kinds (all but the first, the shop's first screen) that isn't a general shop word and comes from them."""
+    if styles.sells_goods(said):
+        return True
+    heard = set(structure._words(said))
+    for query in plan.photo_queries[1:]:
+        own = [w for w in structure._words(query) if w not in _SHOP_WORDS and len(w) >= 4]
+        if any(g.startswith(w[:4]) or w.startswith(g[:4]) for w in own for g in heard if len(g) >= 4 and g not in _SHOP_WORDS):
+            return True
+    return False
+
+
+def shop_queries(plan: MasterPlan, said: str, skipped: bool) -> list[str]:
+    """A shop's photo searches: the first one a shop or goods scene (stock.shop_hero_query); when the person skipped
+    the question on what they sell, the grid's searches are general shop photos (stock.GENERAL_SHOP), never kinds the
+    Planner chose (a photo of a kind they never named still shows in the grid, with no words on it: carry_block)."""
+    queries = [q for q in plan.photo_queries if q.strip()]
+    if not queries and not skipped:
+        return []
+    hero = stock_photos.shop_hero_query(queries[0] if queries else "")
+    if skipped and not styles.sells_goods(said):
+        general = [q for q in stock_photos.GENERAL_SHOP if q != hero]
+        return [hero, *general[:stock_photos.MAX_STOCK - 2]]
+    return [hero, *queries[1:]]
 
 
 _ABOUT_PAGE = re.compile(r"(?:^|/)about(?:[-_]us)?\.html?$", re.IGNORECASE)

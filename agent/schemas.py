@@ -25,6 +25,11 @@ class InterfaceTexts(BaseModel):
     no_name: str = ""
     no_name_note: str = ""
     refused: str = ""
+    kinds_question: str = ""
+    kinds_own: str = ""
+    kinds_own_note: str = ""
+    kinds_skip: str = ""
+    kinds_skip_note: str = ""
 
 
 class MasterPlan(BaseModel):

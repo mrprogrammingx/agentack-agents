@@ -246,6 +246,9 @@ def autofix(
             out, pictured = about_photo(out, heavy | (off or set()))
             if pictured:
                 notes.append("gave the About page a photo")
+            out, gridded = carry_grid(out, heavy | (off or set()), language)
+            if gridded:
+                notes.append("filled the shop's photo grid")
         out, once = one_picture_each(out, heavy | (off or set()))
         if once:
             notes.append("showed each picture once per page")
@@ -826,11 +829,31 @@ def _code(language: str) -> str:
     return (language or "en").strip().lower().replace("_", "-").split("-")[0]
 
 
+def _ask_button(html: str, language: str) -> str:
+    """One button to ask what is in stock, on the page's first order link; "" with none."""
+    links = structure.order_links(html)
+    if not links:
+        return ""
+    _heading, _line, chat, call = CARRY.get(_code(language), CARRY["en"])
+    href = links[0].attrs.get("href", "")
+    phone = href.lower().startswith("tel:")
+    icon = "phone" if phone else "chat"
+    return (f'<div class="actions"><a class="button" href="{href}"><span class="icon" data-icon="{icon}">'
+            f'{icon_svg(icon)}</span>{call if phone else chat}</a></div>')
+
+
+def _photo_tile(tag: str) -> str:
+    """A tile of the photo grid holding only the picture `tag` (an <img> start tag), as a mood picture."""
+    tag = re.sub(r"""\s*\bclass\s*=\s*(["']).*?\1""", "", tag, count=1, flags=re.I | re.S)
+    tag = _set_attr(tag, "alt", "") if re.search(r"\salt\s*=", tag, re.I) else tag[:-1].rstrip("/ ") + ' alt="">'
+    return f'<li class="tile">{tag.replace("<img", '<img class="tile__media"', 1)}</li>'
+
+
 def carry_block(html: str, said: str, site_name: str = "", language: str = "en") -> str:
     """Tiles that name only kinds of goods the person named (structure.unnamed_tiles: from their request and
-    answers). An invented one goes; with none of theirs left, the section becomes one "What we carry" block: its own
-    heading and line (ours when it has none), a store photo (its first tile's) and one button to ask what is in stock,
-    and no tiles."""
+    answers). An invented one goes; with none of theirs left, the section becomes the general photo grid: its own
+    heading and line (ours when it has none), the tiles' photos with no words on them, and one button to ask what is
+    in stock. With no photo at all, the heading, the line and the button."""
     made_up = set(structure.unnamed_tiles(html, said, site_name))
     if not made_up:
         return html
@@ -842,33 +865,114 @@ def carry_block(html: str, said: str, site_name: str = "", language: str = "en")
         if kept:
             edits += [(c.start, c.end, "") for c in tiles if c not in kept]
             continue
-        heading, line, chat, call = CARRY.get(_code(language), CARRY["en"])
+        heading, line, _chat, _call = CARRY.get(_code(language), CARRY["en"])
         section = structure._section_of(lst)
         head = section.find("h2") if section is not None else None
         words = next((x for x in section.walk() if x.tag == "p" and not structure._inside(x, lst)
+                      and not any("actions" in p.classes for p in structure._ancestors(x))
                       and structure.text_of(html, x)), None) if section is not None else None
-        img = lst.find("img")
-        links = structure.order_links(html)
-        button = ""
-        if links:
-            href = links[0].attrs.get("href", "")
-            phone = href.lower().startswith("tel:")
-            icon = "phone" if phone else "chat"
-            button = (f'<div class="actions"><a class="button" href="{href}"><span class="icon" data-icon="{icon}">'
-                      f'{icon_svg(icon)}</span>{call if phone else chat}</a></div>')
+        pictures = [n for t in tiles if (n := t.find("img")) is not None]
         text = (f"<h2>{html[head.inner:head.close].strip() if head is not None else heading}</h2>"
-                f"<p>{html[words.inner:words.close].strip() if words is not None else line}</p>{button}")
-        if img is not None:
-            picture = re.sub(r"""\s*\bclass\s*=\s*(["']).*?\1""", "", html[img.start:img.inner], count=1, flags=re.I | re.S)
-            body = f'<div class="split"><div>{text}</div><div>{picture}</div></div>'
+                f"<p>{html[words.inner:words.close].strip() if words is not None else line}</p>")
+        button = _ask_button(html, language)
+        if pictures:
+            grid = "".join(_photo_tile(html[n.start:n.inner]) for n in pictures)
+            body = f'<div class="section__head">{text}</div><ul class="tiles">{grid}</ul>{button}'
         else:
-            body = f'<div class="center">{text}</div>'
+            body = f'<div class="center">{text}{button}</div>'
         if section is None:
             edits.append((lst.start, lst.end, body))
             continue
         start = html[section.start:section.inner]
         edits.append((section.start, section.end, f'{start}<div class="container">{body}</div></section>'))
     return structure.splice(html, edits)
+
+
+# ---- a shop's photo grid is full ----------------------------------------------------------------------------------
+# A live shop with no products showed "What we carry" as three lines of filler beside nothing. On a shop's home page
+# with no products, the section on what it carries is a grid of 4 to 6 photos: a grid of photos with no words is
+# topped up with the stock photos no page shows, and a section of words alone becomes one, its heading, line and
+# button kept (its other words were filler: the person named no kinds).
+
+GRID_MIN, GRID_MAX = 3, 6
+_CARRY_HEAD = re.compile(
+    r"\bwhat (?:we|you(?:'ll)? can) (?:carry|sell|have|offer|stock|find)\b|\bour (?:products|goods|range|selection|"
+    r"collection|shop)\b|\bshop by\b|\bcategor|\bin stock\b|" + "|".join(re.escape(v[0]) for v in CARRY.values()), re.I)
+_CARRY_ID = re.compile(r"carry|categor|products|goods|range|what-we", re.I)
+
+
+def _carry_section(html: str, root) -> object | None:
+    main = root.find("main") or root
+    for section in structure.top_sections(main):
+        if structure._tile_lists(section):
+            return section
+    for section in structure.top_sections(main):
+        if {"hero", "order-band", "section--contact"} & set(section.classes):
+            continue
+        head = section.find("h2")
+        if (head is not None and _CARRY_HEAD.search(structure.text_of(html, head))) or _CARRY_ID.search(section.attrs.get("id", "")):
+            return section
+    return None
+
+
+def carry_grid(files: list[SiteFile], unfit: set[str] = frozenset(), language: str = "en") -> tuple[list[SiteFile], bool]:
+    """The home page of a shop with no products, with its "What we carry" section a full grid of photos."""
+    used = _used(files)
+    everywhere = set().union(*used.values()) if used else set()
+    spare = [s for s in _stock(files, set(unfit)) if s.path not in everywhere]
+    out, changed = [], False
+    for f in files:
+        if f.encoding != "utf8" or f.path != "index.html" or structure.has_products(f.content):
+            out.append(f)
+            continue
+        html = f.content
+        root = structure.tree(html)
+        section = _carry_section(html, root)
+        if section is None:
+            out.append(f)
+            continue
+
+        def tag_of(pick: SiteFile) -> str:
+            size = _image_size(pick)
+            dims = f' width="{size[0]}" height="{size[1]}"' if size else ""
+            return f'<img src="{_relative(pick.path, f.path)}" alt=""{dims} loading="lazy">'
+
+        lists = structure._tile_lists(section)
+        if lists:
+            lst = lists[0]
+            tiles = [c for c in lst.children if c.end > c.inner]
+            if any(t.find("h2", "h3", "h4") is not None for t in tiles) or len(tiles) >= GRID_MAX or not spare:
+                out.append(f)
+                continue
+            add = spare[:GRID_MAX - len(tiles)]
+            spare = spare[len(add):]
+            html = html[:lst.close] + "".join(_photo_tile(tag_of(p)) for p in add) + html[lst.close:]
+        else:
+            own = [n for n in structure.page_pictures(html, root) if structure._inside(n, section)]
+            if len(own) + len(spare) < GRID_MIN:
+                out.append(f)
+                continue
+            add = spare[:max(0, GRID_MAX - len(own))]
+            spare = spare[len(add):]
+            pictures = [html[n.start:n.inner] for n in own][:GRID_MAX] + [tag_of(p) for p in add]
+            head = next((x for x in section.walk() if "section__head" in x.classes), None)
+            if head is not None:
+                top = html[head.start:head.end]
+            else:
+                h2 = section.find("h2")
+                heading, line, _chat, _call = CARRY.get(_code(language), CARRY["en"])
+                words = next((x for x in section.walk() if x.tag == "p" and structure.text_of(html, x)
+                              and not any(p.tag == "li" or "actions" in p.classes for p in structure._ancestors(x))), None)
+                top = (f'<div class="section__head"><h2>{html[h2.inner:h2.close].strip() if h2 is not None else heading}'
+                       f'</h2><p>{html[words.inner:words.close].strip() if words is not None else line}</p></div>')
+            actions = next((x for x in section.walk() if "actions" in x.classes), None)
+            button = html[actions.start:actions.end] if actions is not None else _ask_button(html, language)
+            grid = '<ul class="tiles">' + "".join(_photo_tile(p) for p in pictures) + "</ul>"
+            start = html[section.start:section.inner]
+            html = html[:section.start] + f'{start}<div class="container">{top}{grid}{button}</div></section>' + html[section.end:]
+        changed = True
+        out.append(f.model_copy(update={"content": html}))
+    return out, changed
 
 
 # ---- each picture once per page ----------------------------------------------------------------------------------

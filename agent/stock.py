@@ -15,7 +15,8 @@ shop, goods of a kind it doesn't sell (a clothes rack on a grocery's site; off_k
 says the same: no readable brands, labels, shop signs or foreign text as the main subject, no written words as a main
 subject in any language ("Online Shopping" on a box), and only the kinds of goods the plan names (`categories`); a mood
 shot of no particular goods fits. A shop with an About page gets one more search for it, within MAX_STOCK
-(agent/pipeline.py, `roles`).
+(agent/pipeline.py, `roles`). A shop's first photo is its first screen: a shop or goods scene, never a laptop, a desk or
+an "online shopping" concept (shop_hero_query rewrites such a search; DESK turns down photos tagged so).
 Off when no key is set. Any failure means fewer photos, never a failed build.
 """
 
@@ -36,7 +37,7 @@ from agent.schemas import PhotoFit, SiteFile
 
 log = logging.getLogger(__name__)
 
-MAX_STOCK = 6  # a shop with no products named: the store, then one photo tile per kind of thing sold
+MAX_STOCK = 8  # a shop with no products named: the store, then the photo grid (one per kind, or general shop photos)
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
 MAX_FIT_CHECKS = 8  # photos shown to the vision model per build; after that, photos count as fitting
 CHECK_PX = 512  # the photo is shown to the vision model this large (longest side)
@@ -66,6 +67,23 @@ _KINDS = {
     "books": r"books?|bookshop|bookstore|library",
     "flowers": r"flowers?|bouquets?|florist",
 }
+# A shop's first screen shows the shop or its goods: never a computer, a desk or an online-shopping concept.
+DESK = re.compile(
+    r"\b(?:laptops?|notebook computers?|computers?|pc|desks?|desktops?|keyboards?|mouse|monitors?|screens?|workspaces?|"
+    r"workplaces?|workstations?|office|home office|typing|online|internet|e-?commerce|web ?shop|webshop|credit cards?|"
+    r"technology|digital|website)\b", re.I)
+SHOP_HERO = "shop shelves with goods"
+# A shop whose person named no kinds of goods: its grid shows the shop itself, never invented kinds.
+GENERAL_SHOP = ("store shelves with goods", "wrapped gift packaging", "shop counter", "small shop interior",
+                "paper shopping bags", "goods on display table")
+
+
+def shop_hero_query(query: str) -> str:
+    """A shop's first-screen search: the Planner's, unless it names a computer, a desk or online shopping."""
+    query = (query or "").strip()
+    return SHOP_HERO if not query or DESK.search(query) else query
+
+
 _KIND_RE = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _KINDS.items()}
 
 
@@ -97,12 +115,13 @@ class Stock:
 
     def photos(
         self, queries: list[str], limits: Limits, existing: list[SiteFile] | None = None, fits: Fits | None = None,
-        categories: list[str] | None = None, summary: str = "", roles: list[str] | None = None,
+        categories: list[str] | None = None, summary: str = "", roles: list[str] | None = None, shop: bool = False,
     ) -> list[tuple[SiteFile, ImageNote]]:
         """Up to MAX_STOCK photos, one per query, as images/stock-<query>.webp within the images budget.
         With `fits`, a photo it turns down is skipped for the query's next candidate. Before that, in code: a
         candidate that is mostly text, tagged as lettering or a brand, or (with `categories`, a shop's kinds of
-        goods) tagged as goods it doesn't sell is skipped too (off_kind). `roles`: the role a query's photo is given
+        goods) tagged as goods it doesn't sell is skipped too (off_kind). `shop`: the first query is a shop's first
+        screen, so a photo tagged as a computer, a desk or online shopping (DESK) is skipped for it. `roles`: the role a query's photo is given
         instead of "stock photo of …" (the About page's extra search), by position; empty keeps the default."""
         roles = roles or []
         kept = [(q.strip()[:60], roles[n] if n < len(roles) else "") for n, q in enumerate(queries)
@@ -118,7 +137,8 @@ class Stock:
             if share < 10_000:
                 break
             try:
-                found = self._one(query, share, used_urls, used_data, fits, categories or [], summary)
+                found = self._one(query, share, used_urls, used_data, fits, categories or [], summary,
+                                  hero=shop and i == 0)
             except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
                 log.info("stock.skip reason=%s", type(exc).__name__)
                 continue
@@ -140,11 +160,11 @@ class Stock:
         return out
 
     def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None,
-             categories: list[str] | None = None, summary: str = ""):
+             categories: list[str] | None = None, summary: str = "", hero: bool = False):
         for url, alt in self._find(query):
             if url in used_urls:
                 continue
-            if _LETTERING.search(alt) or off_kind(alt, categories or [], summary):
+            if _LETTERING.search(alt) or off_kind(alt, categories or [], summary) or (hero and DESK.search(alt)):
                 log.info("stock.off_tags")
                 continue
             if urlparse(url).scheme != "https" or urlparse(url).hostname not in self.PHOTO_HOSTS:

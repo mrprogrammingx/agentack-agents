@@ -112,7 +112,16 @@ first question is always the service's own `name` question, even when the Planne
 Planner's suggested names as options (`name_1`, `name_2`, …; the first is recommended, or `no_name` when
 there is only one) and `allow_custom: true`.
 
-The service's own questions (`name`, `details`) and the `refused` reason are written in the language
+A shop is never built without knowing what it sells. When the plan is a shop and the person's answer on the kinds
+of goods names none ("A mix of things", "Various", "Everything", or no answer), or they were never asked and their
+words name none, the service asks **once more** before building, with its own question `id` `kinds_more`: "Which
+things do you sell? For example: candles, ceramics, phone accessories, kids' clothes.", the options `write_own`
+(recommended) and `skip`, and `allow_custom: true`. It comes alone, either instead of the first questions (a detailed
+request that names no goods) or after the first answers: then the answers stream sends `chat`, `planning`,
+`questions` and ends, and the chat waits again; the first answers are kept. It is asked at most once per chat. A skip
+builds the shop with general shop photos and no kinds of goods named.
+
+The service's own questions (`name`, `details`, `kinds_more`) and the `refused` reason are written in the language
 the person writes in, whatever it is: the service's own texts for common languages, otherwise the
 Planner's translation of the same sentences, otherwise English. Option values never change with the
 language.

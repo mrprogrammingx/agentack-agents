@@ -1149,3 +1149,53 @@ def picture_problems(files) -> list:
                 f"the picture {src} is shown {times} times on this page; show each picture at most once per page, the "
                 "first screen included: use another photo or none")))
     return out
+
+
+# ---- every section of a shop's home page shows something to look at -----------------------------------------------
+# A live shop showed "What we carry" as three plain text lines under a heading, on a pale empty band. Each section of a
+# shop's home page holds at least one visual: a photo, the tiles, a card grid (products, cards), the steps or buttons.
+
+_VISUAL = {"tiles", "tile", "products", "product", "steps", "grid", "card", "gallery", "button", "order-band"}
+
+
+def _visual(section: Node) -> bool:
+    if "order-band" in section.classes:
+        return True
+    for n in section.walk():
+        if n.tag in ("img", "picture", "video") and not any("icon" in p.classes for p in _ancestors(n)):
+            return True
+        if _VISUAL & set(n.classes):
+            return True
+        if "contact-list" in n.classes and "section--contact" in section.classes:  # drawn as a card of large rows
+            return True
+    return False
+
+
+def plain_sections(html: str) -> list[str]:
+    """The headings (or ids) of the home page's sections that hold nothing but words."""
+    root = tree(html)
+    main = root.find("main") or root
+    out = []
+    for section in top_sections(main):
+        if not _visual(section):
+            head = section.find("h1", "h2", "h3")
+            out.append(_text(html, head) if head is not None else section.attrs.get("id") or "a section")
+    return out
+
+
+def section_visual_problems(files, style: str) -> list:
+    """Quality issues: a section of a shop's home page with nothing but words."""
+    from agent.schemas import Issue
+
+    if style != "shop":
+        return []
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or f.path != "index.html":
+            continue
+        for name in plain_sections(f.content):
+            out.append(Issue(category="quality", path=f.path, detail=(
+                f"the section \"{name}\" holds only words; every section of a shop's home page shows something to "
+                "look at: a photo, the photo tiles (ul.tiles), the products, the steps (ol.steps) or buttons, never a "
+                "heading over grey text alone")))
+    return out
