@@ -110,18 +110,24 @@ most 2 questions of its own, so a stream still sends at most 3.
 If the request names no business, project or person (the plan's site name does not appear in it), the
 first question is always the service's own `name` question, even when the Planner asked nothing: the
 Planner's suggested names as options (`name_1`, `name_2`, …; the first is recommended, or `no_name` when
-there is only one) and `allow_custom: true`.
+there is only one) and `allow_custom: true`. A name made from the person's Telegram, WhatsApp or Instagram username
+(the handle itself, or with "shop", "store", "official", "online", "the" or "my" added or dropped, or a start of it
+of at least 4 letters: "Openss Store" or "Open Shop" for `@openss`), or one the Planner explains by a username, is
+never offered, unless the person wrote that name themselves.
 
-A shop is never built without knowing what it sells. When the plan is a shop and the person's answer on the kinds
-of goods names none ("A mix of things", "Various", "Everything", or no answer), or they were never asked and their
-words name none, the service asks **once more** before building, with its own question `id` `kinds_more`: "Which
-things do you sell? For example: candles, ceramics, phone accessories, kids' clothes.", the options `write_own`
-(recommended) and `skip`, and `allow_custom: true`. It comes alone, either instead of the first questions (a detailed
-request that names no goods) or after the first answers: then the answers stream sends `chat`, `planning`,
-`questions` and ends, and the chat waits again; the first answers are kept. It is asked at most once per chat. A skip
-builds the shop with general shop photos and no kinds of goods named.
+A shop asks what it sells in its **first** questions. When the plan is a shop and the request names no goods, the
+questions always hold one on the kinds of goods: the Planner's if it asked one, otherwise the service's own, with `id`
+`kinds`: "Which things do you sell? For example: candles, ceramics, phone accessories, kids' clothes.", the options
+`home_gifts` ("Home decor & gifts"), `clothes` ("Clothes & accessories"), `beauty` ("Beauty & personal care") and
+`skip` (recommended), and `allow_custom: true` for the person's own words. It comes after the `name` question and
+before `details`; when the set is full, it takes the place of the Planner's own question. A Planner question on the
+kinds that recommends a vague option ("A mix of things") is replaced by this one, under the Planner's `id`. A chosen
+kind counts as goods named and captions a photo tile as written. A vague answer, or `skip`, builds at once with
+general shop photos and no kinds of goods named.
 
-The service's own questions (`name`, `details`, `kinds_more`) and the `refused` reason are written in the language
+There is only ever **one** round of questions: an answers stream never sends `questions`.
+
+The service's own questions (`name`, `details`, `kinds`) and the `refused` reason are written in the language
 the person writes in, whatever it is: the service's own texts for common languages, otherwise the
 Planner's translation of the same sentences, otherwise English. Option values never change with the
 language.

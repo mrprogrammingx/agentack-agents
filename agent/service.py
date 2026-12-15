@@ -508,8 +508,7 @@ def create_app(
             "limits": site_limits,
             "ask": mode == "ask",
             "draft_plan": MasterPlan.model_validate(pending["plan"]) if mode == "answers" else None,
-            # A second round of questions (what a shop sells) keeps the first round's answers before its own.
-            "answers": [*(pending.get("answers") or []), *resolved] if mode == "answers" and pending else resolved,
+            "answers": resolved,
             "images": images,
             "made_up": [MadeUp(**m) for m in chat["made_up"]] if chat and site_id else None,
             "before_build": before_build if mode == "ask" else None,
@@ -604,8 +603,7 @@ def create_app(
             plan = event.internal["plan"]
             store.set_pending(
                 chat_id,
-                {"plan": plan.model_dump(), "questions": d["questions"], "request": job["request"], "images": images,
-                 "answers": event.internal.get("answers") or []},
+                {"plan": plan.model_dump(), "questions": d["questions"], "request": job["request"], "images": images},
             )
             store.add_message(chat_id, "service", "A few questions before building.", now, {"questions": d["questions"]})
         elif event.type == "summary":

@@ -12,8 +12,8 @@ from agent.agents.builder import today_line
 from agent.design import fonts, styles
 from agent import i18n
 from agent.questions import (
-    PLATFORM_BRAND, about_the_questions, brand_free, clean_questions, ensure_name_question, from_username,
-    localize, without_brand_options,
+    PLATFORM_BRAND, about_the_questions, brand_free, chosen_kind, clean_questions, ensure_name_question,
+    from_username, localize, without_brand_options,
 )
 from agent.schemas import InterfaceTexts, MasterPlan, PlanWithQuestions, SiteFile
 
@@ -70,6 +70,9 @@ def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]
         if a["own"] and about_the_questions(a["answer"]):
             lines.append(f"- {a['question']} -> (no answer: the person wrote about the questions themselves"
                          + (f" and asked for `{asked}`" if asked else "") + "; this is not a fact for the site)")
+        elif chosen_kind(a):
+            lines.append(f"- {a['question']} -> {a['answer']} (a kind of goods the person chose: it is named, and a "
+                         "photo tile of the shop is captioned with it as written)")
         else:
             lines.append(f"- {a['question']} -> {a['answer']}" + (" (the person's own words)" if a["own"] else ""))
     parts = [

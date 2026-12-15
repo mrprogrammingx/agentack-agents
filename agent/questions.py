@@ -93,7 +93,7 @@ def clean_questions(questions: list[Question]) -> list[dict]:
 
 # A question on what a shop sells, and an answer that names nothing ("A mix of things", "Various", "Everything").
 _KINDS_QUESTION = re.compile(
-    r"\b(?:what|which)\b.{0,30}\b(?:kinds?|types?|sorts?|categor\w*)\b|\bwhat (?:do|will) you (?:sell|carry|offer)\b|"
+    r"\b(?:what|which)\b.{0,30}\b(?:kinds?|types?|sorts?|categor\w*)\b|\b(?:what|which) things\b|\bwhat (?:do|will) you (?:sell|carry|offer)\b|"
     r"\b(?:products?|goods|items)\b.{0,20}\bsell\b|"
     r"چه (?:نوع|چیزهایی|محصولاتی|کالاهایی)|چه چیزی می ?‌?فروش|ماذا تبيع|أي نوع|какие товары|что вы продаете|что вы продаёте|"
     r"какого рода|що ви продаєте|ինչ եք վաճառում|ի՞նչ ապրանք|qué (?:tipo|vendes)|quel(?:s|le)? (?:type|genre)|was verkaufen|"
@@ -104,23 +104,21 @@ _VAGUE = re.compile(
     r"همه ?‌?چیز|انواع|متنوع|مختلف|کمی از همه|مجموعه‌ای از|متنوعة|كل شيء|مختلفة|всё|все подряд|разное|разные|смешанн|"
     r"різне|все підряд|ամեն ինչ|տարբեր|variado|de todo|un peu de tout|divers|gemischt|alles|di tutto|vari|her şey|çeşitli",
     re.IGNORECASE)
-WRITE_OWN = "write_own"
 
 
 def no_vague_kinds(question: dict) -> dict:
     """A question on what kinds of goods a shop sells never recommends a vague option ("A mix of things"): the
-    person who keeps the recommendation would get made-up kinds. Then "Write your own" comes first and is the
-    recommended option (a 4th option makes room), and the person may write their own."""
+    person who keeps the recommendation would get made-up kinds. Such a question becomes ours (kinds_question:
+    concrete kinds, "Skip" recommended, their own words), under the Planner's id; `localize` puts it in the person's
+    language."""
     options = question["options"]
     chosen = next((o for o in options if o["value"] == question["recommended"]), None)
     if chosen is None or not _VAGUE.search(f"{chosen['label']} {chosen['value'].replace('_', ' ')}"):
         return question
     if not _KINDS_QUESTION.search(question["text"]) and not _VAGUE.search(chosen["label"]):
         return question
-    own = {"value": WRITE_OWN, "label": i18n.text("kinds.own", "en"), "description": i18n.text("kinds.own.d", "en")}
-    rest = [o for o in options if o["value"] != WRITE_OWN][:3]
     log.info("questions.vague_recommendation id=%s", question["id"])
-    return {**question, "options": [own, *rest], "recommended": WRITE_OWN, "allow_custom": True}
+    return {**kinds_question("en"), "id": question["id"]}
 
 
 def ensure_name_question(questions: list[dict], request: str, site_name: str, suggestions: list[str]) -> list[dict]:
@@ -204,13 +202,35 @@ def handles(text: str) -> set[str]:
     return {h for h in out if len(h) >= 3}
 
 
+# Everyday words a name made from a username adds or drops ("Openss Store", "Open Shop" from @openss).
+_NAME_WORDS = {"shop", "store", "official", "online", "the", "my"}
+
+
 def from_username(name: str, given: str) -> bool:
-    """True when `name` is one of the person's usernames (handles) set as a name ("Openss" from @openss), and the
-    person never wrote it as a name outside the usernames and links."""
-    folded = re.sub(r"[^0-9a-z]", "", unicodedata.normalize("NFKC", name or "").casefold())
-    if len(folded) < 3 or folded not in handles(given):
+    """True when `name` is made from one of the person's usernames (handles), and the person never wrote it as a name
+    outside the usernames and links. Without its everyday words (_NAME_WORDS), the name is a handle ("Openss Store"
+    from @openss), or one starts with the other and the shorter has at least 4 letters ("Open Shop" from @openss)."""
+    words = re.findall(r"[0-9a-z]+", unicodedata.normalize("NFKC", name or "").casefold())
+    core = "".join(w for w in words if w not in _NAME_WORDS)
+    if len(core) < 3 or not any(_same_or_prefix(core, h) for h in handles(given)):
         return False
     return not _named_in(_without_handles(given), name)
+
+
+def _same_or_prefix(a: str, b: str) -> bool:
+    short, long_ = sorted((a, b), key=len)
+    return a == b or (len(short) >= 4 and long_.startswith(short))
+
+
+# A name option the Planner explains by a username ("matches your Telegram handle") is made from one.
+_ABOUT_USERNAME = re.compile(
+    r"user\s?names?|\bhandles?\b|\bnick\s?names?|telegram|whats\s?app|instagram|\binsta\b|"
+    r"نام کاربری|یوزرنیم|آیدی|تلگرام|واتس\s?[اآ]?[پب]|اینستا|اسم المستخدم|تيليجرام|واتساب|انستغرام|"
+    r"юзернейм|\bник(?:нейм)?\b|имя пользователя|телеграм|ватсап|инстаграм", re.I)
+
+
+def about_username(option: dict) -> bool:
+    return bool(_ABOUT_USERNAME.search(option.get("description") or ""))
 
 
 def _without_handles(text: str) -> str:
@@ -218,14 +238,16 @@ def _without_handles(text: str) -> str:
 
 
 def without_brand_options(questions: list[dict], given: str) -> list[dict]:
-    """The name question's options without platform-brand names the Planner made up; a question left with fewer
-    than two gets the "No name" option."""
+    """The name question's options without platform-brand names the Planner made up, names made from a username of
+    the person's, and names the Planner explains by a username ("matches your Telegram handle"); a question left with
+    fewer than two gets the "No name" option."""
     out = []
     for q in questions:
         if "name" not in q["id"]:
             out.append(q)
             continue
-        options = [o for o in q["options"] if o.get("value") == _NO_NAME["value"] or brand_free([o["label"]], given)]
+        options = [o for o in q["options"] if o.get("value") == _NO_NAME["value"]
+                   or (brand_free([o["label"]], given) and (not about_username(o) or _named_in(given, o["label"])))]
         if len(options) == len(q["options"]):
             out.append(q)
             continue
@@ -257,13 +279,12 @@ def _fold(text: str) -> str:
 
 
 def localize(questions: list[dict], language: str, translated=None) -> list[dict]:
-    """Our own questions (`name`, `details`) in the person's language; the Planner's stay as written."""
+    """Our own questions (`name`, `details`, the kinds of goods) in the person's language; the Planner's stay as
+    written."""
     out = []
     for q in questions:
-        if any(o["value"] == WRITE_OWN for o in q["options"]):  # ours, in a question of the Planner's
-            q = {**q, "options": [{**o, "label": i18n.text("kinds.own", language, translated),
-                                   "description": i18n.text("kinds.own.d", language, translated)}
-                                  if o["value"] == WRITE_OWN else o for o in q["options"]]}
+        if is_ours_on_kinds(q):  # ours, maybe in place of a question of the Planner's
+            q = {**kinds_question(language, translated), "id": q["id"]}
         if q["id"] not in ("name", "details"):
             out.append(q)
             continue
@@ -321,7 +342,8 @@ _ASKING_WORDS = frozenset({
 
 
 def resolve_answers(questions: list[dict], answers: dict[str, str] | str) -> list[dict]:
-    """One {"question", "answer", "own"} per question. Raises ValueError with a short reason.
+    """One {"id", "question", "answer", "own"} per question, and the chosen option's "value" when not "own". Raises
+    ValueError with a short reason.
 
     `answers` is "skip" (every recommended option) or {id: option value or own text}; a missing
     id gets the recommended option.
@@ -340,12 +362,14 @@ def resolve_answers(questions: list[dict], answers: dict[str, str] | str) -> lis
         options = {o["value"]: o for o in q["options"]}
         if given is None:
             option = options[q["recommended"]]
-            resolved.append({"id": q["id"], "question": q["text"], "answer": option["label"], "own": False})
+            resolved.append({"id": q["id"], "question": q["text"], "answer": option["label"], "own": False,
+                             "value": option["value"]})
             continue
         if not isinstance(given, str) or not given.strip() or len(given) > MAX_ANSWER_CHARS:
             raise ValueError(f"answer to {q['id']} must be 1 to {MAX_ANSWER_CHARS} characters")
         if given in options:
-            resolved.append({"id": q["id"], "question": q["text"], "answer": options[given]["label"], "own": False})
+            resolved.append({"id": q["id"], "question": q["text"], "answer": options[given]["label"], "own": False,
+                             "value": given})
         elif q["allow_custom"]:
             resolved.append({"id": q["id"], "question": q["text"], "answer": " ".join(given.split()), "own": True})
         else:
@@ -360,13 +384,14 @@ def answers_text(resolved: list[dict], skipped: bool) -> str:
     return "Answers: " + "; ".join(f"{clip(r['question'], 60)} {r['answer']}" for r in resolved)
 
 
-# ---- a shop is never built without knowing what it sells ---------------------------------------------------------
+# ---- a shop asks what it sells, in the first questions -----------------------------------------------------------
 # A live build was asked what it sells, kept "A mix of things", and showed one laptop photo and three lines of filler.
-# When the person's answer on the kinds of goods is vague, or they were never asked and their words name none, a shop
-# asks once more before building, in their language, with examples: "Write your own" or "Skip". A skip builds the
-# grid from general shop photos, with no kinds named (agent/pipeline.py).
+# When a shop's request names no goods, the first questions always hold one on the kinds of goods (the Planner's, or
+# ours: with_kinds_question), in the person's language, with concrete kinds, "Skip" or their own words. There is never
+# a second round of questions: the platform can't answer one. A vague answer or a skip builds at once, the grid from
+# general shop photos, with no kinds named (agent/pipeline.py).
 
-KINDS_ID = "kinds_more"
+KINDS_ID = "kinds"
 _KINDS_ID = re.compile(r"kind|categor|sell|goods|product|carry|items", re.I)
 # What is left of a vague answer once its vague words are gone: nothing that names goods.
 _FILLER = frozenset({
@@ -381,12 +406,12 @@ _FILLER = frozenset({
 
 def vague_kinds(answer: str | None) -> bool:
     """True when an answer on what a shop sells names no goods: empty, a vague one ("A mix of things", "Various",
-    "Everything"), or one of our own option labels ("Write your own", "Skip") chosen without words."""
+    "Everything"), or "Skip" (an option of ours) chosen without words."""
     text = " ".join((answer or "").split())
     if not text:
         return True
     folded = text.casefold()
-    if any(folded == i18n.text(k, code).casefold() for code in i18n.TEXTS for k in ("kinds.own", "kinds.skip")):
+    if any(folded == i18n.text("kinds.skip", code).casefold() for code in i18n.TEXTS) or folded == "write your own":
         return True
     if not _VAGUE.search(text):
         return False
@@ -396,46 +421,70 @@ def vague_kinds(answer: str | None) -> bool:
 
 
 def kinds_answer(answers: list[dict]) -> str | None:
-    """The person's answer on the kinds of goods they sell (the last, if asked twice); None when never asked."""
+    """The person's answer on the kinds of goods they sell (the last, if asked twice); None when never asked. On our
+    question, a chosen kind is its label ("Home decor & gifts") and "Skip" is no answer ("")."""
     found = None
     for a in answers or []:
         if a.get("id") == KINDS_ID or _KINDS_QUESTION.search(a.get("question", "")) or _KINDS_ID.search(a.get("id", "")):
-            found = a.get("answer", "") if a.get("own") or a.get("id") != KINDS_ID else ""
+            found = "" if not a.get("own") and a.get("value") == SKIP else a.get("answer", "")
     return found
 
 
-def asked_kinds_again(answers: list[dict]) -> bool:
-    return any(a.get("id") == KINDS_ID for a in answers or [])
+def chosen_kind(answer: dict) -> bool:
+    """`answer` is one of the concrete kinds on our question ("Home decor & gifts"): a named kind, and a tile caption."""
+    return not answer.get("own") and answer.get("value") in KIND_OPTIONS
 
 
 def kinds_skipped(answers: list[dict]) -> bool:
-    """The person was asked once more and gave no kinds (Skip, or no words of their own)."""
-    return asked_kinds_again(answers) and vague_kinds(kinds_answer(answers))
+    """The person was asked what they sell and named nothing (Skip, a vague option, or vague words of their own)."""
+    answer = kinds_answer(answers)
+    return answer is not None and vague_kinds(answer)
 
 
-def needs_kinds_question(style: str, request: str, answers: list[dict] | None, kinds_named: bool) -> bool:
-    """Ask once more what a shop sells: a shop (`style`), not asked again before, and either its answer on the kinds
-    of goods is vague, or it was never asked and the person's words name none (`kinds_named`, decided by the
-    caller from their words and the plan)."""
-    if style != "shop" or asked_kinds_again(answers or []):
-        return False
-    answer = kinds_answer(answers or [])
-    if answer is not None:
-        return vague_kinds(answer)
-    return not kinds_named
+def asks_kinds(question: dict) -> bool:
+    """`question` asks what kinds of goods are sold (ours or the Planner's)."""
+    return (question["id"] == KINDS_ID or is_ours_on_kinds(question) or bool(_KINDS_QUESTION.search(question["text"]))
+            or bool(_KINDS_ID.search(question["id"])))
+
+
+def is_ours_on_kinds(question: dict) -> bool:
+    return [o["value"] for o in question["options"]] == [*KIND_OPTIONS, SKIP]
+
+
+def with_kinds_question(questions: list[dict], language: str, translated=None) -> list[dict]:
+    """The first questions of a shop whose request names no goods, holding one on the kinds of goods: the Planner's
+    if it asked one, else ours, after the name question and before the details question (the last). A Planner
+    question of its own gives way when the set is full; with no questions at all, ours and the details question."""
+    if any(asks_kinds(q) for q in questions):
+        return questions
+    names = [q for q in questions if "name" in q["id"]]
+    others = [q for q in questions if q["id"] != DETAILS["id"] and "name" not in q["id"]]
+    asked = [*names, kinds_question(language, translated), *others][: MAX_QUESTIONS - 1]
+    details = localize([{**DETAILS, "options": [dict(o) for o in DETAILS["options"]]}], language, translated)
+    log.info("questions.kinds_added dropped=%d", len(names) + 1 + len(others) - len(asked))
+    return [*asked, *details]
+
+
+# The concrete kinds offered on our question (option value -> i18n key), each in every language of i18n.TEXTS: three,
+# with "Skip", fill the contract's 4 options. There is no "Write your own" option: `allow_custom` already gives the
+# person a box for their own words, and an option of that name, recommended and with no box, showed "Write your own"
+# twice in a live chat.
+KIND_OPTIONS = {"home_gifts": "kinds.home", "clothes": "kinds.clothes", "beauty": "kinds.beauty"}
+SKIP = "skip"
 
 
 def kinds_question(language: str, translated=None) -> dict:
-    """Our question on the kinds of goods, in the person's language: "Write your own" (recommended) or "Skip"."""
+    """Our question on the kinds of goods, in the person's language: three concrete kinds, "Skip" (recommended: the
+    person who keeps it gets general shop photos) and their own words (`allow_custom`)."""
+    kinds = [{"value": value, "label": i18n.text(key, language), "description": ""} for value, key in KIND_OPTIONS.items()]
     return {
         "id": KINDS_ID,
         "text": i18n.text("kinds.again", language, translated),
         "options": [
-            {"value": WRITE_OWN, "label": i18n.text("kinds.own", language, translated),
-             "description": i18n.text("kinds.own.d", language, translated)},
-            {"value": "skip", "label": i18n.text("kinds.skip", language, translated),
+            *kinds,
+            {"value": SKIP, "label": i18n.text("kinds.skip", language, translated),
              "description": i18n.text("kinds.skip.d", language, translated)},
         ],
-        "recommended": WRITE_OWN,
+        "recommended": SKIP,
         "allow_custom": True,
     }

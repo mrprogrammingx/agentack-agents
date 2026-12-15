@@ -19,7 +19,7 @@ from agent import autofix, i18n, render, stock, structure
 from agent.checks import ACCOUNT_LIMITS
 from agent.design import styles
 from agent.pipeline import base_css, plain_words, progress, run_pipeline, technical
-from agent.questions import WRITE_OWN, clean_questions, localize, no_vague_kinds, resolve_answers
+from agent.questions import KIND_OPTIONS, SKIP, clean_questions, localize, no_vague_kinds, resolve_answers
 from agent.schemas import Issue, MasterPlan, Option, PhotoFit, Question, Review, SiteFile, SiteFiles
 from tests.fakes import FakeAgenTack, FakeLLM, plan, review
 from tests.test_site_fixes_3 import scene
@@ -181,9 +181,10 @@ def kinds_question(recommended="mix", text="What kinds of items do you sell?") -
 
 def test_a_vague_option_is_never_recommended_for_the_kinds_question():
     [q, _details] = clean_questions([kinds_question()])
-    assert q["recommended"] == WRITE_OWN and q["options"][0]["value"] == WRITE_OWN and q["allow_custom"]
-    assert q["options"][0]["label"] == "Write your own" and len(q["options"]) == 4
-    assert "mix" in [o["value"] for o in q["options"]]  # still there to choose, never recommended
+    # Ours in its place: concrete kinds, "Skip" recommended, own words allowed; no "Write your own" option.
+    assert q["id"] == "kinds" and q["recommended"] == SKIP and q["allow_custom"]
+    assert [o["value"] for o in q["options"]] == [*KIND_OPTIONS, SKIP] and len(q["options"]) == 4
+    assert all(o["label"] != "Write your own" for o in q["options"])
     [kept, _] = clean_questions([kinds_question("home")])
     assert kept["recommended"] == "home" and kept["options"][0]["value"] == "mix"  # a named kind: left as written
 
@@ -192,20 +193,21 @@ def test_the_rule_is_for_the_kinds_question_and_speaks_the_persons_language():
     style = {"id": "look", "text": "What look do you like?", "recommended": "mixed",
              "options": [{"value": "mixed", "label": "Mixed styles", "description": ""},
                          {"value": "calm", "label": "Calm", "description": ""}], "allow_custom": False}
-    assert no_vague_kinds(style)["recommended"] == WRITE_OWN  # a vague answer, whatever the question
+    assert no_vague_kinds(style)["recommended"] == SKIP  # a vague answer, whatever the question
     plain_q = {**style, "recommended": "calm"}
     assert no_vague_kinds(plain_q) == plain_q
     fa = no_vague_kinds({"id": "kinds", "text": "چه نوع کالاهایی می‌فروشید؟", "recommended": "all", "allow_custom": False,
                          "options": [{"value": "all", "label": "همه‌چیز", "description": ""},
                                      {"value": "food", "label": "خوراکی", "description": ""}]})
     [shown] = localize([fa], "fa")
-    assert shown["recommended"] == WRITE_OWN and shown["options"][0]["label"] == i18n.TEXTS["fa"]["kinds.own"]
+    assert shown["recommended"] == SKIP and shown["options"][0]["label"] == i18n.TEXTS["fa"]["kinds.home"]
+    assert shown["text"] == i18n.TEXTS["fa"]["kinds.again"] and shown["id"] == "kinds"
 
 
 def test_skipping_the_question_gives_no_kinds():
     questions = clean_questions([kinds_question()])
     answers = resolve_answers(questions, "skip")
-    assert answers[0]["answer"] == "Write your own" and not answers[0]["own"]
+    assert answers[0]["answer"] == "Skip" and answers[0]["value"] == SKIP and not answers[0]["own"]
 
 
 VAGUE = "I want a shop site, order on Telegram @example\nA mix of things"

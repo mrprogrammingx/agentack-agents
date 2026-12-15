@@ -97,8 +97,10 @@ def test_clean_questions_cuts_option_texts():
 
 def test_resolve_answers():
     assert resolve_answers(QUESTIONS, "skip") == [
-        {"id": "name", "question": NAME_Q["text"], "answer": "Padaria Sol", "own": False},
-        {"id": "goal", "question": QUESTIONS[1]["text"], "answer": "Visit the shop", "own": False},
+        {"id": "name", "question": NAME_Q["text"], "answer": "Padaria Sol", "own": False,
+         "value": QUESTIONS[0]["recommended"]},
+        {"id": "goal", "question": QUESTIONS[1]["text"], "answer": "Visit the shop", "own": False,
+         "value": QUESTIONS[1]["recommended"]},
     ]
     resolved = resolve_answers(QUESTIONS, {"name": "Pão Quente", "goal": "order_ahead"})
     assert [(r["answer"], r["own"]) for r in resolved] == [("Pão Quente", True), ("Order ahead", False)]
