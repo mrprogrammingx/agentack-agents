@@ -1199,3 +1199,162 @@ def section_visual_problems(files, style: str) -> list:
                 "look at: a photo, the photo tiles (ul.tiles), the products, the steps (ol.steps) or buttons, never a "
                 "heading over grey text alone")))
     return out
+
+
+# ---- the footer lists the same pages as the menu -----------------------------------------------------------------
+# A shop's footer listed "Pages: Home" under a menu of Home, What we carry, How to order and Contact. The footer's
+# list of pages holds every link of the top menu (its own extra links, a privacy page, stay after them).
+
+_OTHER_PLACE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//)", re.IGNORECASE)
+_ARIA_CURRENT = re.compile(r"""\s+aria-current(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""", re.IGNORECASE)
+_CLASS_ATTR = re.compile(r"""\s+class\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
+
+
+def _page_link(href: str | None) -> bool:
+    """A link to a page or a part of this site (not tel:, mailto:, another site)."""
+    h = (href or "").strip()
+    return bool(h) and not _OTHER_PLACE.match(h)
+
+
+def _same_place(href: str, page: str) -> str:
+    """One spelling for a link within the site: "./about.html", "/about.html" and "about.html" are one page, and on
+    the page itself "index.html#how" is "#how"."""
+    h = href.strip()
+    path, _, part = h.partition("#")
+    path = re.sub(r"^(?:\./|/)+", "", path)
+    if not path:
+        path = page if h.startswith("#") else "index.html"
+    return f"{path}#{part}" if part else path
+
+
+def menu_links(root: Node) -> list[Node]:
+    """The top menu's links to the site's pages, in order: the header's nav, not its buttons."""
+    header = next((n for n in root.walk() if n.tag == "header" or "site-header" in n.classes), None)
+    if header is None:
+        return []
+    nav = next((n for n in header.walk() if n.tag == "nav" or "site-nav" in n.classes), None)
+    if nav is None:
+        return []
+    return [a for a in nav.walk() if a.tag == "a" and "button" not in a.classes and _page_link(a.attrs.get("href"))]
+
+
+def footer_pages(html: str, root: Node | None = None) -> Node | None:
+    """The footer's list of the site's pages: a list in the footer whose links all go to pages of the site (never
+    the contact list); of several, the longest."""
+    root = root or tree(html)
+    footer = next((n for n in root.walk() if n.tag == "footer" or "site-footer" in n.classes), None)
+    if footer is None:
+        return None
+    lists = []
+    for n in footer.walk():
+        if n.tag not in ("ul", "ol") or _is_contact_list(html, n):
+            continue
+        links = [a for a in n.walk() if a.tag == "a"]
+        if links and all(_page_link(a.attrs.get("href")) for a in links):
+            lists.append((len(links), n))
+    return max(lists, key=lambda x: x[0])[1] if lists else None
+
+
+def missing_footer_pages(html: str, page: str) -> tuple[list[Node], Node | None]:
+    """The menu's links the footer's list of pages leaves out, and that list (None when the footer has none)."""
+    root = tree(html)
+    pages = footer_pages(html, root)
+    if pages is None:
+        return [], None
+    have = {_same_place(a.attrs.get("href", ""), page) for a in pages.walk() if a.tag == "a"}
+    missing, seen = [], set()
+    for a in menu_links(root):
+        place = _same_place(a.attrs.get("href", ""), page)
+        if place not in have and place not in seen:
+            seen.add(place)
+            missing.append(a)
+    return missing, pages
+
+
+def same_footer_pages(html: str, page: str) -> str:
+    """The footer's list of pages given every link of the top menu, in the menu's order, with the footer's own
+    extra links after them. A footer with no list of pages is left as it is."""
+    missing, pages = missing_footer_pages(html, page)
+    if not missing or pages is None:
+        return html
+    root = tree(html)
+    pages = footer_pages(html, root)
+    own = {_same_place(a.attrs.get("href", ""), page): a for a in pages.walk() if a.tag == "a"}
+    items, used = [], set()
+    for a in menu_links(root):
+        place = _same_place(a.attrs.get("href", ""), page)
+        if place in used:
+            continue
+        used.add(place)
+        if place in own:
+            mine = own[place]
+            items.append(f"<li>{html[mine.start:mine.end]}</li>")
+        else:
+            start = _CLASS_ATTR.sub("", _ARIA_CURRENT.sub("", html[a.start:a.inner]))
+            words = _ICON_ONLY.sub("", html[a.inner:a.close]).strip()
+            items.append(f"<li>{start}{words}</a></li>")
+    items += [f"<li>{html[a.start:a.end]}</li>" for place, a in own.items() if place not in used]
+    return html[:pages.inner] + "".join(items) + html[pages.close:]
+
+
+def footer_pages_problems(files) -> list:
+    """Quality issues: a footer list of pages without every link of the top menu."""
+    from agent.schemas import Issue
+
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or not f.path.endswith(".html"):
+            continue
+        missing, _ = missing_footer_pages(f.content, f.path)
+        if missing:
+            names = ", ".join(f'"{_text(f.content, a)}"' for a in missing)
+            out.append(Issue(category="quality", path=f.path, detail=(
+                f"the footer's list of pages leaves out {names} from the top menu; the footer's list of pages holds "
+                "every link of the menu, in the same order")))
+    return out
+
+
+# ---- after the order band, the contact card ----------------------------------------------------------------------
+# A shop showed "Order on Telegram" and "Call us" in its order band and, right under it, the same two links again as
+# buttons in "Get in touch". Right after the band, the contact section shows the contact card (a contact list with
+# the handle and the number written out), not a second row of the same buttons.
+
+def band_then_contact(html: str, root: Node | None = None) -> tuple[Node, Node] | None:
+    """(order band, contact section) when the contact section is the very next section after the band."""
+    root = root or tree(html)
+    tops = top_sections(root)
+    contact = contact_section(html, root)
+    for band, after in zip(tops, tops[1:]):
+        if "order-band" in band.classes and after is contact:
+            return band, after
+    return None
+
+
+def repeated_band_buttons(html: str, root: Node | None = None) -> list[Node]:
+    """The contact section's buttons that repeat the order band's links right above them."""
+    root = root or tree(html)
+    pair = band_then_contact(html, root)
+    if pair is None:
+        return []
+    band, contact = pair
+    keys = {contact_key(a.attrs.get("href")) for a in band.walk() if a.tag == "a"} - {None}
+    lists = [n for n in contact.walk() if _is_contact_list(html, n)]
+    return [a for a in _section_contacts(contact) if "button" in a.classes and contact_key(a.attrs.get("href")) in keys
+            and not any(_inside(a, lst) for lst in lists)]
+
+
+def band_repeat_problems(files) -> list:
+    """Quality issues: the contact section repeating the order band's buttons right under it."""
+    from agent.schemas import Issue
+
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or not f.path.endswith(".html"):
+            continue
+        again = repeated_band_buttons(f.content)
+        if again:
+            out.append(Issue(category="quality", path=f.path, detail=(
+                f"the contact section repeats {len(again)} of the order band's buttons right under it; after the order "
+                'band the contact section shows the contact card (<ul class="contact-list">, the number and the '
+                "handle written out), not the same buttons again")))
+    return out

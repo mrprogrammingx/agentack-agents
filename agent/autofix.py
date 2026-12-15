@@ -219,6 +219,16 @@ def autofix(
             html = add_order_band(html, f.path, language, style)
             if html != before:
                 notes.append("added the order band")
+        if style:
+            before = html
+            html = contact_card(html, language)
+            if html != before:
+                notes.append("showed the contact card after the order band, not its buttons again")
+        if has_base:
+            before = html
+            html = structure.same_footer_pages(html, f.path)
+            if html != before:
+                notes.append("listed every menu page in the footer")
         if has_base:
             before = html
             html = action_bar.add_bar(html, language)
@@ -395,6 +405,62 @@ def add_order_band(html: str, path: str, language: str, style: str) -> str:
             return html
         at = m.start()
     return html[:at] + text + html[at:]
+
+_ICON_SPAN = re.compile(r"""<span\b[^>]*\bclass\s*=\s*["'][^"']*\bicon\b[^"']*["'][^>]*>.*?</span>""", re.I | re.S)
+_KEEP_ATTRS = re.compile(r"""\s(?:target|rel)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+
+
+def _contact_entry(html: str, a: structure.Node, language: str) -> str:
+    """A contact-list entry for a contact button: its icon, then the number, the handle or the address written out."""
+    href = a.attrs.get("href", "")
+    key = structure.contact_key(href) or ""
+    kind, _, value = key.partition(":")
+    inner = html[a.inner:a.close]
+    icon = _ICON_SPAN.search(inner)
+    icon = icon.group(0) if icon else (
+        f'<span class="icon" data-icon="{"phone" if kind == "tel" else "mail" if kind == "mailto" else "chat"}">'
+        f'{icon_svg("phone" if kind == "tel" else "mail" if kind == "mailto" else "chat")}</span>')
+    if kind in ("tel", "whatsapp"):
+        shown = re.search(r"<bdi\b.*?</bdi>", inner, re.I | re.S)
+        number = shown.group(0) if shown else f'<bdi dir="ltr">+{value}</bdi>'
+        words = number if kind == "tel" else f"{action_bar.label('WhatsApp', language)}: {number}"
+    elif kind in ("telegram", "instagram"):
+        words = f'{action_bar.label(kind.capitalize(), language)}: <bdi dir="ltr">@{value}</bdi>'
+    else:
+        words = f'<bdi dir="ltr">{value}</bdi>'
+    attrs = "".join(_KEEP_ATTRS.findall(html[a.start:a.inner]))
+    return f'<li>{icon}<a href="{href}"{attrs}>{words}</a></li>'
+
+
+def contact_card(html: str, language: str = "en") -> str:
+    """Right after the order band, the contact section shows the contact card, not the band's buttons again: when a
+    contact button there repeats a band link, each of the section's contact buttons becomes an entry of its contact
+    list (made when it has none), and a row of buttons left empty goes."""
+    root = structure.tree(html)
+    again = structure.repeated_band_buttons(html, root)
+    if not again:
+        return html
+    _, contact = structure.band_then_contact(html, root)
+    lists = [n for n in contact.walk() if structure._is_contact_list(html, n)]
+    # the whole card: every contact button of the section, not only those the band has (no half list, half buttons)
+    again = [a for a in structure._section_contacts(contact) if "button" in a.classes
+             and not any(structure._inside(a, lst) for lst in lists)]
+    entries = "".join(_contact_entry(html, a, language) for a in again)
+    card = "" if lists else f'<ul class="contact-list">{entries}</ul>'
+    edits = []
+    for a in sorted(again, key=lambda a: a.start):
+        box = a.parent if a.parent is not None and "actions" in a.parent.classes else None
+        if box is not None and all(c in again for c in box.children):  # a row of nothing but these: it goes
+            if not edits or edits[-1][:2] != (box.start, box.end):
+                edits.append((box.start, box.end, card))
+                card = ""
+        else:
+            edits.append((a.start, a.end, card))
+            card = ""
+    if lists:
+        edits.append((lists[0].close, lists[0].close, entries))
+    return structure.splice(html, edits)
+
 
 _ARIA_CURRENT = re.compile(r"""\s+aria-current(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""", re.I)
 _CLASS = re.compile(r"""(\bclass\s*=\s*)(["'])(.*?)\2""", re.I | re.S)

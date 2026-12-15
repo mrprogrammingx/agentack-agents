@@ -13,6 +13,7 @@ Each page is drawn by Chromium (through Playwright) at a desktop and a phone siz
   or control may lie under a bottom bar);
 - on a styled site, text closer than MIN_EDGE to the side of the screen (content outside a .container);
 - a word of a heading, button or lead broken across two lines (check_and_fix_pages first shrinks that text in code);
+- a menu link in the header cut off: not drawn whole inside the screen and every box around it that clips or scrolls;
 - on a phone, a first screen too tall: the hero's main button must end above the fold (above the bottom bar, if the page has one),
   and some part (FOLD_VISIBLE px) of the hero's picture, or of the next section's heading when the hero has no picture, must show above it;
 - a large solid black area in the screenshot (BLACK_SHARE of one screen), which is how an unstyled
@@ -392,6 +393,11 @@ def problems(data: dict, size: str) -> list[str]:
             f"the header takes {h['share']}% of the {size} screen ({h['px']} px high, {h['where']}) and stays on it "
             f"while scrolling ({data['width']} px wide); keep the header to the name, the nav and at most one short "
             "button, and don't make it sticky or fixed on phones"
+        )
+    for a in data.get("nav_cut", []):
+        out.append(
+            f"a menu link is cut off {at}: \"{a['text']}\" shows {a['seen']} of its {a['w']} px; every menu link must "
+            "be seen whole (base.css wraps the menu on phones: don't make it one row that scrolls or hides what overflows)"
         )
     for t in data.get("fold", []) if size == "phone" else []:
         out.append(
@@ -785,6 +791,21 @@ _MEASURE = """
   out.header_buttons = hd ? [...hd.querySelectorAll('.button')].filter(shown).map((b) => {
     const r = b.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top) };
   }).filter((b) => b.w > 0) : [];
+  // Menu links cut off: each link in the header's nav must be drawn whole, inside the screen and inside every
+  // box around it that clips or scrolls (a nav row that scrolls sideways hides its last links).
+  out.nav_cut = [];
+  for (const a of hd ? hd.querySelectorAll('nav a, .site-nav a') : []) {
+    if (!shown(a)) continue;
+    const r = a.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    let left = Math.max(r.left, 0), right = Math.min(r.right, W);
+    for (let p = a.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (getComputedStyle(p).overflowX === 'visible') continue;
+      const c = p.getBoundingClientRect(); left = Math.max(left, c.left); right = Math.min(right, c.right);
+    }
+    const seen = Math.max(0, right - left);
+    if (seen < r.width - 1) out.nav_cut.push({ text: (a.textContent || '').trim().slice(0, 40), seen: Math.round(seen), w: Math.round(r.width) });
+  }
   // The first screen on a phone: the hero's main button ends above the fold, and some of its picture (or, with
   // no picture, the next section's heading) shows above it.
   out.fold = [];
