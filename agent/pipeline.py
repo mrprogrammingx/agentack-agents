@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, checks, details, i18n, quality, render, structure
+from agent import autofix, checks, details, i18n, pages, quality, render, structure
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -220,7 +220,9 @@ def _run(
         plan = structure.scrub_plan(plan, said)
         plan = planner.without_brand_name(plan, said)  # never "Telegram Trading", nor "Openss" from @openss
         if plan.style == "shop":
-            plan = plan.model_copy(update={"photo_queries": shop_queries(plan, said, kinds_skipped(_answers(answers)))})
+            skipped = kinds_skipped(_answers(answers))
+            plan = pages.plan_shop_pages(plan, said, catalogue_of(plan, said, skipped))
+            plan = plan.model_copy(update={"photo_queries": shop_queries(plan, said, skipped)})
     if before_build is not None and (code := before_build()):
         yield Event("failed", {"code": code})
         return
@@ -389,6 +391,8 @@ def _run(
                 lessons += structure.picture_problems(written)
                 if said is not None and style == "shop":
                     lessons += structure.unnamed_tile_problems(written, said, plan.site_name)
+            if style == "shop" and not follow_up:
+                found += [i for i in pages.thin_page_problems(files) if i not in found]
             if not follow_up:  # on a follow-up nothing is questioned: the person may be asking for exactly that
                 unmentioned, doubts = structure.review_unmentioned(files, given)
                 found += [i for i in unmentioned if i not in found]
@@ -450,6 +454,7 @@ def _run(
                 log.info("pipeline.work_list_left_out")
                 chosen.files, left_out = trimmed, True
         no_products = False
+        removed_pages: list[str] = []
         if ours and not follow_up and plan.style == "shop" and not chosen.rejected:
             # A product list the person named nothing of is made up: it goes, and the details line asks for products.
             # A page left with nothing but its heading and contact details goes, with every link to it.
@@ -461,6 +466,13 @@ def _run(
                     autofix.add_order_band(f.content, f.path, plan.language, plan.style))})
                     if f.path == "index.html" and f.encoding == "utf8" else f for f in trimmed]
                 chosen.files, no_products = trimmed, True
+                removed_pages += pages_gone
+        if ours and not follow_up and plan.style == "shop" and not chosen.rejected:
+            trimmed, thin = pages.drop_thin_pages(chosen.files)
+            if thin:
+                log.info("pipeline.thin_pages_left_out pages=%s", ",".join(thin))
+                chosen.files = trimmed
+                removed_pages += thin
         try:
             with _timed("publishing"):
                 if follow_up:
@@ -493,8 +505,12 @@ def _run(
             add = " ".join(filter(None, [structure.ask_for_work(talk), add]))
         unshown = sum(1 for f in chosen.files if f.path in off)  # never dropped: kept in the files, named here
         add = " ".join(filter(None, [details.picture_line(unshown, talk), add]))
+        built = chosen.built
+        if removed_pages:
+            titles = [p.title for p in plan.pages if p.path in removed_pages]
+            built = built.model_copy(update={"summary": pages.without_pages(built.summary, titles)})
         yield Event("summary", summary_event(
-            chosen.built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add,
+            built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add,
         ))
         yield Event("preview", {"url": result.url, "round": chosen.round})
         yield Event(
@@ -527,6 +543,18 @@ def kinds_named(plan: MasterPlan, said: str) -> bool:
         if any(g.startswith(w[:4]) or w.startswith(g[:4]) for w in own for g in heard if len(g) >= 4 and g not in _SHOP_WORDS):
             return True
     return False
+
+
+def catalogue_of(plan: MasterPlan, said: str, skipped: bool) -> str:
+    """"products", "kinds" or "" (no catalogue page): the Planner's reading of the person's words, which code overrules
+    only where it can tell: two or more prices are products, and a skipped question on the goods names none."""
+    if styles.sells_goods(said):
+        return "products"
+    if skipped:
+        return ""
+    if plan.catalogue in ("products", "kinds"):
+        return plan.catalogue
+    return "kinds" if kinds_named(plan, said) else ""
 
 
 def shop_queries(plan: MasterPlan, said: str, skipped: bool) -> list[str]:
