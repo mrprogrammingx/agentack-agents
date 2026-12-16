@@ -175,6 +175,7 @@ class LLMClient:
                 return resp.status_code, content
             parts: list[str] = []
             usage: dict = {}
+            finish = None
             for line in resp.iter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -187,6 +188,7 @@ class LLMClient:
                     continue
                 usage = chunk.get("usage") or usage
                 for choice in chunk.get("choices") or []:
+                    finish = choice.get("finish_reason") or finish
                     delta = (choice.get("delta") or {}).get("content")
                     if isinstance(delta, str) and delta:
                         on_text(delta, not parts)
@@ -198,7 +200,7 @@ class LLMClient:
             usage.get("prompt_tokens"),
             usage.get("completion_tokens"),
         )
-        return 200, "".join(parts)
+        return 200, "" if _cut(model, finish) else "".join(parts)
 
 
 Complete = Callable[[str, list[dict], dict], str]
@@ -244,9 +246,18 @@ def _content(resp: httpx.Response, model: str, elapsed: float) -> str:
             usage.get("prompt_tokens"),
             usage.get("completion_tokens"),
         )
-        return data["choices"][0]["message"]["content"] or ""
+        choice = data["choices"][0]
+        return "" if _cut(model, choice.get("finish_reason")) else choice["message"]["content"] or ""
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return ""  # treated as invalid output and retried once
+
+
+def _cut(model: str, finish: str | None) -> bool:
+    """The answer stopped at the output-token cap: it is incomplete and is treated as invalid output."""
+    if finish != "length":
+        return False
+    log.warning("llm.cut_off model=%s", model)
+    return True
 
 
 def _is_quota(resp: httpx.Response) -> bool:

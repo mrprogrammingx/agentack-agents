@@ -47,6 +47,10 @@ class MasterPlan(BaseModel):
     color_palette: list[str] = Field(default_factory=list, description='e.g. "background #fdf8f3"')
     typography: str = Field(default="", description="Two web fonts (Google Fonts or Bunny Fonts): one for headings, one for text")
     pages: list[PagePlan] = Field(default_factory=list)
+    catalogue: str = Field(
+        default="",
+        description='For a shop: "products" if the person named products, "kinds" if only kinds of goods, else ""',
+    )
     shared_files: list[str] = Field(default_factory=list, description="e.g. styles.css, script.js (never a logo file)")
     must_include: list[str] = Field(
         default_factory=list, description="Concrete things the user asked for that the site must contain"

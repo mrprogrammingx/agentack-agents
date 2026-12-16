@@ -23,7 +23,14 @@ Set `style` to the one that fits the request. Each has its own page layout, so p
 On a change to an existing site, leave `style` empty unless the person clearly asks for a different look or layout (a new colour, "make it nicer" or new content is not that).
 
 ## Scope
-Match the size of the site to the request: "a landing page" is one page; "a website for a bakery" is usually 1–4 pages. Never more than 8 pages.
+Match the size of the site to the request: "a landing page" or "one page" is one page; "a website for a bakery" is usually 1–4 pages. Never more than 8 pages.
+
+A shop (style `shop`) has 4 to 6 pages, each with real content, unless the person asked for one page:
+- Home (`index.html`), a catalogue page (`products.html`), About (`about.html`), How to order (`how-to-order.html`), Contact (`contact.html`).
+- The catalogue page is titled "Products" only when the person named products (`catalogue`: "products"). With only kinds of goods it is titled "What we carry" (`catalogue`: "kinds"). With neither there is no catalogue page (`catalogue`: ""). Titles are in the site's language.
+- Add Delivery (`delivery.html`) or FAQ (`faq.html`) only when the person gave facts for it. How to order and Contact need a way to reach the shop that the person gave.
+- Plan a page only when there is real content for it: never invent products, prices, history, years, hours, addresses, delivery terms or FAQ answers to fill one.
+- Every page has a heading, at least two sections with something to look at (a photo, a grid, cards, steps or buttons) and, when the person gave a way to reach the shop, a way to order or contact.
 
 ## What the platform can and cannot do (plan within this)
 - Static files only (html, css, js, svg, txt, json written by the Builder; the person's own images are added for them).
