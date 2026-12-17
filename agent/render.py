@@ -397,7 +397,7 @@ def problems(data: dict, size: str) -> list[str]:
     for a in data.get("nav_cut", []):
         out.append(
             f"a menu link is cut off {at}: \"{a['text']}\" shows {a['seen']} of its {a['w']} px; every menu link must "
-            "be seen whole (base.css wraps the menu on phones: don't make it one row that scrolls or hides what overflows)"
+            "be seen whole (base.css stacks the menu on phones, one link per row: don't make it one row that scrolls or hides what overflows)"
         )
     for t in data.get("fold", []) if size == "phone" else []:
         out.append(
@@ -792,7 +792,8 @@ _MEASURE = """
     const r = b.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top) };
   }).filter((b) => b.w > 0) : [];
   // Menu links cut off: each link in the header's nav must be drawn whole, inside the screen and inside every
-  // box around it that clips or scrolls (a nav row that scrolls sideways hides its last links).
+  // box around it that clips or scrolls (a nav row that scrolls sideways hides its last links). A closed phone
+  // menu is not drawn, so it is not measured.
   out.nav_cut = [];
   for (const a of hd ? hd.querySelectorAll('nav a, .site-nav a') : []) {
     if (!shown(a)) continue;

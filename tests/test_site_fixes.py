@@ -62,5 +62,5 @@ def test_base_css_keeps_phones_from_scrolling_sideways_and_sizes_loose_svgs():
     css = base_css().content
     assert "overflow-x: clip" in css and "overflow-x: hidden" in css
     assert "svg:not([width]):not([height])" in css
-    assert ".menu-toggle" in css and "position: static !important" in css
+    assert ".nav-toggle:checked ~ .site-nav" in css and "position: relative !important" in css
     assert ".card .button { margin-top: auto; align-self: flex-start; }" in css
