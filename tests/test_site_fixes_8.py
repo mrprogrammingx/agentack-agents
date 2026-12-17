@@ -23,22 +23,23 @@ BASE = base_css("shop").content
 
 
 def phone_rules() -> str:
-    return BASE[BASE.index("@media (max-width: 640px) {\n  .site-header { position: static"):][:2600]
+    start = BASE.index("@media (max-width: 640px) {\n  .site-header { position: relative")
+    return BASE[start:BASE.index("\n}\n", start)]
 
 
-def test_the_phone_menu_wraps_and_never_scrolls_or_hides_links():
+def test_the_phone_menu_stacks_and_never_scrolls_or_hides_links():
     rules = phone_rules()
-    nav = rules[rules.index(".site-nav ul {"):][:600]
-    assert "flex-wrap: wrap !important" in nav and "overflow: visible !important" in nav
-    assert "nowrap !important" not in nav and "overflow-x: auto" not in nav
-    assert "padding: .5rem .55rem !important" in rules  # tighter links, so most menus keep one row
+    nav = rules[rules.index(".site-header .site-nav ul {"):][:600]
+    assert "flex-direction: column !important" in nav and "overflow: visible !important" in nav
+    assert "overflow-x: auto" not in nav
+    assert "min-height: 48px" in rules  # one link per row, each a full tap target
 
 
 def test_a_cut_menu_link_is_broken_and_named():
     found = render.problems({"width": 390, "height": 844, "scroll_width": 390, "icons": [], "covers": [], "fixed": [],
                              "wide": [], "black": 0.0, "nav_cut": [{"text": "Contact", "seen": 31, "w": 78}]}, "phone")
     assert found == ['a menu link is cut off at phone size (390 px wide): "Contact" shows 31 of its 78 px; every menu '
-                     "link must be seen whole (base.css wraps the menu on phones: don't make it one row that scrolls "
+                     "link must be seen whole (base.css stacks the menu on phones, one link per row: don't make it one row that scrolls "
                      "or hides what overflows)"]
 
 
@@ -55,7 +56,7 @@ MENUS = {
 }
 
 
-def menu_site(name: str) -> list[SiteFile]:
+def menu_site(name: str, toggle: bool = True) -> list[SiteFile]:
     if name == "four-kinds":
         return pages.kinds_site()
     if name == "plain":
@@ -64,6 +65,8 @@ def menu_site(name: str) -> list[SiteFile]:
                    MENUS[name] + f'<a class="button" href="{TG}">Order</a>')
     if name == "persian":
         page = page.replace('<html lang="en">', '<html lang="fa" dir="rtl">')
+    if toggle:
+        page = autofix.menu_toggle(page, "fa" if name == "persian" else "en")
     return [f("index.html", page), base_css("shop")]
 
 
@@ -92,6 +95,7 @@ def test_real_every_menu_link_is_seen_whole_at_390(real_browser, monkeypatch, na
             tab = browser.new_page(viewport={"width": 390, "height": 844})
             tab.route("**/*", lambda route: render._serve(route, served))
             tab.goto(render._ORIGIN + "index.html")
+            tab.click(".nav-toggle__button")  # the menu opens from its button on phones
             links = tab.evaluate(LINKS)
         finally:
             browser.close()
@@ -100,9 +104,10 @@ def test_real_every_menu_link_is_seen_whole_at_390(real_browser, monkeypatch, na
 
 
 def test_real_a_menu_made_to_scroll_sideways_is_caught(real_browser, monkeypatch):
-    files = menu_site("six-long")
+    files = menu_site("six-long", toggle=False)  # shown without opening it, as on a page made before the menu button
     files = [f("index.html", files[0].content.replace(
-        "</head>", "<style>.site-nav.site-nav ul{flex-wrap:nowrap!important;overflow-x:auto!important}</style></head>")),
+        "</head>", "<style>.site-nav.site-nav ul{flex-direction:row!important;flex-wrap:nowrap!important;"
+                   "overflow-x:auto!important}</style></head>")),
         files[1]]
     data = drawn_phone(files, monkeypatch)
     assert data["nav_cut"] and data["nav_cut"][0]["seen"] < data["nav_cut"][0]["w"]

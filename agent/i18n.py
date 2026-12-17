@@ -54,6 +54,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "The site shows general shop photos instead.",
         "progress.checking": "Checking the site…",
         "progress.fixing": "Fixing a few details…",
+        "menu": "Menu",
     },
     "fa": {
         "name": "نام کسب‌وکار یا پروژهٔ شما چیست؟ این نام در سایت نمایش داده می‌شود.",
@@ -74,6 +75,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "سایت به‌جای آن عکس‌های کلی فروشگاه را نشان می‌دهد.",
         "progress.checking": "در حال بررسی سایت…",
         "progress.fixing": "در حال درست کردن چند جزئیات…",
+        "menu": "منو",
     },
     "ar": {
         "name": "ما اسم نشاطك التجاري أو مشروعك؟ سيظهر على الموقع.",
@@ -94,6 +96,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "يعرض الموقع صوراً عامة للمتجر بدلاً من ذلك.",
         "progress.checking": "نراجع الموقع…",
         "progress.fixing": "نصلح بعض التفاصيل…",
+        "menu": "القائمة",
     },
     "ru": {
         "name": "Как называется ваш бизнес или проект? Название будет на сайте.",
@@ -114,6 +117,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "На сайте будут общие фото магазина.",
         "progress.checking": "Проверяем сайт…",
         "progress.fixing": "Исправляем несколько мелочей…",
+        "menu": "Меню",
     },
     "uk": {
         "name": "Як називається ваш бізнес або проєкт? Назва буде на сайті.",
@@ -134,6 +138,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "На сайті будуть загальні фото магазину.",
         "progress.checking": "Перевіряємо сайт…",
         "progress.fixing": "Виправляємо кілька дрібниць…",
+        "menu": "Меню",
     },
     "hy": {
         "name": "Ինչպե՞ս է կոչվում ձեր բիզնեսը կամ նախագիծը։ Անունը կերևա կայքում։",
@@ -154,6 +159,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "Կայքը ցույց կտա խանութի ընդհանուր լուսանկարներ։",
         "progress.checking": "Ստուգում ենք կայքը…",
         "progress.fixing": "Ուղղում ենք մի քանի մանրուք…",
+        "menu": "Ընտրացանկ",
     },
     "es": {
         "name": "¿Cómo se llama tu negocio o proyecto? Aparecerá en el sitio.",
@@ -174,6 +180,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "El sitio muestra fotos generales de tienda.",
         "progress.checking": "Revisando el sitio…",
         "progress.fixing": "Arreglando algunos detalles…",
+        "menu": "Menú",
     },
     "fr": {
         "name": "Quel est le nom de votre entreprise ou projet ? Il apparaîtra sur le site.",
@@ -194,6 +201,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "Le site montre des photos générales de boutique.",
         "progress.checking": "Vérification du site…",
         "progress.fixing": "Quelques détails à corriger…",
+        "menu": "Menu",
     },
     "de": {
         "name": "Wie heißt Ihr Unternehmen oder Projekt? Der Name erscheint auf der Website.",
@@ -214,6 +222,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "Die Seite zeigt allgemeine Ladenfotos.",
         "progress.checking": "Die Website wird geprüft…",
         "progress.fixing": "Ein paar Details werden verbessert…",
+        "menu": "Menü",
     },
     "pt": {
         "name": "Qual é o nome do seu negócio ou projeto? Ele aparecerá no site.",
@@ -234,6 +243,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "O site mostra fotos gerais de loja.",
         "progress.checking": "Verificando o site…",
         "progress.fixing": "Ajustando alguns detalhes…",
+        "menu": "Menu",
     },
     "it": {
         "name": "Come si chiama la tua attività o il tuo progetto? Apparirà sul sito.",
@@ -254,6 +264,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "Il sito mostra foto generiche del negozio.",
         "progress.checking": "Controllo del sito…",
         "progress.fixing": "Sistemiamo qualche dettaglio…",
+        "menu": "Menu",
     },
     "tr": {
         "name": "İşletmenizin veya projenizin adı nedir? Sitede görünecek.",
@@ -274,6 +285,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "kinds.skip.d": "Site bunun yerine genel mağaza fotoğrafları gösterir.",
         "progress.checking": "Site kontrol ediliyor…",
         "progress.fixing": "Birkaç ayrıntı düzeltiliyor…",
+        "menu": "Menü",
     },
 }
 

@@ -1,5 +1,5 @@
-"""The header on phones: the name and at most one compact button on row 1, the nav scrolling sideways on
-row 2, at most about 120 px high and not sticky. A sticky or fixed header taller than 15% of the screen is
+"""The header on phones: the name, at most one compact button and the menu button on one row (the nav opens from
+the menu button: tests/test_menu_button.py), at most about 120 px high and not sticky. A sticky or fixed header taller than 15% of the screen is
 broken (agent/render.py), and a button whose white text fails on its background gets a darker background
 rather than dark text (agent/contrast_fix.py). Tests named test_real_* use the real_browser fixture
 (skipped where Chromium can't take a screenshot): run them in the server image."""
@@ -11,6 +11,7 @@ from agent.quality import BROKEN
 from agent.schemas import SiteFile
 from tests.test_drawn_page import measured, real_site
 from tests.test_layout_checks import rtl
+from tests.test_menu_button import without_menu_button
 
 BEFORE = (pathlib.Path(__file__).parent / "fixtures" / "base_before_phone_header.css").read_text(encoding="utf-8")
 WHATSAPP_SVG = ('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1.5-4A8 8 0 1 1 8 18.5z"/></svg>')
@@ -28,8 +29,10 @@ MAIN = '<main><section class="hero"><div class="container"><h1>لبخند شما
     '<section class="section"><div class="container"><p>متن</p></div></section>' * 4) + '</main>'
 
 
-def site(header: str = HEADER, base: str | None = None) -> list[SiteFile]:
+def site(header: str = HEADER, base: str | None = None, toggle: bool = True) -> list[SiteFile]:
     files = rtl(real_site(header + MAIN))
+    if not toggle:  # as before the menu button (tests/test_menu_button.py)
+        files = [without_menu_button(x) for x in files]
     if base is not None:
         files = [SiteFile(path=x.path, content=base, encoding="utf8") if x.path == "base.css" else x for x in files]
     return files
@@ -105,7 +108,7 @@ def test_real_todays_header_passes_with_the_new_base_css(real_browser):
 
 
 def test_real_desktop_header_is_unchanged(real_browser):
-    new, old = drawn(site())["desktop"], drawn(site(base=BEFORE))["desktop"]
+    new, old = drawn(site())["desktop"], drawn(site(base=BEFORE, toggle=False))["desktop"]
     assert new["header_px"] == old["header_px"]
     assert new["header_buttons"] == old["header_buttons"]
     assert new["headers"] == old["headers"] == []  # sticky, but well under 15% of the screen
@@ -126,11 +129,12 @@ def test_real_extra_header_buttons_are_hidden_on_phones(real_browser):
     assert len(d["desktop"]["header_buttons"]) == 2
 
 
-def test_real_a_header_button_in_the_nav_stays_in_the_nav_row(real_browser):
+def test_real_a_header_button_in_the_nav_is_in_the_closed_menu(real_browser):
     nav = HEADER.split('<a class="button"')[0].replace(
         '<li><a href="#contact">تماس</a></li>', '<li><a class="button" href="#contact">رزرو نوبت</a></li>') + "</div></header>"
-    phone = drawn(site(nav))["phone"]
-    assert phone["header_px"] <= 120 and len(phone["header_buttons"]) == 1
+    d = drawn(site(nav))
+    assert d["phone"]["header_px"] <= 72 and d["phone"]["header_buttons"] == []  # in the menu, closed on load
+    assert len(d["desktop"]["header_buttons"]) == 1
 
 
 def test_real_a_sticky_tall_header_on_desktop_is_broken(real_browser):

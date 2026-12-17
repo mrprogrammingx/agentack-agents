@@ -20,6 +20,11 @@
 - on a site we built (one that has base.css), every page links base.css before its own stylesheets,
   so the header, menu, sections and icons never depend on the Builder remembering the link;
 - on a site we built, the header's .brand (the site name or logo) links to the home page;
+- on a site we built, the header gets our menu button, HTML and CSS only (guest sites have no JavaScript): a checkbox
+  and a <label> with a three-line icon and "Menu" in the site's language, just before nav.site-nav (given
+  id="site-nav"); base.css shows it on phones and opens the nav when it is checked. Any menu button the Builder drew
+  (a checkbox, its label, a .menu-toggle or hamburger button) is removed first, so adding it again changes nothing
+  (menu_toggle);
 - on a site we built, each page with a WhatsApp/Telegram/email, tel: or map link gets the small phone-only action bar
   (agent/action_bar.py), every page gets Open Graph and Twitter share tags and the site an SVG icon drawn from its
   accent colour and the first letter of its name (agent/share.py), and the home page gets schema.org JSON-LD for a local
@@ -46,7 +51,7 @@ import unicodedata
 from datetime import date
 from urllib.parse import quote_plus, urlparse
 
-from agent import action_bar, dead_css, jsonld, quality, rtl_fix, share, structure
+from agent import action_bar, dead_css, i18n, jsonld, quality, rtl_fix, share, structure
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design import styles
 from agent.design.fonts import covers, script_for
@@ -55,7 +60,7 @@ from agent.quality import _LOGO_WORD, BASE_CSS, find_brand, home_href
 from agent.schemas import SiteFile
 
 __all__ = ["BASE_CSS", "ROBOTS", "add_order_band", "autofix", "font_link", "link_base_css", "link_brand", "link_phones",
-           "ltr_numbers", "new_tab_links"]
+           "ltr_numbers", "menu_toggle", "new_tab_links"]
 ROBOTS = "robots.txt"
 STYLES = "styles.css"
 ROBOTS_TEXT = "User-agent: *\nAllow: /\n"  # no Sitemap line: that needs the site's own address, which a file here can't know
@@ -164,6 +169,10 @@ def autofix(
             html = link_brand(html, f.path)
             if html != before:
                 notes.append("linked the site name to the home page")
+            before = html
+            html = menu_toggle(html, language)
+            if html != before:
+                notes.append("added the menu button")
             before = html
             html = unmark_anchors(html)
             if html != before:
@@ -619,6 +628,62 @@ def link_brand(html: str, page: str) -> str:
         return html
     return (html[:brand.start] + new + html[brand.start_end:brand.end] + "</a>"
             + html[brand.end + close.end():])
+
+
+# The menu button (base.css draws it). The checkbox stays in the page, visually hidden, so it can be reached by
+# keyboard; the three lines turn into an X when it is checked.
+MENU_ICON = ('<svg class="nav-toggle__icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" '
+             'focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">'
+             '<path class="nav-toggle__line" d="M4 6h16"/><path class="nav-toggle__line" d="M4 12h16"/>'
+             '<path class="nav-toggle__line" d="M4 18h16"/></svg>')
+# A menu button a Builder drew: by its class or id, or a <button> named or acting as one.
+_TOGGLE_NAME = re.compile(r"(?:^|[\s_-])(?:menu|nav|navbar|navigation)[-_]?(?:toggle|toggler|btn|button|icon|open|"
+                          r"trigger|switch|check|checkbox)(?:$|[\s_-])|hamburger|burger|(?:^|\s)toggle(?:$|\s)", re.I)
+_TOGGLE_WORD = re.compile(r"\bmenu\b|منو|القائمة|меню|menú|menü|☰|≡", re.I)
+
+
+def _is_toggle(html: str, n: structure.Node, nav: structure.Node | None) -> bool:
+    a = n.attrs
+    named = _TOGGLE_NAME.search(f"{a.get('class', '')} {a.get('id', '')}") or "nav-toggle" in n.classes
+    if n.tag == "input":
+        return (a.get("type") or "").lower() == "checkbox"
+    if n.tag == "label":
+        return bool(named or n.find("input") or a.get("for"))
+    if n.tag == "button":
+        if nav is not None and structure._inside(n, nav) and not named:
+            return False
+        words = f"{a.get('aria-label', '')} {a.get('title', '')} {structure.text_of(html, n)}"
+        return bool(named or "aria-expanded" in a or "aria-controls" in a or _TOGGLE_WORD.search(words)
+                    or not structure.text_of(html, n).strip())
+    in_nav = nav is not None and structure._inside(n, nav)  # an icon in a menu link is not a menu button
+    return bool(named) and not in_nav and n.tag in ("span", "div", "a", "i", "svg")
+
+
+def menu_toggle(html: str, language: str = "en") -> str:
+    """The page with our menu button just before its header's nav.site-nav, and any the Builder drew removed.
+    A page without a header nav is left alone."""
+    root = structure.tree(html)
+    header = next((n for n in root.walk() if "site-header" in n.classes), None) or root.find("header")
+    if header is None:
+        return html
+    nav = next((n for n in header.walk() if n.tag == "nav" and "site-nav" in n.classes), None) or header.find("nav")
+    if nav is None:
+        return html
+    edits: list[tuple[int, int, str]] = []
+    for n in header.walk():
+        if n is not nav and not structure._inside(nav, n) and _is_toggle(html, n, nav):
+            edits.append((n.start, n.end, ""))
+    start_tag = html[nav.start:nav.inner]
+    new_tag = re.sub(r"""\s+id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", "", start_tag, flags=re.I)
+    new_tag = re.sub(r"^<nav\b", '<nav id="site-nav"', new_tag, flags=re.I)
+    if "site-nav" not in nav.classes:
+        new_tag = _with_classes(new_tag, ["site-nav"])
+    word = i18n.text("menu", i18n.code_of(language) if language else "en")
+    button = ('<input type="checkbox" id="nav-toggle" class="nav-toggle" aria-controls="site-nav">'
+              f'<label for="nav-toggle" class="nav-toggle__button">{MENU_ICON}'
+              f'<span class="visually-hidden">{word}</span></label>')
+    edits.append((nav.start, nav.inner, button + new_tag))
+    return structure.splice(html, edits)
 
 
 _STYLESHEET = re.compile(r"""<link\b[^>]*\brel\s*=\s*["']?stylesheet\b[^>]*>""", re.I)
