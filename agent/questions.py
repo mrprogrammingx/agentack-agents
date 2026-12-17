@@ -70,16 +70,18 @@ def clean_questions(questions: list[Question]) -> list[dict]:
         recommended = q.recommended.strip()[:60]
         if recommended not in values:
             recommended = options[0]["value"]
+        cleaned = no_write_own({
+            "id": qid,
+            "text": text,
+            "options": options,
+            "recommended": recommended,
+            "allow_custom": bool(q.allow_custom),
+        })
+        if cleaned is None:
+            dropped.append("write_own")
+            continue
         ids.add(qid)
-        out.append(no_vague_kinds(
-            {
-                "id": qid,
-                "text": text,
-                "options": options,
-                "recommended": recommended,
-                "allow_custom": bool(q.allow_custom),
-            }
-        ))
+        out.append(no_vague_kinds(cleaned))
         if len(out) == MAX_PLANNER_QUESTIONS:
             break
     log.info(
@@ -89,6 +91,143 @@ def clean_questions(questions: list[Question]) -> list[dict]:
     if out:
         out.append({**DETAILS, "options": [dict(o) for o in DETAILS["options"]]})
     return out
+
+
+# ---- no "Write your own" option ----------------------------------------------------------------------------------
+# A live name question showed "Write your own (recommended)" as an option and, below it, the platform's own "Write your
+# own" box (`allow_custom`). An option meaning "write your own", "other", "custom" or "something else" is dropped, in
+# every language of i18n.TEXTS; its question gets `allow_custom` instead. Matched on the whole label (or value), so
+# "Other gifts" and "Custom cakes" stay.
+
+def _fold_label(text: str) -> str:
+    """Letters only, casefolded, without accents, hamzas or Persian joiners; Arabic ي/ى/ك as Persian ی/ک."""
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(c for c in text if unicodedata.category(c) != "Mn").casefold()
+    text = text.translate(str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "‌": " ", "‍": " ", "’": "'"}))
+    return text
+
+
+_RECOMMENDED_WORD = re.compile(_fold_label(
+    r"\b(?:recommended|suggested|پیشنهادی|پیشنهاد ما|توصیه ?شده|مقترح|موصى به|موصی به|рекомендуем\w*|рекомендован\w*|"
+    r"рекомендуется|рекомендовано|խորհուրդ է տրվում|առաջարկվող|recomendad[oa]|recommandée?|empfohlen|consigliat[oa]|"
+    r"önerilen|tavsiye edilen)"), re.I)
+# A verb to write is matched only as an imperative or first person ("Escribe", "напишите", "بنویسید", "اكتب"), never
+# as an infinitive or noun ("Material para escribir", "Введение в йогу", "نویسندگان"), and with only words around it
+# that mean name, answer, own, yourself, your words or the like (_OWN_WORDS): "Penne e scrivere" is a real option.
+_OWN_WORDS = {
+    "en": r"it|one|a|the|my|your|their|our|own|name|names|answer|words|word|idea|text|option|choice|in|down|here|"
+          r"myself|yourself",
+    "fa": r"نام|اسم|جواب|پاسخ|خود|خودم|خودت|خودتان|خودتون|را|رو|دلخواه|دلخواهتان|دلخواهت|شما|من|اینجا|یک|نامی|اسمی|"
+          r"تان|ات|ام|گزینه|متن|کلمات",
+    "ar": r"اسمك|اسمي|اسم|الاسم|إجابتك|إجابة|جوابك|جواب|بنفسك|بنفسي|الخاص|بك|خاصتك|هنا|أنا|اسما|كلماتك|ردك",
+    "ru": r"свой|своё|свою|свои|своими|собственный|собственное|словами|вариант|ответ|название|имя|сам|сами|здесь|ваш|"
+          r"ваше|я|свій|своє|власний|власну|власне|варіант|відповідь|назву|назва|ім'я|самі|тут|своїми",
+    "hy": r"ձերը|ձեր|իմը|իմ|անունը|անուն|տարբերակը|տարբերակ|պատասխանը|պատասխան|ինքներդ|ինքդ|ինքս|սեփական|այստեղ|ես",
+    "es": r"tu|su|el|la|lo|il|o|a|tuo|tua|seu|sua|mi|meu|minha|mio|mia|tuyo|tuya|propio|propia|próprio|própria|"
+          r"nombre|nome|respuesta|resposta|risposta|opción|opção|opzione|uno|um|una|uma|aquí|aqui|qui|tú|mismo|misma|"
+          r"mesmo|mesma|stesso|stessa|yo|eu|io|usted|você|voce|tuas|tus|sus|suas|palabras|palavras|parole",
+    "fr": r"votre|le|la|vôtre|mien|tien|nom|réponse|propre|vous|même|moi|ici|un|une|mon|ton|vos|mots|je",
+    "de": r"eigenen|eigene|eigener|eigenes|namen|name|antwort|selbst|deinen|ihren|dein|ihr|hier|einen|ich|den|sie|"
+          r"worte|worten|vorschlag",
+    "tr": r"kendin|kendiniz|kendim|kendi|isim|ismi|ismini|isminizi|ismimi|adı|adını|adınızı|adımı|ad|cevap|cevabı|"
+          r"cevabınızı|yanıt|yanıtınızı|bir|siz|ben|burada|kelimelerinizle",
+}
+
+
+def _around(lang: str, verb: str, before: int = 3, after: int = 3, need_before: bool = False) -> str:
+    words = _OWN_WORDS[lang]
+    return rf"(?:(?:{words}) ){{{1 if need_before else 0},{before}}}(?:{verb})(?: (?:{words})){{0,{after}}}"
+
+
+_WRITE_OWN = re.compile("|".join(_fold_label(p) for p in (
+    # en
+    _around("en", r"write|type|enter|add|give|use|choose|pick|suggest|name", before=0),
+    _around("en", r"i(?:'ll| will| want to|'d like to) (?:write|type|enter|choose|pick|name)|let me (?:write|type|"
+                  r"enter|choose|pick|name)", before=0),
+    r"(?:your|my|their) own(?: (?:name|names|answer|words|idea|text|option|choice|kinds?|one|version))?",
+    r"own(?: name| answer| words| idea| text| option)?",
+    r"(?:an? |some )?others?(?: (?:option|options|answer|name|idea|choice|kind|kinds))?|something (?:else|different)",
+    r"custom(?: (?:name|answer|option|choice|input|text|value))?|none of (?:these|the above)",
+    # fa
+    _around("fa", r"بنویسید|بنویس|بنویسم|بنویسین|می نویسم|می نویسید|وارد کنید|وارد کن|وارد می کنم"),
+    r"(?:(?:گزینه|مورد|موارد|چیز|چیزی|نام|اسم|جواب|پاسخ) )?(?:دیگر|دیگری)|سایر(?: موارد| گزینه ها)?|هیچ ?کدام",
+    r"(?:(?:نام|اسم|گزینه|جواب) )?(?:دلخواه|سفارشی)(?: من| شما)?|(?:به )?انتخاب (?:خودم|خودتان|خودت)",
+    # ar
+    _around("ar", r"اكتب|اكتبي|اكتبوا|سأكتب|أكتب"),
+    r"(?:(?:شيء|خيار|اسم|إجابة|جواب) )?(?:آخر|أخرى)|غير ذلك|مخصص|من اختياري|بنفسي|بنفسك",
+    # ru, uk
+    _around("ru", r"напишите|напиши|напишу|впишите|впиши|впишу|введите|введи|введу|напишіть|впишіть|введіть"),
+    r"(?:(?:ваш|мой|ваш|я|сам) )?(?:свой|своё|свою|собственный|собственное|свій|своє|власний|власне)(?: (?:вариант|ответ|название|имя|варіант|відповідь|назва|ім'я))?",
+    r"другое|другой(?: (?:вариант|ответ))?|другое (?:название|имя)|иное|что то (?:другое|ещё|иное)|"
+    r"інше|інший(?: (?:варіант|відповідь))?|інша назва|щось інше",
+    # hy
+    _around("hy", r"գրեք|գրիր|կգրեմ|գրեմ"),
+    r"այլ(?: (?:տարբերակ|բան|անուն))?|ուրիշ(?: (?:բան|տարբերակ))?|ինչ որ այլ բան|"
+    r"(?:ձեր|իմ)(?: սեփական)? (?:տարբերակը|տարբերակ|անունը)|սեփական(?: (?:տարբերակ|անուն))?",
+    # es, pt, it
+    _around("es", r"escribe|escriba|escribid|escriban|escribo|escribiré|escreva|escreve|escrevo|escreverei|digite|"
+                  r"digita|scrivi|scriva|scrivo|scriverò|inserisci|inserisca"),
+    r"(?:el|la|o|a|il) (?:tuyo|tuya|seu|sua|tuo|tua)|(?:nombre|nome|opción|opção) (?:propio|propia|próprio|própria)",
+    r"otr[oa]s?(?: (?:nombre|opción|cosa|respuesta))?|algo (?:más|diferente|distinto)|personalizad[oa]|"
+    r"outr[oa]s?(?: (?:nome|opção|coisa|resposta))?|algo (?:diferente|mais)|"
+    r"altr[oaie](?: (?:nome|opzione|risposta))?|qualcos'altro|qualcosa (?:d'altro|di diverso)|personalizzat[oa]",
+    # fr
+    _around("fr", r"écrivez|écris|j'écris|saisissez|saisis|tapez"),
+    r"autres?(?: (?:chose|nom|option|réponse))?|quelque chose d'autre|personnalisée?|le (?:vôtre|mien|tien)",
+    # de: an imperative, or an infinitive after words of its own ("Eigenen Namen eingeben"), never "Zum Schreiben"
+    _around("de", r"schreib|schreibe|schreiben sie|gib|geben sie") + r"(?: ein)?",
+    _around("de", r"schreiben|eingeben", need_before=True, after=0),
+    r"andere[snr]?(?: (?:name|antwort|option))?|sonstige[s]?|benutzerdefiniert|etwas anderes|"
+    r"eigene[nrs]?(?: (?:name|namen|antwort|eingabe|idee|vorschlag))?",
+    # tr: the verb comes last ("Kendin yaz"); never "Yaz koleksiyonu"
+    _around("tr", r"yazın|yazin|yaz|yazayım|yazacağım|yazarım|girin|gir", need_before=True, after=0),
+    r"diğer(?: (?:seçenek|isim|ad|cevap))?|başka(?: bir)?(?: (?:şey|isim|ad|seçenek))?|"
+    r"özel(?: (?:isim|ad|seçenek|cevap))?|kendi(?:m|n|niz)?(?: (?:isim|ismim|adım|ad|cevabım|seçeneğim))?",
+)))
+
+
+def write_own(option: dict) -> bool:
+    """`option` means "write your own", "other", "custom" or "something else" (label or value, in any of our
+    languages)."""
+    for raw in (option.get("label") or "", (option.get("value") or "").replace("_", " ")):
+        text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", _fold_label(raw))
+        text = _RECOMMENDED_WORD.sub(" ", text)
+        text = " ".join(re.sub(r"[^\w']+", " ", text).split()).strip("'")
+        if text and _WRITE_OWN.fullmatch(text):
+            return True
+    return False
+
+
+def no_write_own(question: dict) -> dict | None:
+    """`question` without "Write your own" options (write_own), and with `allow_custom` if it had one: the platform's
+    own box is where the person writes. If the dropped option was recommended, the name question recommends "No name"
+    (added if missing) and another the first option left. A name question left with fewer than two options gets "No
+    name"; a question still left with fewer than two is not asked (None)."""
+    options = [o for o in question["options"] if not write_own(o)]
+    if len(options) == len(question["options"]):
+        return question
+    is_name = "name" in question["id"]
+    log.info("questions.write_own_dropped id=%s n=%d", question["id"], len(question["options"]) - len(options))
+    has_no_name = any(o["value"] == _NO_NAME["value"] for o in options)
+    recommended = question["recommended"]
+    if all(o["value"] != recommended for o in options):
+        if is_name:
+            if not has_no_name:
+                options.append(dict(_NO_NAME))
+                has_no_name = True
+            recommended = _NO_NAME["value"]
+        elif options:
+            recommended = options[0]["value"]
+    if len(options) < 2 and is_name and not has_no_name:
+        options.append(dict(_NO_NAME))
+    if len(options) < 2:
+        log.info("questions.write_own_left_too_few id=%s", question["id"])
+        return None
+    return {**question, "options": options[:4], "recommended": recommended, "allow_custom": True}
+
+
+def without_write_own(questions: list[dict]) -> list[dict]:
+    return [q for q in map(no_write_own, questions) if q is not None]
 
 
 # A question on what a shop sells, and an answer that names nothing ("A mix of things", "Various", "Everything").
@@ -290,7 +429,12 @@ def localize(questions: list[dict], language: str, translated=None) -> list[dict
             continue
         key = q["id"]
         if key == "name" and q["text"] != NAME_TEXT:
-            out.append(q)  # the Planner's own name question: already in the person's words
+            # The Planner's own name question: already in the person's words, but a "No name" we added.
+            out.append({**q, "options": [
+                {**o, "label": i18n.text("name.no_name", language, translated),
+                 "description": i18n.text("name.no_name.d", language, translated)}
+                if o["value"] == _NO_NAME["value"] and o["label"] == _NO_NAME["label"] else o
+                for o in q["options"]]})
             continue
         options = []
         for o in q["options"]:

@@ -13,7 +13,7 @@ from agent.design import fonts, styles
 from agent import i18n
 from agent.questions import (
     PLATFORM_BRAND, about_the_questions, brand_free, chosen_kind, clean_questions, ensure_name_question,
-    from_username, localize, without_brand_options,
+    from_username, localize, without_brand_options, without_write_own,
 )
 from agent.schemas import InterfaceTexts, MasterPlan, PlanWithQuestions, SiteFile
 
@@ -55,6 +55,7 @@ def plan_or_ask(llm, model: str, request: str) -> tuple[MasterPlan, list[dict]]:
         names = brand_free(names, request)
         questions = without_brand_options(clean_questions(own), request)
         questions = ensure_name_question(questions, request, names[0] if names else "", names[1:])
+        questions = without_write_own(questions)  # also a "Write your own" among the Planner's names
         questions = localize(questions, language, result.interface_texts)
     if not result.refusal.strip():
         result = without_brand_name(result, request, result.name_suggestions)
