@@ -115,6 +115,12 @@ there is only one) and `allow_custom: true`. A name made from the person's Teleg
 of at least 4 letters: "Openss Store" or "Open Shop" for `@openss`), or one the Planner explains by a username, is
 never offered, unless the person wrote that name themselves.
 
+No question ever has an option meaning "Write your own", "Other", "Custom" or "Something else": the service removes
+one the Planner writes and sets `allow_custom: true` instead, so the page's own box is the only place to write. If the
+removed option was recommended, the `name` question recommends `no_name` (added when missing) and another question its
+first remaining option. A question left with fewer than 2 options is not asked (the `name` question first gets
+`no_name`).
+
 A shop asks what it sells in its **first** questions. When the plan is a shop and the request names no goods, the
 questions always hold one on the kinds of goods: the Planner's if it asked one, otherwise the service's own, with `id`
 `kinds`: "Which things do you sell? For example: candles, ceramics, phone accessories, kids' clothes.", the options
