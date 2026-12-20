@@ -5,6 +5,8 @@ tests/test_compose.py): the file is ours and its layout is fixed.
 """
 
 import re
+
+import pytest
 from pathlib import Path
 
 from agent.config import Settings
@@ -104,7 +106,7 @@ def test_healthcheck():
 
 
 def test_external_network_from_env():
-    assert set(yaml_values(yaml_block(AGENTS, "networks", 4), 6)) == {"agentack"}
+    assert set(yaml_values(yaml_block(AGENTS, "networks", 4), 6)) == {"agentack", "egress"}
     network = yaml_values(yaml_block(yaml_block(COMPOSE, "networks", 0), "agentack", 2), 4)
     assert network["external"] == "true"
     assert network["name"].startswith("${AGENT_DOCKER_NETWORK:?")
@@ -203,7 +205,132 @@ def test_runbook_covers_the_tunnel_route_and_env():
 def test_docs_use_placeholder_domains_only():
     """No real domain in the docs: example.com (and its subdomains), localhost and the Docker names only."""
     hosts = re.compile(r"https?://([A-Za-z0-9.-]+)")
-    allowed = re.compile(r"^(?:[\w-]+\.)*example\.(?:com|net)$|^(localhost|127\.0\.0\.1|api|agentack-agents|sites)$")
+    # 169.254.169.254: the cloud instance metadata service's fixed address (the lead finder's runbook checks it).
+    allowed = re.compile(
+        r"^(?:[\w-]+\.)*example\.(?:com|net)$|^(localhost|127\.0\.0\.1|169\.254\.169\.254|api|agentack-agents|sites)$"
+    )
     for name in ("README.md", "deploy/RUNBOOK.md", ".env.example", "docker-compose.yml", "docs/API.md"):
         for host in hosts.findall((ROOT / name).read_text(encoding="utf-8")):
             assert allowed.match(host), f"{name}: {host}"
+
+
+# ---- instance metadata: only this service (deploy/imds-guard.sh) -------------------------------
+
+ENV_DEFAULT_SUBNET = "10.203.0.0/28"
+
+
+def test_own_egress_network_is_the_default_route():
+    nets = yaml_block(AGENTS, "networks", 4)
+    assert yaml_values(yaml_block(nets, "egress", 6), 8)["gw_priority"] == "100"
+    assert yaml_values(yaml_block(nets, "agentack", 6), 8)["gw_priority"] == "0"
+    egress = yaml_block(yaml_block(COMPOSE, "networks", 0), "egress", 2)
+    assert yaml_values(egress, 4)["name"] == "agentack-agents-egress"
+    assert "external" not in yaml_values(egress, 4)  # ours: created by this compose file, with our subnet
+    assert list_items(egress) == [f"subnet: ${{AGENT_EGRESS_SUBNET:-{ENV_DEFAULT_SUBNET}}}"]
+    assert env_example()["AGENT_EGRESS_SUBNET"] == ENV_DEFAULT_SUBNET
+
+
+def test_egress_subnet_overlaps_no_known_network():
+    import ipaddress
+
+    subnet = ipaddress.ip_network(ENV_DEFAULT_SUBNET)
+    # Docker's default bridge and first user networks, and the default VPC range.
+    for taken in ("172.17.0.0/16", "172.18.0.0/16", "172.31.0.0/16", "169.254.0.0/16"):
+        assert not subnet.overlaps(ipaddress.ip_network(taken))
+
+
+GUARD = ROOT / "deploy" / "imds-guard.sh"
+FAKE_IPTABLES = """#!/usr/bin/env python3
+import json, os, sys
+state_file = os.environ["FAKE_IPTABLES_STATE"]
+state = json.load(open(state_file)) if os.path.exists(state_file) else {"DOCKER-USER": [["-j", "RETURN"]]}
+args = sys.argv[1:]
+with open(state_file + ".log", "a") as log:
+    log.write(" ".join(args) + "\\n")
+def save():
+    json.dump(state, open(state_file, "w"))
+op, chain, rule = args[0], (args[1] if len(args) > 1 else ""), args[2:]
+if op == "-n":
+    sys.exit(0 if args[2] in state else 1)
+if op == "-N":
+    if chain in state: sys.exit(1)
+    state[chain] = []; save(); sys.exit(0)
+if op == "-A":
+    state[chain].append(rule); save(); sys.exit(0)
+if op == "-I":
+    state[chain].insert(int(rule[0]) - 1, rule[1:]); save(); sys.exit(0)
+if op == "-C":
+    sys.exit(0 if chain in state and rule in state[chain] else 1)
+if op == "-D":
+    if chain not in state: sys.exit(1)
+    if rule and rule[0].isdigit():
+        state[chain].pop(int(rule[0]) - 1); save(); sys.exit(0)
+    if rule in state[chain]:
+        state[chain].remove(rule); save(); sys.exit(0)
+    sys.exit(1)
+if op == "-S":
+    print("-N " + chain)
+    for r in state.get(chain, []): print("-A " + chain + " " + " ".join(r))
+    sys.exit(0)
+if op == "-F":
+    if chain not in state: sys.exit(1)
+    state[chain] = []; save(); sys.exit(0)
+if op == "-X":
+    if chain not in state: sys.exit(1)
+    del state[chain]; save(); sys.exit(0)
+sys.exit(3)
+"""
+
+
+def run_guard(tmp_path, *args):
+    import json
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake = bin_dir / "iptables"
+    fake.write_text(FAKE_IPTABLES)
+    fake.chmod(0o755)
+    state = tmp_path / "state.json"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_IPTABLES_STATE": str(state)}
+    result = subprocess.run(["sh", str(GUARD), *args], env=env, capture_output=True, text=True, timeout=30)
+    rules = json.loads(state.read_text()) if state.exists() else {}
+    return result, rules
+
+
+def test_guard_lets_only_the_subnet_reach_the_metadata_service(tmp_path):
+    result, rules = run_guard(tmp_path, ENV_DEFAULT_SUBNET)
+    assert result.returncode == 0, result.stderr
+    assert rules["AGENTS-IMDS-GUARD"] == [["-s", ENV_DEFAULT_SUBNET, "-j", "RETURN"], ["-j", "DROP"]]
+    assert rules["DOCKER-USER"][0] == ["-d", "169.254.169.254/32", "-j", "AGENTS-IMDS-GUARD"]
+
+
+def test_guard_runs_again_without_copies_and_can_change_subnet(tmp_path):
+    run_guard(tmp_path, ENV_DEFAULT_SUBNET)
+    result, rules = run_guard(tmp_path, "10.204.0.0/28")
+    assert result.returncode == 0, result.stderr
+    assert rules["AGENTS-IMDS-GUARD"] == [["-s", "10.204.0.0/28", "-j", "RETURN"], ["-j", "DROP"]]
+    jumps = [r for r in rules["DOCKER-USER"] if r[-1] == "AGENTS-IMDS-GUARD"]
+    assert len(jumps) == 1
+
+
+def test_guard_can_be_removed(tmp_path):
+    run_guard(tmp_path, ENV_DEFAULT_SUBNET)
+    result, rules = run_guard(tmp_path, "--remove")
+    assert result.returncode == 0
+    assert "AGENTS-IMDS-GUARD" not in rules and rules["DOCKER-USER"] == [["-j", "RETURN"]]
+
+
+@pytest.mark.parametrize("arg", ["", "10.203.0.0", "10.203.0.0/28; reboot", "0.0.0.0/0 -j ACCEPT", "fd00::/8"])
+def test_guard_refuses_anything_but_one_ipv4_subnet(tmp_path, arg):
+    result, rules = run_guard(tmp_path, arg)
+    assert result.returncode == 2 and rules == {}
+
+
+def test_guard_needs_docker_running(tmp_path):
+    import json
+
+    (tmp_path / "state.json").write_text(json.dumps({}))  # no DOCKER-USER chain yet
+    result, rules = run_guard(tmp_path, ENV_DEFAULT_SUBNET)
+    assert result.returncode != 0 and "AGENTS-IMDS-GUARD" not in rules

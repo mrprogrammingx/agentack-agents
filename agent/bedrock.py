@@ -85,8 +85,14 @@ class BedrockClient:
         sleep: Callable[[float], None] = time.sleep,
         backoff_seconds: float = 2.0,
         jitter: Callable[[float, float], float] = random.uniform,
+        role_arn: str = "",
+        role_session_name: str = "",
     ):
         self._region = region
+        # Optional: an IAM role assumed with the default chain's credentials (e.g. the instance role), so
+        # one feature calls Bedrock as its own narrowly scoped identity. Refreshed before it expires.
+        self._role_arn = role_arn.strip()
+        self._role_session_name = role_session_name.strip() or "agentack-agents"
         self._timeout = timeout
         # Created on the first call (see _bedrock), not here: boto3 can raise a credential error while
         # creating a client, and that must fail a call with llm_http_403, not stop the service starting.
@@ -109,7 +115,10 @@ class BedrockClient:
         # first and isn't safe to create clients from in several threads at once.
         # One attempt per call: our own retry, throttle and fallback logic is the only one. (botocore's
         # retries={"max_attempts": 1} would mean one *retry*, two attempts in all.)
-        return boto3.session.Session().client(
+        session = boto3.session.Session()
+        if self._role_arn:
+            session = _assumed_role_session(session, self._role_arn, self._role_session_name, self._region)
+        return session.client(
             "bedrock-runtime",
             region_name=self._region,
             config=Config(
@@ -270,6 +279,35 @@ class BedrockClient:
         if not stopped:
             raise _StreamCut()
         return "".join(parts), stop, usage
+
+
+def _assumed_role_session(base, role_arn: str, session_name: str, region: str):
+    """A boto3 session whose credentials come from sts:AssumeRole, made with `base`'s credentials.
+
+    The role's credentials are fetched on first use and refreshed before they expire (botocore's own
+    assume-role fetcher, as a profile with role_arn would use). A refusal by STS arrives as a ClientError
+    (AccessDenied, 403) when the first call is signed, and is handled like Bedrock's own 403.
+    """
+    import functools
+
+    import boto3.session
+    import botocore.session
+    from botocore.credentials import AssumeRoleCredentialFetcher, DeferredRefreshableCredentials
+
+    source = base.get_credentials()
+    if source is None:
+        raise NoCredentialsError()
+    fetcher = AssumeRoleCredentialFetcher(
+        client_creator=functools.partial(base.client, region_name=region),  # the regional STS endpoint
+        source_credentials=source,
+        role_arn=role_arn,
+        extra_args={"RoleSessionName": session_name},
+    )
+    core = botocore.session.Session()
+    # botocore has no public setter for a session's credentials; setting _credentials is the usual way
+    # to give a session refreshable assumed-role credentials without a config file (the root is read-only).
+    core._credentials = DeferredRefreshableCredentials(method="assume-role", refresh_using=fetcher.fetch_credentials)
+    return boto3.session.Session(botocore_session=core, region_name=region)
 
 
 def _messages(messages: list[dict]) -> list[dict]:

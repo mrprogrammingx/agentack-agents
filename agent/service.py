@@ -13,6 +13,7 @@ Logs: stage names, timings, error codes and chat ids only.
 
 import asyncio
 import base64
+import gzip
 import json
 import logging
 import secrets
@@ -34,6 +35,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agent import checks, events, limits, preview, render
+from agent.leads import jobs as lead_jobs
+from agent.leads.understand import MAX_REQUEST_CHARS as LEAD_REQUEST_CHARS
 from agent.config import Settings, load_service_settings
 from agent.images import ImageError, ImageNote, prepare_images
 from agent.stock import from_settings as stock_from_settings
@@ -84,6 +87,12 @@ class BuildRequest(BaseModel):
         if self.answers is not None and (not self.chat_id or self.images):
             raise ValueError("answers need chat_id and take no images")
         return self
+
+
+class LeadJobRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request: str = Field(min_length=3, max_length=LEAD_REQUEST_CHARS)
 
 
 class _BodyLimit:
@@ -195,6 +204,7 @@ def create_app(
     llms: LLMs | None = None,
     agentack_transport: httpx.BaseTransport | None = None,
     clock=time.time,
+    leads: lead_jobs.LeadDeps | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     store = Store(Path(settings.agent_data_dir) / DB_FILE)
@@ -206,6 +216,14 @@ def create_app(
     hash_secret = settings.agent_hash_secret.get_secret_value()
     ip_salt = settings.agent_ip_hash_salt.get_secret_value()
     shutdown: dict[str, float] = {}
+    # Lead finder (agent/leads/): only for the operators' account hashes, and only when enabled.
+    leads_on = settings.agent_leads_enabled
+    lead_deps = (leads or lead_jobs.make_deps(settings)) if leads_on else None
+    lead_runs = lead_jobs.LeadJobs(settings.agent_leads_max_concurrent)
+    operators = {limits.hmac_hex(hash_secret, f"account:{a}") for a in settings.leads_operator_ids()}
+    left = store.fail_unfinished_lead_jobs(clock())  # a previous process stopped mid-job (even if now off)
+    if left:
+        log.warning("leads.failed_at_start jobs=%d", left)
 
     def begin_shutdown() -> None:
         """First step of a graceful stop (on SIGTERM): no new builds from now on."""
@@ -215,6 +233,9 @@ def create_app(
         # Keep a few seconds of the grace period to save the builds that are cut short.
         shutdown["deadline"] = time.monotonic() + grace - min(10.0, grace / 5)
         builds.begin_drain()
+        # Lead jobs don't hold the stop up: they are told to stop and recorded as failed(shutdown) now.
+        if lead_runs.stop_all():
+            store.fail_unfinished_lead_jobs(clock())
         log.info("shutdown.draining")
 
     def drain() -> None:
@@ -232,7 +253,8 @@ def create_app(
         now = clock()
         chats = store.delete_chats_before(now - settings.agent_chat_retention_days * 86400)
         store.delete_usage_before(limits.utc_day(now - 2 * 86400))
-        log.info("retention.deleted chats=%d", chats)
+        leads_deleted = store.delete_lead_jobs_before(now - settings.agent_leads_retention_hours * 3600)
+        log.info("retention.deleted chats=%d lead_jobs=%d", chats, leads_deleted)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -251,13 +273,14 @@ def create_app(
 
     app = FastAPI(title="agentack-agents", lifespan=lifespan)
     app.state.store, app.state.builds, app.state.purge = store, builds, purge
+    app.state.lead_runs = lead_runs
     app.state.begin_shutdown, app.state.drain = begin_shutdown, drain
     app.add_middleware(_BodyLimit, limit=MAX_BODY_BYTES)  # inside CORS, so a 413 carries its headers
     if settings.agent_allowed_origin.strip():
         app.add_middleware(
             CORSMiddleware,
             allow_origins=[settings.agent_allowed_origin.strip()],
-            allow_methods=["GET", "POST"],
+            allow_methods=["GET", "POST", "DELETE"],
             allow_headers=["Authorization", "Content-Type"],
             expose_headers=["Retry-After"],
             allow_credentials=False,
@@ -544,6 +567,129 @@ def create_app(
             media_type="text/event-stream",
             headers=SSE_HEADERS,
         )
+
+    # ---- lead finder ------------------------------------------------------------------------
+
+    async def lead_operator(request: Request) -> str:
+        """The operator's owner hash. 404 for everyone else, and for everyone while the feature is off."""
+        if not leads_on:
+            raise ApiError(404, "not_found", "not found")
+        _, account = await authenticate(request)
+        owner = owner_hash(account)
+        if owner not in operators:
+            raise ApiError(404, "not_found", "not found")
+        return owner
+
+    def owned_lead_job(job_id: str, owner: str) -> dict:
+        job = store.get_lead_job(job_id) if len(job_id) <= 100 else None
+        if job is None or not secrets.compare_digest(job["owner_hash"], owner):
+            raise ApiError(404, "not_found", "lead search not found")
+        return job
+
+    def lead_json(job: dict, base: str) -> dict:
+        info = job["info"]
+        expires = job["finished_at"] + settings.agent_leads_retention_hours * 3600 if job["finished_at"] else None
+        error = None
+        if job["error"]:
+            error = {"code": job["error"], "message": info.get("error_message") or job["error"]}
+        return {
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "stage": job["stage"],
+            "created_at": _iso(job["created_at"]),
+            "finished_at": _iso(job["finished_at"]) if job["finished_at"] else None,
+            "expires_at": _iso(expires) if expires else None,
+            "searched": info.get("searched"),
+            "ignored": info.get("ignored", []),
+            "notes": info.get("notes", []),
+            "counts": info.get("counts", {}),
+            "error": error,
+            "csv_url": f"{base}/v1/leads/jobs/{job['job_id']}/csv" if job["has_csv"] else None,
+        }
+
+    @app.post("/v1/leads/jobs")
+    async def start_lead_job(request: Request):
+        owner = await lead_operator(request)  # before reading the body: others learn nothing, not even 422
+        try:
+            body = LeadJobRequest.model_validate_json(await request.body())
+        except ValueError:
+            raise ApiError(422, "validation_error", f"invalid request: request (3 to {LEAD_REQUEST_CHARS} characters)") from None
+        job_id = secrets.token_urlsafe(18)
+        try:
+            cancel = lead_runs.reserve(job_id)
+        except lead_jobs.Busy:
+            raise ApiError(503, "busy", "A lead search is already running. Try again when it has finished.", {"Retry-After": "60"}) from None
+        try:
+            await asyncio.to_thread(limits.admit_lead_job, store, settings, owner_hash=owner, now=clock())
+            await asyncio.to_thread(store.create_lead_job, job_id, owner, clock())
+        except BaseException:
+            lead_runs.release(job_id)
+            raise
+
+        def count_call() -> None:
+            limits.count_lead_llm_call(store, clock())
+
+        deps = lead_jobs.LeadDeps(
+            _Counted(lead_deps.llm, count_call), lead_deps.model, lead_deps.geocoder, lead_deps.overpass, lead_deps.fetcher
+        )
+
+        def run() -> None:
+            try:
+                lead_jobs.run_job(
+                    job_id, body.request, deps=deps, settings=settings, store=store, cancel=cancel,
+                    stop_reason=lambda: lead_runs.reason(job_id), clock=clock,
+                )
+            finally:
+                lead_runs.release(job_id)
+
+        threading.Thread(target=run, daemon=True).start()
+        log.info("leads.start job=%s", job_id)
+        base = base_url(request)
+        return JSONResponse(
+            {"job_id": job_id, "status": "queued", "status_url": f"{base}/v1/leads/jobs/{job_id}"},
+            status_code=202,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/v1/leads/jobs")
+    async def list_lead_jobs(request: Request):
+        owner = await lead_operator(request)
+        rows = await asyncio.to_thread(store.list_lead_jobs, owner, 20)
+        base = base_url(request)
+        return JSONResponse({"jobs": [lead_json(r, base) for r in rows]}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/leads/jobs/{job_id}")
+    async def get_lead_job(job_id: str, request: Request):
+        owner = await lead_operator(request)
+        job = await asyncio.to_thread(owned_lead_job, job_id, owner)
+        return JSONResponse(lead_json(job, base_url(request)), headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/leads/jobs/{job_id}/csv")
+    async def get_lead_csv(job_id: str, request: Request):
+        owner = await lead_operator(request)
+        job = await asyncio.to_thread(owned_lead_job, job_id, owner)
+        data = await asyncio.to_thread(store.lead_csv, job_id) if job["has_csv"] else None
+        if data is None:
+            raise ApiError(409, "not_ready", "this lead search has no CSV (still running, or it failed)")
+        return Response(
+            gzip.decompress(data),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="leads-{job_id}.csv"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.delete("/v1/leads/jobs/{job_id}")
+    async def delete_lead_job(job_id: str, request: Request):
+        """Stops the job if it is running and deletes it with its CSV."""
+        owner = await lead_operator(request)
+        await asyncio.to_thread(owned_lead_job, job_id, owner)
+        lead_runs.cancel(job_id, "cancelled")
+        await asyncio.to_thread(store.delete_lead_job, job_id)
+        log.info("leads.deleted job=%s", job_id)
+        return Response(status_code=204)
 
     def _run_build(job: dict, emit) -> None:
         """Runs in its own thread, so the build finishes and is saved even if the client leaves."""

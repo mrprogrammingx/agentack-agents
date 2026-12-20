@@ -4,6 +4,9 @@ A chat may wait for answers (`pending`: the draft plan, the questions and the pe
 keeps the Builder's list of made-up details for the next follow-up. A draft is the latest build
 round's files of a chat, served as a preview until it is published, refused or replaced.
 
+A lead job (agent/leads/) keeps its status, how the request was understood and, once done, its CSV,
+until AGENT_LEADS_RETENTION_HOURS after it finished; never the request itself.
+
 Never stores an AgenTack key or token, an account id, an IP address or a model prompt. A new
 connection per call keeps it safe to use from the build threads.
 """
@@ -44,11 +47,23 @@ CREATE TABLE IF NOT EXISTS drafts (
 );
 CREATE TABLE IF NOT EXISTS usage (
     day     TEXT NOT NULL,   -- UTC date, or 'all' for lifetime counters
-    kind    TEXT NOT NULL,   -- new_site, follow_up, ip, plan, plan_ip, llm_calls
+    kind    TEXT NOT NULL,   -- new_site, follow_up, ip, plan, plan_ip, llm_calls, lead_job, lead_llm_calls
     subject TEXT NOT NULL,   -- an account hash, an IP hash, or 'global'
     count   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, kind, subject)
 );
+CREATE TABLE IF NOT EXISTS lead_jobs (
+    job_id      TEXT PRIMARY KEY,
+    owner_hash  TEXT NOT NULL,   -- HMAC of the AgenTack account id, like chats
+    status      TEXT NOT NULL,   -- queued, running, done, failed
+    stage       TEXT,
+    error       TEXT,            -- the failure code
+    created_at  REAL NOT NULL,
+    finished_at REAL,
+    info        TEXT NOT NULL DEFAULT '{}',  -- JSON: searched, ignored, notes, counts (never the request)
+    csv         BLOB             -- gzip of the CSV; only once done
+);
+CREATE INDEX IF NOT EXISTS lead_jobs_owner ON lead_jobs(owner_hash, created_at DESC, job_id DESC);
 """
 
 
@@ -238,9 +253,94 @@ class Store:
             return conn.execute("DELETE FROM usage WHERE day <> 'all' AND day < ?", (day,)).rowcount
 
 
+    # ---- lead jobs ------------------------------------------------------------------------
+
+    def create_lead_job(self, job_id: str, owner_hash: str, now: float) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO lead_jobs (job_id, owner_hash, status, created_at) VALUES (?, ?, 'queued', ?)",
+                (job_id, owner_hash, now),
+            )
+
+    def set_lead_stage(self, job_id: str, stage: str, info: dict | None = None) -> None:
+        """A queued or running job is now at `stage` (and `info`, if given). A finished job is left alone."""
+        sets, args = ["status = 'running'", "stage = ?"], [stage]
+        if info is not None:
+            sets.append("info = ?")
+            args.append(json.dumps(info))
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                f"UPDATE lead_jobs SET {', '.join(sets)} WHERE job_id = ? AND status IN ('queued', 'running')",
+                (*args, job_id),
+            )
+
+    def finish_lead_job(
+        self, job_id: str, *, now: float, info: dict, csv: bytes | None = None, error: str | None = None
+    ) -> bool:
+        """Done (with its gzip CSV) or failed (with a code). False if it was no longer running (deleted)."""
+        status = "failed" if error else "done"
+        with closing(self._connect()) as conn, conn:
+            return conn.execute(
+                "UPDATE lead_jobs SET status = ?, stage = NULL, error = ?, finished_at = ?, info = ?, csv = ?"
+                " WHERE job_id = ? AND status IN ('queued', 'running')",
+                (status, error, now, json.dumps(info), csv, job_id),
+            ).rowcount == 1
+
+    def get_lead_job(self, job_id: str) -> dict | None:
+        """The job without its CSV (`has_csv` says whether there is one)."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT job_id, owner_hash, status, stage, error, created_at, finished_at, info, csv IS NOT NULL AS has_csv"
+                " FROM lead_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+        return _lead_job(row) if row else None
+
+    def list_lead_jobs(self, owner_hash: str, limit: int) -> list[dict]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT job_id, owner_hash, status, stage, error, created_at, finished_at, info, csv IS NOT NULL AS has_csv"
+                " FROM lead_jobs WHERE owner_hash = ? ORDER BY created_at DESC, job_id DESC LIMIT ?",
+                (owner_hash, limit),
+            ).fetchall()
+        return [_lead_job(r) for r in rows]
+
+    def lead_csv(self, job_id: str) -> bytes | None:
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT csv FROM lead_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return bytes(row["csv"]) if row and row["csv"] is not None else None
+
+    def delete_lead_job(self, job_id: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM lead_jobs WHERE job_id = ?", (job_id,))
+
+    def delete_lead_jobs_before(self, cutoff: float) -> int:
+        """Retention: jobs that finished before `cutoff`, with their CSVs."""
+        with closing(self._connect()) as conn, conn:
+            return conn.execute(
+                "DELETE FROM lead_jobs WHERE finished_at IS NOT NULL AND finished_at < ?", (cutoff,)
+            ).rowcount
+
+    def fail_unfinished_lead_jobs(self, now: float) -> int:
+        """At startup: jobs left queued or running by a process that stopped are failed (shutdown)."""
+        with closing(self._connect()) as conn, conn:
+            return conn.execute(
+                "UPDATE lead_jobs SET status = 'failed', stage = NULL, error = 'shutdown', finished_at = ?"
+                " WHERE status IN ('queued', 'running')",
+                (now,),
+            ).rowcount
+
+
+def _lead_job(row) -> dict:
+    job = dict(row)
+    job["info"] = json.loads(job["info"] or "{}")
+    job["has_csv"] = bool(job["has_csv"])
+    return job
+
+
 # ---- schema versions ---------------------------------------------------------------------------
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -253,6 +353,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
     1 -> 2: chats gain `pending` and `made_up` (empty for existing chats); the drafts table is
     created by _SCHEMA. Nothing is deleted.
+
+    2 -> 3: the lead_jobs table, created by _SCHEMA. Nothing else changes.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     columns = {row[1] for row in conn.execute("PRAGMA table_info(chats)")}
@@ -271,6 +373,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE chats ADD COLUMN made_up TEXT")
             conn.execute("PRAGMA user_version = 2")
         log.info("store.migrated version=2")
+    if version < 3:
+        log.info("store.migrated version=3")
 
 
 def _encode_cursor(updated_at: float, chat_id: str) -> str:
