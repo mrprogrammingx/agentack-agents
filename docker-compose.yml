@@ -22,6 +22,9 @@ services:
     networks:
       agentack: # AgenTack's network: reaches its API at http://api:8000, and cloudflared reaches us.
         aliases: [agentack-agents] # The tunnel route's service URL: http://agentack-agents:8100.
+        gw_priority: 0
+      egress: # Our own network and the default route: everything else leaves from its subnet, which the
+        gw_priority: 100 # host's firewall lets reach the instance metadata service (deploy/imds-guard.sh).
     read_only: true # Immutable root filesystem; only /data and the /tmp tmpfs are writable.
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -48,6 +51,11 @@ networks:
   agentack:
     external: true
     name: ${AGENT_DOCKER_NETWORK:?set AGENT_DOCKER_NETWORK in .env (see docker network ls)}
+  egress:
+    name: agentack-agents-egress
+    ipam:
+      config:
+        - subnet: ${AGENT_EGRESS_SUBNET:-10.203.0.0/28} # Only this service; must not overlap any other network.
 
 volumes:
   agent_data:
