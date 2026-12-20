@@ -327,3 +327,240 @@ Nothing changes in Cloudflare: draft previews are served by this service on the 
    then has `llm.stream_rejected`, and the `file` events arrive together at the end of each round. Builds
    still work.
 
+
+## 11. Lead finder (operator-only, OpenStreetMap)
+
+Off until step 11e. Nothing changes in Cloudflare: the routes are under `/v1/leads/` on the same build
+host and answer `404` to everyone but the accounts in `AGENT_LEADS_OPERATORS`.
+
+### 11a. Check who can reach the instance metadata service
+
+The instance role's credentials are served by the instance metadata service (IMDS). With a hop limit of 2,
+**every** container on the host can reach it, not only this one; the hop limit can't tell containers apart.
+From your machine:
+
+```bash
+aws ec2 describe-instances --profile agentack --region eu-north-1 --filters Name=instance-state-name,Values=running --query 'Reservations[].Instances[].{id:InstanceId,role:IamInstanceProfile.Arn,tokens:MetadataOptions.HttpTokens,hops:MetadataOptions.HttpPutResponseHopLimit,ipv6:MetadataOptions.HttpProtocolIpv6}' --output table
+```
+
+Expect `tokens` = `required` (IMDSv2 only) and `ipv6` = `disabled` (the guard below covers the IPv4
+address only). On the server, which containers are on which networks, and
+from which networks IMDS answers (this only asks for a token, never for credentials, and uses this
+service's own image, so nothing is downloaded):
+
+```bash
+docker ps --format '{{.Names}}\t{{.Networks}}'
+```
+
+```bash
+for net in $(docker network ls --format '{{.Name}}' | grep -vE '^(host|none)$'); do printf '%s: ' "$net"; docker run --rm --network "$net" --entrypoint python agentack-agents:local -c "import urllib.request as u
+try:
+    u.urlopen(u.Request('http://169.254.169.254/latest/api/token', method='PUT', headers={'X-aws-ec2-metadata-token-ttl-seconds': '60'}), timeout=2).read(); print('IMDS reachable')
+except Exception as e:
+    print('blocked', type(e).__name__)"; done
+```
+
+`IMDS reachable` on any network other than this service's means the containers there can use the instance
+role too. The fix keeps the hop limit at 2 and lets only this service through:
+
+- This service has a network of its own, `agentack-agents-egress` (subnet `AGENT_EGRESS_SUBNET`, default
+  `10.203.0.0/28`), and it is the container's default route (`gw_priority`), so everything it sends outside
+  Docker leaves from that subnet. It stays on AgenTack's network for the API and the tunnel.
+- `deploy/imds-guard.sh` drops traffic to 169.254.169.254 from every container except that subnet, in a
+  chain of its own jumped to from `DOCKER-USER`. A systemd unit runs it after Docker starts.
+
+Before turning it on, check that no AgenTack container needs the metadata service (each must print `env`,
+or use keys it passes to boto3 itself):
+
+```bash
+docker exec <container> python -c "import boto3; c = boto3.Session().get_credentials(); print(c.method if c else 'none')"
+```
+
+1. Update and restart this service (its container is recreated on the new network):
+
+   ```bash
+   cd /opt/agentack-agents
+   git pull --ff-only
+   docker compose up -d --build --wait
+   ```
+
+   ```bash
+   docker network inspect agentack-agents-egress --format '{{json .IPAM.Config}}'
+   ```
+
+   ```bash
+   docker compose exec agents python -c "import socket, struct; r = [l.split() for l in open('/proc/net/route')][1:]; print([socket.inet_ntoa(struct.pack('<L', int(x[2], 16))) for x in r if x[1] == '00000000'])"
+   ```
+
+   The default gateway printed must be the egress network's gateway (by default `10.203.0.1`).
+
+2. Install the guard and its unit (as root):
+
+   ```bash
+   install -m 0755 deploy/imds-guard.sh /usr/local/sbin/agentack-agents-imds-guard
+   ```
+
+   ```bash
+   cat > /etc/systemd/system/agentack-agents-imds-guard.service <<'EOF'
+   [Unit]
+   Description=Only agentack-agents may reach the instance metadata service
+   After=docker.service
+   Requires=docker.service
+   PartOf=docker.service
+
+   [Service]
+   Type=oneshot
+   RemainAfterExit=yes
+   ExecStart=/usr/local/sbin/agentack-agents-imds-guard 10.203.0.0/28
+   ExecStop=/usr/local/sbin/agentack-agents-imds-guard --remove
+
+   [Install]
+   WantedBy=multi-user.target docker.service
+   EOF
+   systemctl daemon-reload
+   systemctl enable --now agentack-agents-imds-guard
+   ```
+
+   Use the same subnet as `AGENT_EGRESS_SUBNET`. `iptables -S DOCKER-USER` now starts with the jump to
+   `AGENTS-IMDS-GUARD`.
+
+3. Check: run the network loop above again. Expect `IMDS reachable` only on `agentack-agents-egress`, and
+   `blocked` on AgenTack's network and `bridge`. Then AgenTack still works (an upload, a site page) and
+   its containers still print `env`.
+
+To undo: `systemctl disable --now agentack-agents-imds-guard` (its stop removes the rules).
+
+Anyone who can run Docker on the host can still attach a container to `agentack-agents-egress`; the guard
+is about the containers that run there, not about root.
+
+### 11b. The role for the lead finder's model
+
+The lead finder calls Bedrock as a role of its own, `agentack-agents-leads`, that may only invoke Claude
+Haiku 4.5 through the `eu.` profile. The instance role assumes it (session name `leads`). Run these from
+your machine with the admin profile. First, the profile and the model ARNs it routes to:
+
+```bash
+aws bedrock get-inference-profile --profile agentack --region eu-north-1 --inference-profile-identifier eu.anthropic.claude-haiku-4-5-20251001-v1:0 --query '{profile:inferenceProfileArn,models:models[].modelArn}'
+```
+
+Put the instance role's ARN, the profile ARN and the model ARNs into two files (the trust policy and the
+permissions), then create the role:
+
+```json
+{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "<instance role ARN>"}, "Action": "sts:AssumeRole"}]}
+```
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "Profile", "Effect": "Allow", "Action": "bedrock:InvokeModel", "Resource": "<profile ARN>"},
+    {"Sid": "ModelsBehindTheProfile", "Effect": "Allow", "Action": "bedrock:InvokeModel",
+     "Resource": ["<model ARN 1>", "<model ARN 2>", "..."],
+     "Condition": {"StringEquals": {"bedrock:InferenceProfileArn": "<profile ARN>"}}}
+  ]
+}
+```
+
+```bash
+aws iam create-role --profile agentack --role-name agentack-agents-leads --assume-role-policy-document file://leads-trust.json --max-session-duration 3600
+```
+
+```bash
+aws iam put-role-policy --profile agentack --role-name agentack-agents-leads --policy-name invoke-haiku-4-5-eu --policy-document file://leads-permissions.json
+```
+
+And let the instance role assume it (an inline policy on the instance role):
+
+```json
+{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": "arn:aws:iam::<account>:role/agentack-agents-leads"}]}
+```
+
+```bash
+aws iam put-role-policy --profile agentack --role-name <instance role name> --policy-name assume-agentack-agents-leads --policy-document file://instance-assume-leads.json
+```
+
+### 11c. Update the service and its .env
+
+```bash
+cd /opt/agentack-agents
+git pull --ff-only
+```
+
+Add to `.env` (still off). The Nominatim and Overpass addresses come from OpenStreetMap's own
+documentation; list the main Overpass server first and a mirror after it. Respect both usage policies.
+
+```bash
+AGENT_LEADS_ENABLED=false
+LEADS_USER_AGENT=agentack-leads/1.0 (+https://www.example.com/contact)
+LEADS_NOMINATIM_URL=https://nominatim.example.com
+LEADS_OVERPASS_URLS=https://overpass.example.com/api/interpreter,https://overpass-mirror.example.net/api/interpreter
+LLM_MODEL_LEADS=eu.anthropic.claude-haiku-4-5-20251001-v1:0
+LLM_LEADS_ROLE_ARN=arn:aws:iam::<account>:role/agentack-agents-leads
+```
+
+```bash
+docker compose up -d --build --wait
+```
+
+```bash
+docker compose logs agents | grep -E "store.migrated|error"
+```
+
+Expect `store.migrated version=3` once and no `error:` lines.
+
+### 11d. One test call as the role
+
+One model call, through the same code the lead finder uses (it assumes the role first). No other test.
+
+```bash
+docker compose exec -T agents python - <<'EOF'
+from agent.config import Settings
+from agent.leads.jobs import make_deps
+from agent.leads.understand import understand
+deps = make_deps(Settings())
+u = understand(deps.llm, deps.model, "barbershops in Austin without a website")
+print(u.place, [c.id for c in u.categories], u.website_filter, u.ignored)
+EOF
+```
+
+Expect something like `Austin ['barber'] no_site []`. `llm_http_403` means the role, its trust policy or
+the instance role's AssumeRole permission is wrong.
+
+### 11e. Turn it on for the operators
+
+Your AgenTack account id is in AgenTack's answer to `GET /v1/account` with your key:
+
+```bash
+read -rs KEY
+curl -s https://api.example.com/v1/account -H "Authorization: Bearer $KEY"
+```
+
+In `.env`:
+
+```bash
+AGENT_LEADS_ENABLED=true
+AGENT_LEADS_OPERATORS=<your account id>
+```
+
+```bash
+docker compose up -d --wait
+```
+
+A search from outside, its status, and the CSV:
+
+```bash
+curl -s https://build.example.com/v1/leads/jobs -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{"request": "barbershops in Austin without a website"}'
+```
+
+```bash
+curl -s https://build.example.com/v1/leads/jobs/<job_id> -H "Authorization: Bearer $KEY"
+```
+
+```bash
+curl -s -o leads.csv https://build.example.com/v1/leads/jobs/<job_id>/csv -H "Authorization: Bearer $KEY"
+unset KEY
+```
+
+Another account's key must get `404` on all three. To turn it off: `AGENT_LEADS_ENABLED=false` and
+`docker compose up -d --wait`; searches already finished are deleted by the usual retention.

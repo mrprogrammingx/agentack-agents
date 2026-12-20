@@ -137,13 +137,26 @@ def test_error_codes_are_documented():
     assert documented <= codes, documented - codes
 
 
+def test_lead_failure_codes_are_documented():
+    """Every code a lead search can fail with is in "Lead searches", "Failure codes", and nothing else is."""
+    source = "".join(p.read_text() for p in sorted((ROOT / "agent" / "leads").glob("*.py")))
+    codes = set(re.findall(r'(?:LeadError|GeocodeError|OverpassError)\(\s*"(\w+)"', source))
+    codes |= {"shutdown", "internal_error"}  # recorded by the service and the job runner without a LeadError
+    text = section(DOC, "Lead searches")
+    listed = text[text.index("### Failure codes") : text.index("### The CSV")]
+    documented = set(re.findall(r"`(\w+)`", listed)) - {"error", "code", "AGENT_LEADS_MAX_SECONDS"}
+    model = {"quota_exhausted", "llm_timeout", "llm_unreachable", "llm_invalid_output"}
+    assert codes | model <= documented, (codes | model) - documented
+    assert documented - model <= codes, documented - model - codes
+
+
 def test_documented_routes_are_the_apps_routes(tmp_path):
-    env = Env(tmp_path)
+    env = Env(tmp_path)  # the lead routes are registered (and answer 404) even while the feature is off
     app_routes = {
         f"{method} {route.path}"
         for route in env.app.routes
         if getattr(route, "methods", None) and not route.path.startswith(("/docs", "/redoc", "/openapi"))
         for method in route.methods - {"HEAD"}
     }
-    documented = set(re.findall(r"^\| `((?:GET|POST) [^`]+)` \|", section(DOC, "Routes"), flags=re.M))
+    documented = set(re.findall(r"^\| `((?:GET|POST|DELETE) [^`]+)` \|", section(DOC, "Routes"), flags=re.M))
     assert app_routes == {r.replace("{path}", "{path:path}") if r.startswith("GET /preview") else r for r in documented}

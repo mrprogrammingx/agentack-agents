@@ -18,7 +18,7 @@ product origin (`AGENT_ALLOWED_ORIGIN`).
   strings like `2026-12-02T10:15:00+00:00`.
 - Errors are JSON, `{"error": {"code": "...", "message": "..."}}`. `message` is a plain English
   sentence for logs or a fallback; the page should explain the `code` in its own words.
-- CORS: only `AGENT_ALLOWED_ORIGIN`, for `GET` and `POST`, with the `Authorization` and
+- CORS: only `AGENT_ALLOWED_ORIGIN`, for `GET`, `POST` and `DELETE`, with the `Authorization` and
   `Content-Type` request headers; `Retry-After` is exposed; no credentials (cookies).
 - Responses to `GET /v1/chats` and `GET /v1/chats/{chat_id}` carry `Cache-Control: no-store`.
 
@@ -31,6 +31,11 @@ product origin (`AGENT_ALLOWED_ORIGIN`).
 | `GET /v1/chats` | Bearer | `200` one page of the account's chats |
 | `GET /v1/chats/{chat_id}` | Bearer | `200` one chat with its messages |
 | `GET /preview/{token}/{path}` | the token | a draft file, only inside a frame (see "Draft previews") |
+| `POST /v1/leads/jobs` | Bearer, operator | `202` a lead search was started (see "Lead searches") |
+| `GET /v1/leads/jobs` | Bearer, operator | `200` the operator's 20 latest lead searches |
+| `GET /v1/leads/jobs/{job_id}` | Bearer, operator | `200` one lead search's status |
+| `GET /v1/leads/jobs/{job_id}/csv` | Bearer, operator | `200` the finished search's CSV |
+| `DELETE /v1/leads/jobs/{job_id}` | Bearer, operator | `204` the search is stopped (if running) and deleted with its CSV |
 
 ### POST /v1/build
 
@@ -483,24 +488,127 @@ https://build.example.com/preview/<token>/index.html
   instead (open it in a new tab: the live site has its own rules for frames).
 - `GET /v1/chats/{chat_id}` returns a fresh preview link for the current draft as `draft`.
 
+## Lead searches
+
+Finds small businesses in OpenStreetMap, by default those without a website, as sales leads. **Operator-only:**
+these routes exist only while `AGENT_LEADS_ENABLED=true`, and only for the AgenTack accounts listed in
+`AGENT_LEADS_OPERATORS`. Everyone else, and everyone while the feature is off, gets `404 not_found`
+(also for a bad body), so the routes don't show that they exist.
+
+A search runs in the background for up to `AGENT_LEADS_MAX_SECONDS` (default 900), much longer than
+Cloudflare allows a request to stay open, so nothing streams: start it, then poll its status.
+
+### Start
+
+`POST /v1/leads/jobs` with `{"request": "barbershops in Austin without a website"}` (3 to 500
+characters, no other fields) answers `202`:
+
+```json
+{"job_id": "...", "status": "queued", "status_url": "https://build.example.com/v1/leads/jobs/..."}
+```
+
+Limits, checked before it starts: one search at a time (`AGENT_LEADS_MAX_CONCURRENT`; otherwise `503 busy`
+with `Retry-After: 60`); `AGENT_LEADS_JOBS_PER_DAY` per account per UTC day (`429 rate_limited`); and the
+lead finder's own daily LLM budget, `AGENT_LEADS_DAILY_LLM_CALLS` (`503 busy`), separate from the builds'
+budget. The service restarting: `503 busy`.
+
+### What happens
+
+1. **understanding**: one model call turns the request into a place (the words as written in the
+   request), categories from a fixed list (`agent/leads/categories.py`) and a website filter. Anything it
+   can't express is listed in `ignored`, never searched.
+2. **locating**: the place is looked up with OpenStreetMap's geocoder (Nominatim), at most once per
+   second. A place larger than `LEADS_MAX_AREA_KM` (default 60 km) is refused; a small one (a ZIP code,
+   an address) is searched within `LEADS_RADIUS_KM` (default 5 km).
+3. **searching_osm**: one Overpass query for every named business of those categories there. Busy servers
+   are retried with backoff, then the next mirror.
+4. **checking_websites** (only with `LEADS_CHECK_WEBSITES=true`): up to `LEADS_MAX_WEBSITE_CHECKS`
+   websites from OpenStreetMap are requested once each, under the URL rules below.
+5. **writing**: the CSV.
+
+Every row comes from OpenStreetMap; the model never adds a business or a detail.
+
+### Status
+
+`GET /v1/leads/jobs/{job_id}` (`Cache-Control: no-store`):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `job_id` | string | |
+| `status` | string | `queued`, `running`, `done` or `failed` |
+| `stage` | string or null | while running: one of the stages above |
+| `created_at`, `finished_at` | time or null | |
+| `expires_at` | time or null | when the search and its CSV are deleted (`AGENT_LEADS_RETENTION_HOURS`, default 24, after it finished) |
+| `searched` | string or null | how the request was understood, e.g. `Searched: hairdresser/barber in Austin, Travis County, Texas, United States · no website · OpenStreetMap` |
+| `ignored` | list of strings | parts of the request that were not searched |
+| `notes` | list of strings | e.g. several places matched, more matches than the row limit |
+| `counts` | object | `osm_elements`, `rows`, `websites_checked` once known |
+| `error` | object or null | `{"code", "message"}` when `failed` |
+| `csv_url` | string or null | once `done` |
+
+`GET /v1/leads/jobs` returns `{"jobs": [...]}`, the same objects, newest first.
+
+### Failure codes
+
+`error.code` is one of: `not_understood` (no category on the list fits), `no_place` (the request names no
+place), `place_not_found`, `area_too_large`, `geocode_unavailable`, `osm_unavailable` (no Overpass server
+answered in time), `too_long` (over `AGENT_LEADS_MAX_SECONDS`), `shutdown` (the service stopped mid-search),
+`internal_error`, or the model's: `quota_exhausted`, `llm_timeout`, `llm_unreachable`,
+`llm_invalid_output`, `llm_http_<status>`.
+
+### The CSV
+
+`GET /v1/leads/jobs/{job_id}/csv`: `text/csv; charset=utf-8`, `Content-Disposition: attachment`,
+`Cache-Control: no-store`. Before it is done, or for a failed search: `409 not_ready`. UTF-8 with a byte
+order mark, CRLF line endings, one header row:
+
+| Column | Content |
+| --- | --- |
+| `name` | the business's name in OpenStreetMap |
+| `category` | the category's label, e.g. `hairdresser/barber` |
+| `source` | `OpenStreetMap` |
+| `link` | its page on OpenStreetMap's website: `/node/<id>`, `/way/<id>` or `/relation/<id>` there |
+| `address_or_area` | from its `addr:*` tags; empty if it has none |
+| `phone`, `email` | from its tags, only when OpenStreetMap has them |
+| `website_status` | `none_in_osm` (no website tag in OpenStreetMap: not proof that it has no website, as OpenStreetMap's coverage of small businesses is patchy), `link_in_bio_only` (only a social profile tag), `has_site` |
+| `website` | the website, or the social profile for `link_in_bio_only` |
+| `website_check` | `reachable`, `broken` (404, 410, 5xx), `unreachable` or `refused` (not allowed by the URL rules); empty if not checked |
+| `opening_hours` | OpenStreetMap's `opening_hours` value, as written there |
+| `attribution` | `© OpenStreetMap contributors, ODbL 1.0` |
+
+Cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return get a leading `'`, so nothing runs as a
+formula (a phone number like `+1 512 ...` shows as `'+1 512 ...`). Lists and objects are JSON.
+
+Data from OpenStreetMap is © OpenStreetMap contributors under the Open Database License: keep the
+attribution with it, and sharing the data outside the company has share-alike terms.
+
+### URL rules
+
+A URL from a request or from data (in v1: a website tag) is fetched only if it is http or https on port
+80 or 443, with no user or password, and every address its host resolves to is public (no loopback,
+private, link-local such as 169.254.169.254, shared, multicast or reserved address, also inside IPv6). The
+connection goes to the address that was checked; every redirect (at most 3) is checked again; a response
+is cut off after 256 KiB and 10 seconds in all.
+
 ## Errors
 
-Before the stream starts:
+Before the stream starts (and for the lead search routes):
 
 | Status | Code | When |
 | --- | --- | --- |
 | 401 | `unauthorized` | No credential, one over 512 characters, or AgenTack says it is invalid or expired (`WWW-Authenticate: Bearer`). |
 | 403 | `guest_builds_off` | A guest (trial) credential while guest builds are off. |
 | 403 | `forbidden` | `GET /preview/...` outside a frame. |
-| 404 | `not_found` | Unknown chat, another account's chat, or a preview token that is invalid, expired, for another round, or deleted. |
+| 404 | `not_found` | Unknown chat, another account's chat, or a preview token that is invalid, expired, for another round, or deleted. Every lead search route for anyone but an operator, or while the lead finder is off; another operator's lead search. |
 | 409 | `build_running` | This chat already has a build running. |
 | 409 | `not_waiting` | `answers` for a chat that isn't waiting for answers. |
+| 409 | `not_ready` | The CSV of a lead search that is still running or failed. |
 | 413 | `payload_too_large` | The request body is over 8 MiB. |
 | 422 | `validation_error` | A bad body (fields, lengths, `answers`), or a bad `limit` / `cursor`. |
 | 422 | `image_invalid` | An image that isn't PNG, JPEG or WebP by its bytes, isn't valid base64, or is over 40 megapixels. |
 | 422 | `image_too_large` | The images can't be made small enough for the account's limits. |
-| 429 | `rate_limited` | The account's or IP's build allowance or plan limit; `Retry-After` (seconds) for daily limits. |
+| 429 | `rate_limited` | The account's or IP's build allowance or plan limit, or the daily lead searches; `Retry-After` (seconds) for daily limits. |
 | 502 | `agentack_unavailable` | AgenTack couldn't be reached to check the credential, or returned no account id. |
-| 503 | `busy` | The service runs its maximum number of builds, is restarting, or spent its daily LLM budget (`Retry-After`). |
+| 503 | `busy` | The service runs its maximum number of builds (or lead searches), is restarting, or spent its daily LLM budget (or the lead finder's) (`Retry-After`). |
 
 Inside the stream, problems arrive as `refused` or `failed` (see "Events").

@@ -122,3 +122,22 @@ def _check_budget(store: Store, settings, kind: str, now: float) -> None:
 
 def count_llm_call(store: Store, now: float) -> None:
     store.increment(utc_day(now), "llm_calls", "global")
+
+
+def admit_lead_job(store: Store, settings, *, owner_hash: str, now: float) -> None:
+    """A lead search may start: under the account's daily cap and the lead finder's own LLM budget
+    (separate from the builds' AGENT_DAILY_LLM_CALLS, so lead searches never take build capacity).
+    Raise LimitExceeded, or count one job."""
+    day, retry = utc_day(now), seconds_to_midnight(now)
+    with _lock:
+        if store.usage(day, "lead_job", owner_hash) >= settings.agent_leads_jobs_per_day:
+            raise LimitExceeded(
+                429, "rate_limited", f"You have started {settings.agent_leads_jobs_per_day} lead searches today.", retry
+            )
+        if store.usage(day, "lead_llm_calls", "global") >= settings.agent_leads_daily_llm_calls:
+            raise LimitExceeded(503, "busy", "The lead finder has used its capacity for today. Try again tomorrow.", retry)
+        store.increment(day, "lead_job", owner_hash)
+
+
+def count_lead_llm_call(store: Store, now: float) -> None:
+    store.increment(utc_day(now), "lead_llm_calls", "global")

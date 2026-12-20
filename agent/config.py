@@ -1,5 +1,6 @@
 """Settings from environment variables (and an optional local .env file)."""
 
+import re
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -29,6 +30,18 @@ POSITIVE_INTS = (
     "llm_planner_max_tokens",
     "llm_builder_max_tokens",
     "llm_reviewer_max_tokens",
+)
+LEADS_POSITIVE_INTS = (
+    "agent_leads_max_concurrent",
+    "agent_leads_max_seconds",
+    "agent_leads_retention_hours",
+    "agent_leads_jobs_per_day",
+    "agent_leads_daily_llm_calls",
+    "leads_max_rows",
+    "leads_radius_km",
+    "leads_max_area_km",
+    "leads_max_website_checks",
+    "llm_leads_max_tokens",
 )
 Provider = Literal["openai", "bedrock"]
 Effort = Literal["", "low", "medium", "high"]
@@ -116,6 +129,60 @@ class Settings(BaseSettings):
     # Stock photos for new sites whose person sent none: Pixabay first, else Pexels. Both empty = none.
     pixabay_api_key: SecretStr = SecretStr("")
     pexels_api_key: SecretStr = SecretStr("")
+
+    # Lead finder (agent/leads/). Off by default; when on, only the listed AgenTack accounts may use it.
+    agent_leads_enabled: bool = False
+    agent_leads_operators: str = ""  # comma-separated AgenTack account ids
+    agent_leads_max_concurrent: int = 1
+    agent_leads_max_seconds: int = 900
+    agent_leads_retention_hours: int = 24
+    agent_leads_jobs_per_day: int = 20  # per account, per UTC day
+    agent_leads_daily_llm_calls: int = 100  # global, its own budget (not AGENT_DAILY_LLM_CALLS)
+    leads_max_rows: int = 500
+    leads_radius_km: int = 5
+    leads_max_area_km: int = 60
+    leads_user_agent: str = ""
+    leads_nominatim_url: str = ""
+    leads_overpass_urls: str = ""  # comma-separated, the first is the main server
+    leads_check_websites: bool = False
+    leads_max_website_checks: int = 50
+    # The lead finder's model: Amazon Bedrock only, through an optional role of its own.
+    llm_model_leads: str = ""
+    llm_leads_role_arn: str = ""
+    llm_leads_max_tokens: int = 4000
+
+    def leads_operator_ids(self) -> list[str]:
+        return [x.strip() for x in self.agent_leads_operators.split(",") if x.strip()]
+
+    def leads_overpass_list(self) -> list[str]:
+        return [x.strip() for x in self.leads_overpass_urls.split(",") if x.strip()]
+
+    def leads_problems(self) -> list[str]:
+        """Why the lead finder can't run with these settings (only checked when it is enabled)."""
+        problems = []
+        if not self.leads_operator_ids():
+            problems.append("AGENT_LEADS_OPERATORS is empty; list the AgenTack account ids that may search for leads")
+        ua = self.leads_user_agent.strip()
+        if len(ua) < 10 or not ua.isprintable():
+            problems.append(
+                "LEADS_USER_AGENT is missing; Nominatim's and Overpass's policies want one that names the app and a contact"
+            )
+        if not _is_endpoint(self.leads_nominatim_url.strip()):
+            problems.append("LEADS_NOMINATIM_URL must be an http(s) URL without user, query or fragment")
+        overpass = self.leads_overpass_list()
+        if not overpass or not all(_is_endpoint(u) for u in overpass):
+            problems.append("LEADS_OVERPASS_URLS must be one or more http(s) URLs, comma-separated")
+        if not self.llm_model_leads.strip():
+            problems.append("LLM_MODEL_LEADS is missing (a Bedrock model or inference-profile ID)")
+        if not self.bedrock_region():
+            problems.append("LLM_BEDROCK_REGION (or AWS_REGION) is missing; the lead finder's model is on Amazon Bedrock")
+        arn = self.llm_leads_role_arn.strip()
+        if arn and not re.fullmatch(r"arn:aws[\w-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}", arn):
+            problems.append("LLM_LEADS_ROLE_ARN must be an IAM role ARN (arn:aws:iam::<account>:role/<name>)")
+        for name in LEADS_POSITIVE_INTS:
+            if getattr(self, name) < 1:
+                problems.append(f"{name.upper()} must be a positive whole number")
+        return problems
 
     def llm_endpoint(self, role: str) -> tuple[str, str]:
         """(base_url, api_key) for one agent: its override if set, else the shared one."""
@@ -218,7 +285,19 @@ class Settings(BaseSettings):
                 "AGENT_ALLOWED_ORIGIN must be one origin, scheme://host[:port] with no path or trailing slash,"
                 " https unless localhost (e.g. https://www.example.com)"
             )
+        if self.agent_leads_enabled:
+            problems += self.leads_problems()
         return list(dict.fromkeys(problems))
+
+
+def _is_endpoint(value: str) -> bool:
+    """An operator-configured endpoint: checked once here, not on every request (agent/leads/netguard.py
+    is for URLs from requests and data)."""
+    url = urlparse(value)
+    return (
+        url.scheme in ("http", "https") and bool(url.hostname) and not url.username and not url.password
+        and not url.query and not url.fragment
+    )
 
 
 def _is_origin(value: str) -> bool:

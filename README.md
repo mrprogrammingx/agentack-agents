@@ -53,6 +53,26 @@ A follow-up that only asks for a new name ("call it sweet-lisbon", "rename it to
   build allowance is counted when the request arrives and the plan limits don't apply. Chats already
   waiting for answers can still be answered.
 
+### Lead finder (operator-only)
+
+A second, separate feature: finds small businesses without a website in OpenStreetMap, as sales leads, and
+returns them as a CSV. Off unless `AGENT_LEADS_ENABLED=true`, and then only for the AgenTack accounts in
+`AGENT_LEADS_OPERATORS`; everyone else gets `404`. Routes, status, CSV columns and failure codes:
+[docs/API.md](docs/API.md), "Lead searches".
+
+```
+"barbershops in Austin without a website"
+  → understand: one model call (Bedrock, its own IAM role) → place words, categories from a fixed list,
+                website filter; anything else is listed as ignored. The place must be in the request.
+  → locate:     Nominatim (≤ 1 request/s, our User-Agent, cached in memory)
+  → search:     one Overpass query from the category list (busy: backoff, then the next mirror)
+  → [check websites, optional: the URL guard, agent/leads/netguard.py]
+  → CSV:        formula-safe cells, JSON for nested values, BOM, OpenStreetMap attribution per row
+```
+
+A search runs in a background thread (one at a time by default) and is polled, so Cloudflare's 100 s
+limit never applies. Every row comes from OpenStreetMap; the model never adds a business or a detail.
+
 Events (all of them, with every field and limit, are in [docs/API.md](docs/API.md)): `chat`, `questions`,
 `planning`, `plan`, `building`, `file`, `preview`, `checking`, `checks`, `reviewing`, `review`, `fixing`,
 `summary`, `published`, `renamed`, `refused`, `failed`.
@@ -84,7 +104,10 @@ agent/
   service.py      FastAPI service: POST /v1/build (SSE), GET /v1/chats, GET /v1/chats/{id},
                   GET /preview/{token}/{path}, GET /healthz
   store.py        SQLite: chats, drafts and usage counters (schema version in PRAGMA user_version)
-  limits.py       per-account, per-IP and global LLM-call limits
+  limits.py       per-account, per-IP and global LLM-call limits (and the lead finder's own)
+  leads/          the lead finder: categories.py (fixed list + OSM tags), understand.py (the model call),
+                  geocode.py (Nominatim), overpass.py (query, mirrors, rows), csvout.py, netguard.py
+                  (safe fetching of URLs from requests and data), jobs.py (background jobs)
 tests/            FakeLLM + FakeAgenTack (httpx MockTransport); no network calls
 ```
 
@@ -143,7 +166,14 @@ Any agent can run on Amazon Bedrock instead: set `LLM_PROVIDER=bedrock` (or one 
   seconds; still throttled, or a service quota hit, is `quota_exhausted` (and the Builder switches to its
   fallback, if there is one).
 
-The service settings (`AGENT_*`) are listed with their defaults in `.env.example`.
+- **The lead finder's model** (`LLM_MODEL_LEADS`, e.g. `eu.anthropic.claude-haiku-4-5-20251001-v1:0`) is
+  always on Bedrock, in `LLM_BEDROCK_REGION`. With `LLM_LEADS_ROLE_ARN` set, it calls Bedrock as that IAM
+  role (session name `leads`), assumed with the default chain's credentials (the instance role) and
+  refreshed before it expires, so it can be limited to the one model. Only `bedrock:InvokeModel` is needed
+  (no streaming). A refused AssumeRole fails the search with `llm_http_403`. Setup: deploy/RUNBOOK.md,
+  section 11.
+
+The service settings (`AGENT_*`, `LEADS_*`) are listed with their defaults in `.env.example`.
 
 ## Usage
 
@@ -241,7 +271,7 @@ AgenTack's `/build` page, on AgenTack's product origin, calls this service from 
 
 - `AGENT_ALLOWED_ORIGIN` is AgenTack's product origin (e.g. `https://www.example.com`): exactly one origin,
   `https` (or `http://localhost` for local work), no path or trailing slash; the service refuses to start
-  otherwise. CORS then allows `GET` and `POST` with `Authorization` and `Content-Type` (the preflight of
+  otherwise. CORS then allows `GET`, `POST` and `DELETE` (the lead search routes) with `Authorization` and `Content-Type` (the preflight of
   `POST /v1/build`), exposes `Retry-After`, sends `Vary: Origin`, and never allows credentials (cookies):
   the page sends its token as a Bearer header. Errors carry the CORS headers too, so the page can read them.
   Empty: no CORS at all.
@@ -281,6 +311,10 @@ curl -s 127.0.0.1:8100/healthz
 The step-by-step server setup (deploy key, `.env`, network, checks, the tunnel route, updates, logs, backup,
 stop) is in [deploy/RUNBOOK.md](deploy/RUNBOOK.md).
 
+- **Instance metadata.** On EC2 with an instance role, this container is the only one on the host that may
+  reach the metadata service: it leaves through its own network (`AGENT_EGRESS_SUBNET`, its default
+  route), and `deploy/imds-guard.sh` drops metadata traffic from every other subnet (deploy/RUNBOOK.md, 11a).
+
 ## Data
 
 Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
@@ -300,14 +334,23 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
   (never the request or anything about the person); the photos are cleaned and saved in the site the same way.
 - **Usage counters:** builds per account hash, builds per IP hash (HMAC-SHA256 with `AGENT_IP_HASH_SALT`),
   plans (first messages of new chats) per account and per IP hash, and LLM calls per UTC day. Daily counters are deleted after two days. Guest lifetime counters are kept.
+- **Lead searches:** an account hash, the status, how the request was understood (the "Searched: ..." line
+  and the ignored parts) and, once done, the CSV (gzip). Never the request itself; nothing in between
+  (geocoder and Overpass answers stay in memory). Deleted `AGENT_LEADS_RETENTION_HOURS` (default 24) after
+  the search finished, or at once with `DELETE`. The CSV can hold businesses' phone numbers and emails as
+  OpenStreetMap has them; that is personal data when the business is one person, so keep downloads only as
+  long as needed. Only the place words go to Nominatim and only category tags and the area go to Overpass;
+  both get `LEADS_USER_AGENT`. The request goes to the lead finder's model on Bedrock.
 - **Retention:** chats not updated for `AGENT_CHAT_RETENTION_DAYS` (default 30) days are deleted, at startup
-  and then every hour.
+  and then every hour; finished lead searches after `AGENT_LEADS_RETENTION_HOURS`.
 - **Schema version 1 (Milestone 4):** opening a Milestone 3 database deletes its chats and per-key build
   counters once, and renames `key_hash` to `owner_hash` (log line `store.migrated version=1
   chats_deleted=N`). A key hash can't be turned into an account hash without the key, and those chats were
   operators' test chats from the internal-only service. IP and LLM-call counters are kept.
 - **Schema version 2 (Milestone 5):** adds `pending` and `made_up` to chats and the `drafts` table (log line
   `store.migrated version=2`). Nothing is deleted.
+- **Schema version 3 (lead finder):** adds the `lead_jobs` table (log line `store.migrated version=3`).
+  Nothing is deleted.
 
 The person's messages and the site's files are sent to the configured LLM provider(s). **A free LLM tier may
 let the provider use prompts to improve its products.** So keep guest builds off (`AGENT_GUEST_BUILDS=false`)
@@ -321,5 +364,6 @@ uv run pytest
 
 ## Logging
 
-Only stage names, timings, token counts, error codes and chat ids are logged. Never API keys, browser tokens,
+Only stage names, timings, token counts, error codes, chat ids and lead job ids (with row counts) are logged;
+never a lead request, place, business name or contact detail. Never API keys, browser tokens,
 key or account hashes, account ids, IPs, prompts, messages, answers, images or generated files. In the CLI, `-v` turns on INFO logs.
