@@ -90,6 +90,22 @@ def admit_build(
             store.increment(day, "ip", ip_hash)
 
 
+def refund_build(store: Store, *, kind: str, owner_hash: str, ip_hash: str, follow_up: bool, now: float) -> None:
+    """Give back what `admit_build` counted (same `now`) for a build that AI credits then refused."""
+    day = utc_day(now)
+    with _lock:
+        store.increment("all" if kind == TRIAL else day, "follow_up" if follow_up else "new_site", owner_hash, -1)
+        store.increment(day, "ip", ip_hash, -1)
+
+
+def refund_plan(store: Store, *, owner_hash: str, ip_hash: str, now: float) -> None:
+    """Give back what `admit_plan` counted (same `now`) for a plan that AI credits then refused."""
+    day = utc_day(now)
+    with _lock:
+        store.increment(day, "plan", owner_hash, -1)
+        store.increment(day, "plan_ip", ip_hash, -1)
+
+
 def admit_plan(store: Store, settings, *, kind: str, owner_hash: str, ip_hash: str, now: float) -> None:
     """The first message of a new chat runs the Planner, which may only ask questions and stop.
 

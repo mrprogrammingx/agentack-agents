@@ -131,6 +131,7 @@ def test_error_codes_are_documented():
     codes = set(re.findall(r'(?:ApiError|LimitExceeded)\(\s*\d{3},\s*"(\w+)"', source))
     codes |= set(re.findall(r'ImageError\("(\w+)"', source))
     codes |= {"payload_too_large", "validation_error"}
+    codes |= {"no_credits", "too_many_failures", "daily_cap"}  # AgenTack's credits answers, passed on as they are
     table = section(DOC, "Errors")
     documented = set(re.findall(r"^\| \d{3} \| `(\w+)` \|", table, flags=re.M))
     assert codes <= documented, codes - documented

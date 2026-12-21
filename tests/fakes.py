@@ -243,3 +243,48 @@ def issue(detail: str, category: str = "request", path: str = "index.html") -> d
 
 
 __all__ = ["FakeLLM", "FakeAgenTack", "MasterPlan", "SiteFiles", "Review"]
+
+
+CREDITS_SECRET = "credits-secret-0123456789abcdef-0123456789abcdef"
+CREDITS_URL = "http://credits.internal:8002"
+
+
+class FakeCredits:
+    """AgenTack's internal credits app behind httpx.MockTransport. `reserve_replies` / `settle_replies` are
+    queues of scripted answers (an httpx.Response, or an exception to raise); empty = allow / accept."""
+
+    def __init__(self):
+        self.requests: list[tuple[str, dict, dict]] = []  # (path, JSON body, headers)
+        self.reserve_replies: list = []
+        self.settle_replies: list = []
+        self._lock = threading.Lock()
+
+    def refuse(self, status: int, code: str, message: str = "Not now.", headers: dict | None = None) -> None:
+        self.reserve_replies.append(httpx.Response(status, json={"error": {"code": code, "message": message}}, headers=headers))
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handler)
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        with self._lock:
+            body = json.loads(request.content) if request.content else {}
+            self.requests.append((request.url.path, body, dict(request.headers)))
+            if request.headers.get("authorization") != f"Bearer {CREDITS_SECRET}":
+                return httpx.Response(401, json={"error": {"code": "unauthorized", "message": "no"}})
+            replies = self.reserve_replies if request.url.path.endswith("/reserve") else self.settle_replies
+            if replies:
+                reply = replies.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+            if request.url.path.endswith("/reserve"):
+                return httpx.Response(200, json={"allowed": True, "enforced": True, "credits": 5})
+            return httpx.Response(200, json={"status": "ok"})
+
+    @property
+    def reserves(self) -> list[dict]:
+        return [b for p, b, _ in self.requests if p.endswith("/reserve")]
+
+    @property
+    def settles(self) -> list[dict]:
+        return [b for p, b, _ in self.requests if p.endswith("/settle")]

@@ -185,7 +185,11 @@ All are checked before any LLM call and answered as errors before the stream sta
   build allowance covers every Planner call.
 - **Global**: every LLM call (the questions call included) counts toward the service's daily budget;
   when it is spent, `503 busy`.
-- A rename-only message makes no LLM call and counts toward nothing.
+- **AI credits** (only when `AGENT_CREDITS_URL` and `AGENT_CREDITS_SECRET` are set, see "AI credits"):
+  a build, an edit and an answered set of questions each reserve credits with AgenTack before their
+  first model call. Refused: `402 no_credits`, `429 too_many_failures` or `503 daily_cap`; no answer from
+  AgenTack: `503 credits_unavailable`.
+- A rename-only message makes no LLM call and counts toward nothing (it reserves no credits either).
 
 ### GET /v1/chats
 
@@ -482,6 +486,51 @@ dearest first. `account` is this service's hash of the account id, not the id: t
 `cost_usd` is an estimate from list prices; builds in `unpriced_builds` used a model without a price and
 are partly or wholly missing from it.
 
+## AI credits
+
+Off unless **both** `AGENT_CREDITS_URL` and `AGENT_CREDITS_SECRET` are set (one without the other, or a
+URL that is not an internal address, stops the service from starting). Off: no calls to AgenTack and no
+change in behaviour. On, AgenTack keeps the balances; this service asks it before a run calls a model and
+tells it how the run ended. Nothing the browser sends reaches these calls.
+
+| Setting | Value |
+| --- | --- |
+| `AGENT_CREDITS_URL` | AgenTack's internal app on the Docker network, e.g. `http://api:8002` (this container must share that network; never a public address). An `http(s)` origin without path, user or query; a public IP address is refused. |
+| `AGENT_CREDITS_SECRET` | The Bearer for it: the same value as AgenTack's `AGENTACK_CREDITS_SECRET`, at least 32 characters. Never logged. |
+
+**Reserve.** `POST /v1/build` reserves once per run, after the credential and this service's own limits
+(`rate_limited`, `busy`) and before the chat is saved or any model call (the Planner's questions call
+included): `POST {AGENT_CREDITS_URL}/internal/v1/credits/reserve` with
+`{"account_id", "request_id", "action"}`. `account_id` is the one `GET /v1/account` returned for the
+caller's credential; `request_id` is a new random 32-character id for each run; `action` is `"edit"` when the
+chat already has a published site, else `"build"`. Answering questions is a new run with a new reservation.
+A rename-only message makes no model call and reserves nothing. The calls have a 5 second timeout, are
+never redirected and carry `Authorization: Bearer <secret>`.
+
+| AgenTack answers | The build route answers |
+| --- | --- |
+| `200 {"allowed": true}` | the stream starts |
+| `402 no_credits`, `429 too_many_failures`, `503 daily_cap` | the same status, code and message (and `Retry-After` when AgenTack sends one), no stream, no model call, nothing saved; the build allowance counted for the attempt is given back |
+| `404 unknown_account` | `401 unauthorized` |
+| anything else: a timeout, a connection error, `401`, `5xx`, a redirect, a refusal whose code doesn't fit its status, `200` without `allowed: true`, a body that isn't JSON | `503 credits_unavailable` (`Retry-After: 60`): no build without an answer |
+
+**Settle.** Every reservation is settled once, when the run ends, even if the browser left:
+`POST {AGENT_CREDITS_URL}/internal/v1/credits/settle` with `{"request_id", "outcome", "cost_usd"}`.
+
+| How the run ended | `outcome` |
+| --- | --- |
+| a new site or a change was published (`published`) | `charged` |
+| the stream ended with `questions` (or a rename only) | `questions` (nothing is charged) |
+| `refused` or `failed`, a crash, a request that failed after reserving | `failed` |
+| cut short by shutdown, or the run's thread was stopped | `cancelled` |
+
+`cost_usd` is the run's model cost in US dollars, from the same token counts and list prices as "Usage
+totals", for every outcome: `0` when no model was called, left out when a model has no price (and for a
+run cut short by shutdown). A settlement that can't be sent is kept in the database and retried with
+backoff (30 s, doubling to 10 min), also after a restart, for up to an hour; a `400`, `404`, `409`, `410` or
+`422` answer is not retried. AgenTack gives an unsettled reservation back after 15 minutes, so a delivery
+that is never reported is free.
+
 ## Draft previews
 
 After each build round the service keeps that round's files as the chat's **draft** and sends
@@ -644,6 +693,7 @@ Before the stream starts (and for the lead search routes):
 | Status | Code | When |
 | --- | --- | --- |
 | 401 | `unauthorized` | No credential, one over 512 characters, or AgenTack says it is invalid or expired (`WWW-Authenticate: Bearer`). |
+| 402 | `no_credits` | AI credits are on and AgenTack says the account has none (see "AI credits"). |
 | 403 | `guest_builds_off` | A guest (trial) credential while guest builds are off. |
 | 403 | `forbidden` | `GET /preview/...` outside a frame. |
 | 404 | `not_found` | Unknown chat, another account's chat, or a preview token that is invalid, expired, for another round, or deleted. Every lead search route for anyone but an operator, or while the lead finder is off; another operator's lead search. |
@@ -655,7 +705,10 @@ Before the stream starts (and for the lead search routes):
 | 422 | `image_invalid` | An image that isn't PNG, JPEG or WebP by its bytes, isn't valid base64, or is over 40 megapixels. |
 | 422 | `image_too_large` | The images can't be made small enough for the account's limits. |
 | 429 | `rate_limited` | The account's or IP's build allowance or plan limit, or the daily lead searches; `Retry-After` (seconds) for daily limits. |
+| 429 | `too_many_failures` | AI credits are on and AgenTack refuses the account for now because of too many failed runs. |
 | 502 | `agentack_unavailable` | AgenTack couldn't be reached to check the credential, or returned no account id. |
+| 503 | `daily_cap` | AI credits are on and AgenTack's daily cap for credits is reached. |
+| 503 | `credits_unavailable` | AI credits are on and AgenTack's credits app gave no usable answer; nothing was built (`Retry-After`). |
 | 503 | `busy` | The service runs its maximum number of builds (or lead searches), is restarting, or spent its daily LLM budget (or the lead finder's) (`Retry-After`). |
 
 Inside the stream, problems arrive as `refused` or `failed` (see "Events").

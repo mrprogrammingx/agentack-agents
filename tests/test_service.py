@@ -17,7 +17,19 @@ from agent.llm import QuotaExhausted
 from agent.pipeline import LLMs
 from agent.schemas import MasterPlan, Review, SafetyCheck, SiteFiles
 from agent.service import DB_FILE, create_app
-from tests.fakes import OTHER_KEY, TEST_KEY, TEST_TOKEN, FakeAgenTack, FakeLLM, guest_site, plan, review, site
+from tests.fakes import (
+    CREDITS_SECRET,
+    CREDITS_URL,
+    OTHER_KEY,
+    TEST_KEY,
+    TEST_TOKEN,
+    FakeAgenTack,
+    FakeLLM,
+    guest_site,
+    plan,
+    review,
+    site,
+)
 
 AUTH = {"Authorization": f"Bearer {TEST_KEY}"}
 OTHER = {"Authorization": f"Bearer {OTHER_KEY}"}
@@ -33,7 +45,7 @@ class Clock:
 
 
 class Env:
-    def __init__(self, tmp_path: Path, keys=None, accounts=None, **overrides):
+    def __init__(self, tmp_path: Path, keys=None, accounts=None, credits=None, **overrides):
         values = dict(
             agent_data_dir=str(tmp_path),
             agent_hash_secret="test-hash-secret",
@@ -44,6 +56,8 @@ class Env:
             llm_model_builder="m-build",
             llm_model_reviewer="m-review",
         )
+        if credits is not None:  # a FakeCredits: AI credits on
+            values.update(agent_credits_url=CREDITS_URL, agent_credits_secret=CREDITS_SECRET)
         values.update(overrides)
         self.settings = Settings(_env_file=None, **values)
         self.llm = FakeLLM()
@@ -54,6 +68,7 @@ class Env:
             llms=LLMs(self.llm, self.llm, self.llm),
             agentack_transport=self.agentack.transport(),
             clock=self.clock,
+            credits_transport=credits.transport() if credits is not None else None,
         )
         self.client = TestClient(self.app)
         self.db_path = tmp_path / DB_FILE
