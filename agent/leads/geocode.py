@@ -41,6 +41,7 @@ class Place:
     west: float
     east: float
     others: int = 0  # how many other places matched (the first is used)
+    country: str = ""  # ISO 3166-1 alpha-2, upper case: for reading phone numbers written without one
 
     def area_id(self) -> int | None:
         """The Overpass area of a relation (a city, a district); None for nodes and ways."""
@@ -109,7 +110,7 @@ class Geocoder:
         started = time.monotonic()
         try:
             resp = self._http.get(
-                f"{self._base}/search", params={"q": place, "format": "jsonv2", "limit": 3, "addressdetails": 0}
+                f"{self._base}/search", params={"q": place, "format": "jsonv2", "limit": 3, "addressdetails": 1}
             )
         except httpx.HTTPError as exc:
             log.warning("leads.geocode_error kind=%s", type(exc).__name__)
@@ -126,6 +127,12 @@ class Geocoder:
         return data
 
 
+def _country(item: dict) -> str:
+    address = item.get("address")
+    code = str(address.get("country_code") or "") if isinstance(address, dict) else ""
+    return code.upper() if len(code) == 2 and code.isalpha() else ""
+
+
 def _first(data: list) -> Place | None:
     for i, item in enumerate(data):
         try:
@@ -138,6 +145,7 @@ def _first(data: list) -> Place | None:
                 lon=float(item["lon"]),
                 south=south, north=north, west=west, east=east,
                 others=len(data) - i - 1,
+                country=_country(item),
             )
         except (KeyError, TypeError, ValueError):
             continue

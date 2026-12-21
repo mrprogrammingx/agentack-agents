@@ -51,7 +51,7 @@ Rules:
 - "place": copy the place words exactly as the request writes them (for example "Austin", "78704",
   "Congress Ave, Austin"). Never add a state, country or anything the request does not say. Empty if
   the request names no place.
-- "categories": the ids that match the kinds of business asked for. Never guess a category the request
+- "categories": the ids that match the kinds of business asked for, by label or one of its other words. Never guess a category the request
   does not ask for. If none fits, return an empty list.
 - "website_filter": "no_site" when the request asks for businesses without a website (or says nothing
   about websites); "link_in_bio_only" for businesses that only have a social profile; "has_site" for
@@ -97,7 +97,10 @@ def understand(llm, model: str, request: str) -> Understood:
         elif category not in chosen:
             chosen.append(category)
     if not chosen:
-        raise LeadError("not_understood", "No kind of business on the list matches the request.")
+        raise LeadError(
+            "not_understood",
+            "No kind of business on the list matches the request. See the supported categories: GET /v1/leads/categories.",
+        )
     place = " ".join(output.place.split())[:120]
     request_words = set(_words(request))
     if not place or not _words(place) or not set(_words(place)) <= request_words:

@@ -243,6 +243,8 @@ def test_rows_from_osm_without_websites():
         "link": "https://www.openstreetmap.org/node/1", "address_or_area": "12 Congress Ave, Austin 78701",
         "phone": "+1 512 555 0101", "email": "", "website_status": "none_in_osm", "website": "", "website_check": "",
         "opening_hours": "Tu-Sa 09:00-18:00", "attribution": overpass.ATTRIBUTION,
+        "phone_e164": "+15125550101", "mobile": "", "whatsapp": "", "facebook": "", "instagram": "",
+        "contact_score": 1, "contact_source": "osm",
     }
     assert rows[1]["website_status"] == "link_in_bio_only" and rows[1]["website"] == "https://instagram.com/fadelab"
     assert rows[0]["link"] == "https://www.openstreetmap.org/way/2"
@@ -251,7 +253,7 @@ def test_rows_from_osm_without_websites():
 @pytest.mark.parametrize(
     "website_filter, names",
     [
-        ("any", ["=HYPERLINK(\"x\")", "Fade Lab", "Has Site Barbers", "Sharp Cuts"]),
+        ("any", ["=HYPERLINK(\"x\")", "Fade Lab", "Sharp Cuts", "Has Site Barbers"]),
         ("has_site", ["Has Site Barbers"]),
         ("link_in_bio_only", ["Fade Lab"]),
     ],
@@ -283,3 +285,64 @@ def test_csv_has_a_bom_crlf_fixed_columns_and_json_for_nested_values():
     assert row["name"] == "Café Ñ" and row["phone"] == "'+1 512" and row["website"] == '["=a","b"]'
     assert csvout.cell({"a": 1}) == '{"a":1}' and csvout.cell(None) == "" and csvout.cell(3) == "3"
     assert csvout.cell('["x"]') == '["x"]'
+
+
+# ---- contacts and categories --------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "raw, country, expected",
+    [
+        ("(201) 555-0123", "US", "+12015550123"),
+        ("+44 161 496 0000", "", "+441614960000"),
+        ("0161 496 0000", "GB", "+441614960000"),
+        ("0161 496 0000", "", ""),  # no country to read a national number with
+        ("call us; +1 201-555-0123", "US", "+12015550123"),
+        ("12", "US", ""),
+    ],
+)
+def test_e164(raw, country, expected):
+    assert overpass.e164(raw, country) == expected
+
+
+def test_every_contact_tag_is_surfaced_scored_and_sorted_first():
+    elements = [
+        element(1, name="Aaa None", shop="hairdresser"),
+        element(2, name="Zed All", shop="hairdresser", phone="(201) 555-0123", contact__mobile="+1 201 555 0124",
+                contact__email="a@example.com", contact__whatsapp="+1 201 555 0124",
+                contact__facebook="zed", instagram="zed.cuts"),
+        element(3, name="Mid Mobile", shop="hairdresser", mobile="(201) 555-0125"),
+        element(4, name="Web Social", shop="hairdresser", website="https://www.facebook.com/websocial"),
+        element(5, name="Look Alike", shop="hairdresser", website="https://notfacebook.com/x"),
+    ]
+    rows = rows_from_osm(elements, [cats.BY_ID["barber"]], "any", 100, "US")
+    assert [(r["name"], r["contact_score"]) for r in rows] == [
+        ("Zed All", 5), ("Mid Mobile", 1), ("Web Social", 1), ("Aaa None", 0), ("Look Alike", 0),
+    ]
+    zed, mid, web = rows[:3]
+    assert zed["phone_e164"] == "+12015550123" and zed["mobile"] == "+1 201 555 0124"
+    assert zed["whatsapp"] and zed["facebook"] == "zed" and zed["instagram"] == "zed.cuts"
+    assert mid["phone"] == "(201) 555-0125" and mid["phone_e164"] == "+12015550125"
+    assert web["facebook"] == "https://www.facebook.com/websocial" and web["website_status"] == "has_site"
+    assert rows[3]["contact_source"] == ""
+    # The row limit keeps the most reachable ones.
+    assert [r["name"] for r in rows_from_osm(elements, [cats.BY_ID["barber"]], "any", 1, "US")] == ["Zed All"]
+
+
+def test_new_columns_come_after_the_v1_ones():
+    assert csvout.COLUMNS[:12][-1] == "attribution"
+    assert csvout.COLUMNS[12:] == (
+        "phone_e164", "mobile", "whatsapp", "facebook", "instagram", "contact_score", "contact_source",
+    )
+    assert csvout.cell(0) == "0"
+
+
+def test_the_model_sees_the_other_words_for_a_category():
+    menu = cats.menu()
+    assert "accountant: accountant (also: " in menu and "bookkeeper" in menu
+    for cid in ("roofer", "cleaning", "gardener", "mover", "childcare", "caterer", "chiropractor"):
+        assert cid in cats.BY_ID
+
+
+def test_the_country_comes_from_the_geocoder():
+    assert FakeNominatim().geocoder().find("Austin").country == "US"
+    assert FakeNominatim().geocoder().find("78704").country == ""

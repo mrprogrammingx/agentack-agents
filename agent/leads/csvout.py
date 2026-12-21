@@ -23,6 +23,14 @@ COLUMNS = (
     "website_check",
     "opening_hours",
     "attribution",
+    # Added after v1, at the end, so readers of the first columns are unaffected.
+    "phone_e164",
+    "mobile",
+    "whatsapp",
+    "facebook",
+    "instagram",
+    "contact_score",
+    "contact_source",
 )
 FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
 BOM = "\ufeff"

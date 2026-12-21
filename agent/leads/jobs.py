@@ -171,7 +171,9 @@ def run_job(
             elements = deps.overpass.run(query, deadline)
         except OverpassError as exc:
             raise LeadError(exc.code, "No Overpass server answered in time.") from None
-        rows = overpass.rows_from_osm(elements, understood.categories, understood.website_filter, settings.leads_max_rows)
+        rows = overpass.rows_from_osm(
+            elements, understood.categories, understood.website_filter, settings.leads_max_rows, place.country
+        )
         info["counts"] = {"osm_elements": len(elements), "rows": len(rows)}
         if len(elements) >= settings.leads_max_rows * 2:
             info["notes"].append("OpenStreetMap had more matches than the row limit; name a smaller area for all of them.")
