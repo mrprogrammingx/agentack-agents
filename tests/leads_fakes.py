@@ -21,6 +21,7 @@ AUSTIN = {
     "lon": "-97.7436995",
     "boundingbox": ["30.0985133", "30.5166255", "-97.9367663", "-97.5605288"],
     "display_name": "Austin, Travis County, Texas, United States",
+    "address": {"city": "Austin", "state": "Texas", "country_code": "us"},
 }
 ZIP_78704 = {
     "osm_type": "node",

@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agent import checks, events, limits, preview, render
+from agent.leads import categories as lead_categories
 from agent.leads import jobs as lead_jobs
 from agent.leads.understand import MAX_REQUEST_CHARS as LEAD_REQUEST_CHARS
 from agent.config import Settings, load_service_settings
@@ -650,6 +651,12 @@ def create_app(
             status_code=202,
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/v1/leads/categories")
+    async def list_lead_categories(request: Request):
+        await lead_operator(request)
+        found = [{"id": c.id, "label": c.label, "synonyms": list(c.synonyms)} for c in lead_categories.CATEGORIES]
+        return JSONResponse({"categories": found}, headers={"Cache-Control": "no-store"})
 
     @app.get("/v1/leads/jobs")
     async def list_lead_jobs(request: Request):

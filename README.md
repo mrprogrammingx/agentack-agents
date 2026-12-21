@@ -73,6 +73,10 @@ returns them as a CSV. Off unless `AGENT_LEADS_ENABLED=true`, and then only for 
 A search runs in a background thread (one at a time by default) and is polled, so Cloudflare's 100 s
 limit never applies. Every row comes from OpenStreetMap; the model never adds a business or a detail.
 
+The categories are listed by `GET /v1/leads/categories`. Contact tags OpenStreetMap already holds (phone,
+mobile, email, WhatsApp, Facebook, Instagram) get their own columns, phone numbers also in E.164
+(`phonenumbers`, offline), and the businesses with the most ways to reach them come first.
+
 Events (all of them, with every field and limit, are in [docs/API.md](docs/API.md)): `chat`, `questions`,
 `planning`, `plan`, `building`, `file`, `preview`, `checking`, `checks`, `reviewing`, `review`, `fixing`,
 `summary`, `published`, `renamed`, `refused`, `failed`.

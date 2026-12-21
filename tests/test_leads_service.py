@@ -149,6 +149,15 @@ def test_jobs_belong_to_their_operator(tmp_path):
     assert len(env.client.get("/v1/leads/jobs", headers=AUTH).json()["jobs"]) == 1
 
 
+def test_categories_are_listed_for_operators_only(env):
+    resp = env.client.get("/v1/leads/categories", headers=AUTH)
+    assert resp.status_code == 200 and resp.headers["cache-control"] == "no-store"
+    found = {c["id"]: c for c in resp.json()["categories"]}
+    assert found["barber"]["label"] == "hairdresser/barber" and "barbershop" in found["barber"]["synonyms"]
+    assert env.client.get("/v1/leads/categories", headers=OTHER).status_code == 404
+    assert env.client.get("/v1/leads/categories").status_code == 401
+
+
 # ---- the job flow -------------------------------------------------------------------------------
 
 def test_request_to_csv(env, caplog):

@@ -14,8 +14,10 @@ import logging
 import random
 import time
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 import httpx
+import phonenumbers
 
 from agent.leads.categories import Category, first_match
 from agent.leads.geocode import Place
@@ -34,6 +36,13 @@ WEBSITE_KEYS = ("website", "contact:website", "url")
 SOCIAL_KEYS = ("contact:instagram", "contact:facebook", "contact:tiktok", "instagram", "facebook", "tiktok")
 PHONE_KEYS = ("phone", "contact:phone", "contact:mobile", "mobile")
 EMAIL_KEYS = ("email", "contact:email")
+MOBILE_KEYS = ("contact:mobile", "mobile")
+WHATSAPP_KEYS = ("contact:whatsapp", "whatsapp")
+# network -> its tags, and the hosts that make a website tag count as that network's link
+NETWORKS = {
+    "facebook": (("contact:facebook", "facebook"), ("facebook.com", "fb.com")),
+    "instagram": (("contact:instagram", "instagram"), ("instagram.com",)),
+}
 WEBSITE_FILTERS = ("no_site", "link_in_bio_only", "has_site", "any")
 # No website tag in OpenStreetMap. Not proof that there is no website: OSM's coverage of small businesses
 # is patchy, so the CSV says where the "none" comes from.
@@ -182,8 +191,55 @@ def _address(tags: dict) -> str:
     return ", ".join(x for x in (street, unit, tail) if x)
 
 
-def rows_from_osm(elements: list[dict], categories: list[Category], website_filter: str, limit: int) -> list[dict]:
-    """One CSV row per named element of the categories, deduplicated, filtered and sorted by name."""
+def e164(numbers: str, country: str) -> str:
+    """The first valid number of an OSM value ("a; b") in E.164, or "". `country` reads national numbers."""
+    for number in numbers.split(";"):
+        try:
+            parsed = phonenumbers.parse(number.strip(), country or None)
+        except phonenumbers.NumberParseException:
+            continue
+        if phonenumbers.is_valid_number(parsed):
+            return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
+    return ""
+
+
+def _social(tags: dict, network: str) -> str:
+    keys, hosts = NETWORKS[network]
+    if value := _first_tag(tags, keys):
+        return value
+    for key in WEBSITE_KEYS:
+        value = str(tags.get(key) or "").strip()
+        try:
+            host = urlsplit(value if "//" in value else f"//{value}").hostname or ""
+        except ValueError:
+            continue
+        if any(host == h or host.endswith(f".{h}") for h in hosts):
+            return value
+    return ""
+
+
+def _contacts(tags: dict, country: str) -> dict:
+    phone, mobile = _first_tag(tags, PHONE_KEYS), _first_tag(tags, MOBILE_KEYS)
+    found = {
+        "phone": phone,
+        "email": _first_tag(tags, EMAIL_KEYS),
+        "phone_e164": e164(phone, country) or e164(mobile, country),
+        "mobile": mobile,
+        "whatsapp": _first_tag(tags, WHATSAPP_KEYS),
+        "facebook": _social(tags, "facebook"),
+        "instagram": _social(tags, "instagram"),
+    }
+    # One point per way to reach the business; a phone and a mobile number are one way.
+    ways = (phone or mobile, found["email"], found["whatsapp"], found["facebook"], found["instagram"])
+    found["contact_score"] = sum(1 for way in ways if way)
+    found["contact_source"] = "osm" if found["contact_score"] else ""
+    return found
+
+
+def rows_from_osm(
+    elements: list[dict], categories: list[Category], website_filter: str, limit: int, country: str = ""
+) -> list[dict]:
+    """One CSV row per named element of the categories, deduplicated and filtered; the most reachable first."""
     rows, seen = [], set()
     for element in elements:
         kind, osm_id, tags = element.get("type"), element.get("id"), element.get("tags")
@@ -205,8 +261,7 @@ def rows_from_osm(elements: list[dict], categories: list[Category], website_filt
                 "source": "OpenStreetMap",
                 "link": f"https://www.openstreetmap.org/{kind}/{osm_id}",
                 "address_or_area": _address(tags),
-                "phone": _first_tag(tags, PHONE_KEYS),
-                "email": _first_tag(tags, EMAIL_KEYS),
+                **_contacts(tags, country),
                 "website_status": status,
                 "website": website,
                 "website_check": "",
@@ -214,5 +269,5 @@ def rows_from_osm(elements: list[dict], categories: list[Category], website_filt
                 "attribution": ATTRIBUTION,
             }
         )
-    rows.sort(key=lambda r: (r["name"].casefold(), r["link"]))
+    rows.sort(key=lambda r: (-r["contact_score"], r["name"].casefold(), r["link"]))
     return rows[:limit]

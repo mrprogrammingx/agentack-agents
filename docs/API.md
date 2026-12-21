@@ -32,6 +32,7 @@ product origin (`AGENT_ALLOWED_ORIGIN`).
 | `GET /v1/chats/{chat_id}` | Bearer | `200` one chat with its messages |
 | `GET /preview/{token}/{path}` | the token | a draft file, only inside a frame (see "Draft previews") |
 | `POST /v1/leads/jobs` | Bearer, operator | `202` a lead search was started (see "Lead searches") |
+| `GET /v1/leads/categories` | Bearer, operator | `200` the categories a lead search can ask for |
 | `GET /v1/leads/jobs` | Bearer, operator | `200` the operator's 20 latest lead searches |
 | `GET /v1/leads/jobs/{job_id}` | Bearer, operator | `200` one lead search's status |
 | `GET /v1/leads/jobs/{job_id}/csv` | Bearer, operator | `200` the finished search's CSV |
@@ -498,6 +499,17 @@ these routes exist only while `AGENT_LEADS_ENABLED=true`, and only for the AgenT
 A search runs in the background for up to `AGENT_LEADS_MAX_SECONDS` (default 900), much longer than
 Cloudflare allows a request to stay open, so nothing streams: start it, then poll its status.
 
+### Categories
+
+`GET /v1/leads/categories` (`Cache-Control: no-store`) lists everything a search can ask for:
+
+```json
+{"categories": [{"id": "barber", "label": "hairdresser/barber", "synonyms": ["barbershop", "hairdresser", "hair salon"]}]}
+```
+
+A request may name up to 6, by label or synonym. One that fits none fails with `not_understood`, whose
+`error.message` points to this route.
+
 ### Start
 
 `POST /v1/leads/jobs` with `{"request": "barbershops in Austin without a website"}` (3 to 500
@@ -527,6 +539,9 @@ budget. The service restarting: `503 busy`.
 5. **writing**: the CSV.
 
 Every row comes from OpenStreetMap; the model never adds a business or a detail.
+
+Rows are ordered by `contact_score` (most ways to reach the business first), then name; the row limit
+keeps the first ones.
 
 ### Status
 
@@ -575,6 +590,13 @@ order mark, CRLF line endings, one header row:
 | `website_check` | `reachable`, `broken` (404, 410, 5xx), `unreachable` or `refused` (not allowed by the URL rules); empty if not checked |
 | `opening_hours` | OpenStreetMap's `opening_hours` value, as written there |
 | `attribution` | `© OpenStreetMap contributors, ODbL 1.0` |
+| `phone_e164` | the first valid number of `phone`, else of `mobile`, as E.164 (`+` and digits). A number written without a country code is read in the searched place's country; empty if it isn't valid |
+| `mobile`, `whatsapp` | from the `mobile` / `whatsapp` tags (or `contact:` ones), as written |
+| `facebook`, `instagram` | from those tags, or the website tag when it points there; a URL or a handle, as written |
+| `contact_score` | 0 to 5: one point each for a phone or mobile, email, WhatsApp, Facebook, Instagram |
+| `contact_source` | `osm`, or empty when `contact_score` is 0 |
+
+New columns are added at the end, so read columns by their header name.
 
 Cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return get a leading `'`, so nothing runs as a
 formula (a phone number like `+1 512 ...` shows as `'+1 512 ...`). Lists and objects are JSON.
