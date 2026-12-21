@@ -17,6 +17,8 @@ from collections.abc import Callable
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from agent import usage as token_usage
+
 log = logging.getLogger(__name__)
 
 OnText = Callable[[str, bool], None]
@@ -200,6 +202,7 @@ class LLMClient:
             usage.get("prompt_tokens"),
             usage.get("completion_tokens"),
         )
+        _record(model, usage)
         return 200, "" if _cut(model, finish) else "".join(parts)
 
 
@@ -246,10 +249,21 @@ def _content(resp: httpx.Response, model: str, elapsed: float) -> str:
             usage.get("prompt_tokens"),
             usage.get("completion_tokens"),
         )
+        _record(model, usage)
         choice = data["choices"][0]
         return "" if _cut(model, choice.get("finish_reason")) else choice["message"]["content"] or ""
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return ""  # treated as invalid output and retried once
+
+
+def _record(model: str, usage: dict) -> None:
+    """An OpenAI-style usage object; its prompt_tokens include the cached ones. None sent, nothing counted."""
+    if not usage:
+        return
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+    token_usage.record(
+        model, input=(usage.get("prompt_tokens") or 0) - cached, output=usage.get("completion_tokens"), cache_read=cached
+    )
 
 
 def _cut(model: str, finish: str | None) -> bool:

@@ -7,6 +7,7 @@ and fills in the URL. Agents never publish; the URL comes only from AgenTack's r
 """
 
 import base64
+import contextvars
 import logging
 import queue
 import re
@@ -17,7 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, checks, details, i18n, pages, quality, render, structure
+from agent import autofix, checks, details, i18n, pages, quality, render, structure, usage
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -136,10 +137,11 @@ def run_pipeline(
             result = agentack.rename_site(site_id, name)
             yield Event("renamed", {"url": result.url, "site_id": result.site_id, "name": name})
             return
-        yield from _run(
-            request, llms, agentack, models, site_id, current_files, allow_name, limits,
-            ask, draft_plan, answers, images or [], made_up, before_build, stock, draw,
-        )
+        with usage.build("new" if site_id is None else "follow_up"):
+            yield from _run(
+                request, llms, agentack, models, site_id, current_files, allow_name, limits,
+                ask, draft_plan, answers, images or [], made_up, before_build, stock, draw,
+            )
     except render.RenderError as exc:
         yield Event("failed", {"code": exc.code})
     except LLMError as exc:  # includes QuotaExhausted -> code "quota_exhausted"
@@ -602,7 +604,8 @@ def _build_streaming(call: Callable, round_: int):
         finally:
             items.put(done)
 
-    threading.Thread(target=target, daemon=True).start()
+    # The thread gets a copy of this context, so the Builder's tokens count toward this build.
+    threading.Thread(target=contextvars.copy_context().run, args=(target,), daemon=True).start()
     while (item := items.get()) is not done:
         if 0 < len(item) <= _MAX_EVENT_PATH and not item.startswith("images/"):
             yield Event("file", {"path": item, "round": round_})
@@ -771,6 +774,7 @@ def _role_note(note, heavy: set[str], off: set[str]):
 def _timed(stage: str):
     started = time.monotonic()
     try:
-        yield
+        with usage.step(stage):
+            yield
     finally:
         log.info("stage=%s elapsed=%.1fs", stage, time.monotonic() - started)
