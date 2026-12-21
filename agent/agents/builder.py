@@ -4,14 +4,17 @@ With `on_file`, the completion is streamed and `on_file(path)` is called once pe
 the path appears in the output (never the contents).
 """
 
+import logging
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
+from agent import patch
 from agent.checks import Limits
 from agent.design import styles
 from agent.design.fonts import script_for
-from agent.schemas import Issue, MadeUp, MasterPlan, SiteFile, SiteFiles
+from agent.llm import LLMError
+from agent.schemas import Issue, MadeUp, MasterPlan, SiteChanges, SiteFile, SiteFiles
 from agent.stream_paths import FilePaths
 
 PROMPT = (Path(__file__).parent / "prompts" / "builder.md").read_text(encoding="utf-8")
@@ -25,6 +28,19 @@ NO_BASE_CSS = (
     "<svg> a width and height."
 )
 MAX_ISSUES = 30
+CHANGES_ONLY = (
+    "\n\n## Return only your changes\n"
+    "This overrides every instruction to return the complete site or every file. Code applies your answer to the "
+    "current files; whatever you don't mention stays exactly as it is.\n"
+    "- `edits`: `find` is copied character for character from the current file, whitespace and line breaks "
+    "included, and is long enough to occur there exactly once. Edits apply in order.\n"
+    "- `new_files`: the whole content of a new file, or of a file you are mostly rewriting. Never edit and "
+    "rewrite the same file.\n"
+    "- `delete`: files to remove.\n"
+    "- Never change base.css.\n"
+    "- A change that belongs on several pages (the menu, the footer) needs its edit on each of them."
+)
+log = logging.getLogger(__name__)
 RESTYLE = (
     "## New design style\n"
     "The person asked for a different look. This overrides \"keep the style\": rebuild every page in the structure "
@@ -47,7 +63,10 @@ def build(
     on_file: Callable[[str], None] | None = None,
     base_css: bool = True,
     restyle: bool = False,
+    changes_only: bool = False,
 ) -> SiteFiles:
+    """With `changes_only` and a current site, the model is asked for its changes, which are applied here;
+    if they don't fit, it is asked once for the whole site as usual. A restyle is always written whole."""
     parts = [
         f"## User request\n{request}",
         f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts'})}",
@@ -76,30 +95,51 @@ def build(
         task = "Apply the user's request to the current site and return the complete site."
     else:
         task = "Build the site described by the plan and return all of its files."
-    parts.append(f"## Task\n{task}")
-
-    on_text = None
-    if on_file is not None:
-        seen: set[str] = set()
-
-        def found(path: str) -> None:
-            if path not in seen:
-                seen.add(path)
-                on_file(path)
-
-        watcher = FilePaths(found)
-
-        def on_text(delta: str, new: bool) -> None:
-            if new:
-                watcher.reset()  # a retried completion starts over; paths already reported stay reported
-            watcher.feed(delta)
-
-    messages = [{"role": "user", "content": "\n\n".join(parts)}]
     system = PROMPT + styles.prompt(plan.style) if base_css else PROMPT
-    data = llm.chat(model, system, messages, SiteFiles, on_text=on_text) if on_text else llm.chat(
-        model, system, messages, SiteFiles
-    )
-    return SiteFiles.model_validate(data)
+
+    def ask(task: str, system: str, schema, lists: tuple[str, ...]) -> dict:
+        messages = [{"role": "user", "content": "\n\n".join([*parts, f"## Task\n{task}"])}]
+        if on_file is None:
+            return llm.chat(model, system, messages, schema)
+        return llm.chat(model, system, messages, schema, on_text=_watch(on_file, lists))
+
+    if changes_only and current_files and not restyle:
+        wanted = "Fix every issue above." if issues else "Apply the user's request to the current site."
+        try:
+            data = ask(f"{wanted} Return only your changes.", system + CHANGES_ONLY, SiteChanges,
+                       ("edits", "new_files"))
+            changes = SiteChanges.model_validate(data)
+            files = patch.apply(current_files, changes)
+            log.info("builder.patch_applied edits=%d new_files=%d deleted=%d", len(changes.edits),
+                     len(changes.new_files), len(changes.delete))
+            return SiteFiles(files=files, made_up=changes.made_up, summary=changes.summary,
+                             suggestions=changes.suggestions)
+        except patch.PatchRejected as exc:
+            log.warning("builder.patch_rejected reason=%s", exc)
+        except LLMError as exc:
+            if exc.code != "llm_invalid_output":
+                raise
+            log.warning("builder.patch_rejected reason=%s", exc.code)
+    return SiteFiles.model_validate(ask(task, system, SiteFiles, ("files",)))
+
+
+def _watch(on_file: Callable[[str], None], lists: tuple[str, ...]):
+    """An `on_text` for one call that reports each path once, as soon as the answer names it."""
+    seen: set[str] = set()
+
+    def found(path: str) -> None:
+        if path not in seen:
+            seen.add(path)
+            on_file(path)
+
+    watcher = FilePaths(found, lists)
+
+    def on_text(delta: str, new: bool) -> None:
+        if new:
+            watcher.reset()  # a retried completion starts over; paths already reported stay reported
+        watcher.feed(delta)
+
+    return on_text
 
 
 def format_files(files: list[SiteFile]) -> str:

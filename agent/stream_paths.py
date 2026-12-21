@@ -14,8 +14,9 @@ MAX_PATH_CHARS = 1100  # longer than any allowed path (1024 bytes); longer strin
 
 
 class FilePaths:
-    def __init__(self, on_path: Callable[[str], None]):
+    def __init__(self, on_path: Callable[[str], None], lists: tuple[str, ...] = ("files",)):
         self._on_path = on_path
+        self._lists = lists  # the top-level arrays whose items' "path" is reported
         self.reset()
 
     def reset(self) -> None:
@@ -77,7 +78,7 @@ class FilePaths:
         return (
             len(s) == 3
             and s[0]["type"] == "obj"
-            and s[0]["key"] == "files"
+            and s[0]["key"] in self._lists
             and s[1]["type"] == "arr"
             and s[2]["type"] == "obj"
             and s[2]["key"] == "path"

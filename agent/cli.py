@@ -58,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         allow_name=account.get("kind") != "trial",  # trial keys can't choose a site name
         limits=limits_for(account.get("kind")),
         stock=stock_from_settings(settings),
+        changes_only=settings.llm_edit_mode == "patch",
     ):
         if line := format_event(event):
             print(line, flush=True)

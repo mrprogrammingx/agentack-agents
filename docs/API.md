@@ -30,6 +30,7 @@ product origin (`AGENT_ALLOWED_ORIGIN`).
 | `POST /v1/build` | Bearer | `200` Server-Sent Events stream (see "Events"), or an error |
 | `GET /v1/chats` | Bearer | `200` one page of the account's chats |
 | `GET /v1/chats/{chat_id}` | Bearer | `200` one chat with its messages |
+| `GET /v1/admin/usage` | Bearer, admin | `200` token and estimated-cost totals (see "Usage totals") |
 | `GET /preview/{token}/{path}` | the token | a draft file, only inside a frame (see "Draft previews") |
 | `POST /v1/leads/jobs` | Bearer, operator | `202` a lead search was started (see "Lead searches") |
 | `GET /v1/leads/categories` | Bearer, operator | `200` the categories a lead search can ask for |
@@ -456,6 +457,30 @@ browser that checks the drawn page could not run; nothing was published), `inter
 (the service restarted mid-build),
 or AgenTack's own code when it refused the upload (for example `site_limit_reached`, `trial_limit`,
 `validation_error`, `agentack_timeout`, `agentack_unreachable`; then `status` is set).
+
+## Usage totals
+
+`GET /v1/admin/usage` is for AgenTack's admin pages. Only the accounts in `AGENT_ADMIN_OPERATORS` get an
+answer; everyone else, and everyone while it is empty, gets `404`.
+
+| Query | Type | Rules |
+| --- | --- | --- |
+| `days` | integer | 1 to 366, default 30: how far back to add up. |
+| `account_id` | string | Optional: only this AgenTack account. |
+
+```json
+{"since": "2026-11-21T10:15:00+00:00",
+ "totals": {"new": {"builds": 1, "calls": 6, "input": 38836, "output": 10815, "cache_read": 0,
+                    "cache_write": 0, "unpriced_builds": 0, "cost_usd": 0.2143}},
+ "accounts": [{"account": "<hash>", "kinds": {"new": {}}}]}
+```
+
+`totals` and each account's `kinds` have the keys `new` and `follow_up`, each only when it has something;
+every entry has the fields shown for `new` above. `accounts` holds the 100 accounts that cost the most,
+dearest first. `account` is this service's hash of the account id, not the id: to name an account, ask with
+`account_id`. A build is one run of the models: a new chat's questions and the build after the answers are two.
+`cost_usd` is an estimate from list prices; builds in `unpriced_builds` used a model without a price and
+are partly or wholly missing from it.
 
 ## Draft previews
 

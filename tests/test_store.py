@@ -67,7 +67,7 @@ def test_m3_database_is_migrated_by_dropping_test_chats(tmp_path):
 
     assert store.get_chat("old-chat") is None  # key-owned test chats are gone
     assert "owner_hash" in columns(path) and "key_hash" not in columns(path)
-    assert user_version(path) == SCHEMA_VERSION == 3
+    assert user_version(path) == SCHEMA_VERSION == 4
     # Per-key build counters went with them; IP and LLM-call counters are still valid and kept.
     assert store.usage("2026-12-01", "new_site", "keyhash") == 0
     assert store.usage("all", "follow_up", "keyhash") == 0
@@ -125,7 +125,7 @@ def test_version_2_database_gets_the_lead_jobs_table_and_keeps_its_chats(tmp_pat
 
     store = Store(path)
 
-    assert user_version(path) == 3 and "store.migrated version=3" in caplog.text
+    assert user_version(path) == 4 and "store.migrated version=3" in caplog.text
     assert store.get_chat("kept") is not None
     store.create_lead_job("j", "owner", 6)
     assert store.get_lead_job("j")["status"] == "queued"
