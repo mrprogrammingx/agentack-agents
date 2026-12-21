@@ -35,6 +35,7 @@ from pydantic import BaseModel
 from urllib3.exceptions import HTTPError as Urllib3Error
 from urllib3.exceptions import ReadTimeoutError as Urllib3ReadTimeout
 
+from agent import usage as token_usage
 from agent.llm import LLMError, OnText, QuotaExhausted, bedrock_schema, fits_bedrock_limits, structured_chat
 
 log = logging.getLogger(__name__)
@@ -246,6 +247,10 @@ class BedrockClient:
                     usage.get("inputTokens"),
                     usage.get("outputTokens"),
                     stop,
+                )
+                token_usage.record(
+                    model, input=usage.get("inputTokens"), output=usage.get("outputTokens"),
+                    cache_read=usage.get("cacheReadInputTokens"), cache_write=usage.get("cacheWriteInputTokens"),
                 )
                 return text if stop in _COMPLETE_STOPS else ""
 
