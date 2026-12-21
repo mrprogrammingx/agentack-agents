@@ -8,7 +8,7 @@ The clients call `record` after every reply that reports usage, retries and cut-
 
 import logging
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -22,9 +22,10 @@ _step: ContextVar[str] = ContextVar("usage_step", default="-")
 
 
 @contextmanager
-def build(kind: str) -> Iterator[None]:
-    """Collect one build ("new" or "follow_up") and log its totals per model when it ends."""
-    ident, totals = secrets.token_hex(4), {}
+def build(kind: str, on_done: Callable[[str, dict], None] | None = None) -> Iterator[None]:
+    """Collect one build ("new" or "follow_up"), log its totals per model when it ends and hand
+    `on_done(build id, {model: counts})` the same totals, if any call was counted."""
+    ident, totals = secrets.token_hex(8), {}
     token = _build.set((ident, totals))
     try:
         yield
@@ -33,6 +34,11 @@ def build(kind: str) -> Iterator[None]:
         for model, counts in totals.items():
             log.info("build.usage build=%s kind=%s model=%s calls=%d %s", ident, kind, model, counts["calls"],
                      _line(counts))
+        if on_done and totals:
+            try:
+                on_done(ident, totals)
+            except Exception as exc:  # bookkeeping never fails a build
+                log.error("usage.save_failed build=%s error=%s", ident, type(exc).__name__)
 
 
 @contextmanager

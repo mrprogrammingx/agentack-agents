@@ -130,6 +130,29 @@ class SiteFiles(BaseModel):
     )
 
 
+class TextEdit(BaseModel):
+    path: str = Field(description="A current text file")
+    find: str = Field(description="Text copied exactly from that file; it must occur there exactly once")
+    replace: str = Field(description="What replaces it (empty to remove it)")
+
+
+class SiteChanges(BaseModel):
+    """The Builder's answer when it changes a site instead of writing all of it (agent/patch.py)."""
+
+    edits: list[TextEdit] = Field(default_factory=list, description="Changes inside current files, applied in order")
+    new_files: list[SiteFile] = Field(
+        default_factory=list, description="Whole files: new ones, or a current file rewritten from start to end"
+    )
+    delete: list[str] = Field(default_factory=list, description="Paths of current files to remove")
+    made_up: list[MadeUp] = Field(
+        default_factory=list, description="Every invented detail on the whole site after the change"
+    )
+    summary: str = Field(default="", description="What the site has, in plain words for the person (max 400 characters)")
+    suggestions: list[Suggestion] = Field(
+        default_factory=list, description="Up to 3 useful follow-up messages, e.g. to replace invented details"
+    )
+
+
 class Issue(BaseModel):
     category: str = Field(
         description="One of: request, links, mobile, placeholder, accessibility, safety, other"

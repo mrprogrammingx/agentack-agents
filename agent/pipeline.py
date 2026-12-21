@@ -117,6 +117,8 @@ def run_pipeline(
     before_build: Callable[[], str | None] | None = None,
     stock=None,
     draw: Callable[[list[SiteFile], list[str]], list[Issue]] | None = None,
+    on_usage: Callable[[str, str, str, dict], None] | None = None,
+    changes_only: bool = False,
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -130,6 +132,9 @@ def run_pipeline(
     render.check_pages) draws the changed pages of a site we built (one with base.css) in a real
     browser (render.check_and_fix_pages also fixes text colours in code and returns the fixed files); a site
     still drawn broken after the last fix round ends with failed("broken_layout"), its problems listed.
+    `on_usage(build id, kind, outcome, {model: token counts})` gets the run's tokens when it ends; the
+    outcome is the last event's type, or "error" for a run that didn't get to one. With `changes_only`, a
+    Builder call that has current files (a follow-up, a fix round) asks for its changes only (agent/patch.py).
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
     try:
@@ -137,11 +142,20 @@ def run_pipeline(
             result = agentack.rename_site(site_id, name)
             yield Event("renamed", {"url": result.url, "site_id": result.site_id, "name": name})
             return
-        with usage.build("new" if site_id is None else "follow_up"):
-            yield from _run(
-                request, llms, agentack, models, site_id, current_files, allow_name, limits,
-                ask, draft_plan, answers, images or [], made_up, before_build, stock, draw,
-            )
+        kind, outcome = "new" if site_id is None else "follow_up", "error"
+        done = None if on_usage is None else lambda ident, totals: on_usage(ident, kind, outcome, totals)
+        with usage.build(kind, done):
+            try:
+                for event in _run(
+                    request, llms, agentack, models, site_id, current_files, allow_name, limits,
+                    ask, draft_plan, answers, images or [], made_up, before_build, stock, draw, changes_only,
+                ):
+                    if event.type in ("questions", "published", "refused", "failed"):
+                        outcome = event.type
+                    yield event
+            except (render.RenderError, LLMError, AgenTackError):
+                outcome = "failed"
+                raise
     except render.RenderError as exc:
         yield Event("failed", {"code": exc.code})
     except LLMError as exc:  # includes QuotaExhausted -> code "quota_exhausted"
@@ -186,7 +200,7 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
-    ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None,
+    ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None, changes_only=False,
 ) -> Iterator[Event]:
     follow_up = site_id is not None
     # The style the site was built in ("" from before styles); None for a new site.
@@ -351,6 +365,7 @@ def _run(
                 lambda on_file: builder.build(
                     llms.builder, models.builder, plan, request, issues, base,
                     limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours, restyle=restyle,
+                    changes_only=changes_only,
                 ),
                 rounds,
             )

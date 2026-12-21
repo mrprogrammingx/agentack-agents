@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     llm_model_builder_fallback: str = ""
     llm_builder_attempts: int = 3
     llm_timeout_seconds: float = 180.0
+    # How the Builder changes a site: full (it writes every file again) or patch (only its changes,
+    # agent/patch.py; it writes the whole site if they don't fit).
+    llm_edit_mode: Literal["full", "patch"] = "full"
     llm_structured_output: Literal["json_schema", "json_object", "none"] = "json_schema"
     # Which client each agent uses: openai (any OpenAI-compatible URL, above) or bedrock (Amazon
     # Bedrock Converse; LLM_MODEL_* are then Bedrock model or inference-profile IDs). Empty per-agent
@@ -130,6 +133,9 @@ class Settings(BaseSettings):
     pixabay_api_key: SecretStr = SecretStr("")
     pexels_api_key: SecretStr = SecretStr("")
 
+    # AgenTack account ids (comma-separated) that may read GET /v1/admin/usage. Empty: the route is 404.
+    agent_admin_operators: str = ""
+
     # Lead finder (agent/leads/). Off by default; when on, only the listed AgenTack accounts may use it.
     agent_leads_enabled: bool = False
     agent_leads_operators: str = ""  # comma-separated AgenTack account ids
@@ -150,6 +156,9 @@ class Settings(BaseSettings):
     llm_model_leads: str = ""
     llm_leads_role_arn: str = ""
     llm_leads_max_tokens: int = 4000
+
+    def admin_operator_ids(self) -> list[str]:
+        return [x.strip() for x in self.agent_admin_operators.split(",") if x.strip()]
 
     def leads_operator_ids(self) -> list[str]:
         return [x.strip() for x in self.agent_leads_operators.split(",") if x.strip()]

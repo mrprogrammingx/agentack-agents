@@ -338,6 +338,8 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
   (never the request or anything about the person); the photos are cleaned and saved in the site the same way.
 - **Usage counters:** builds per account hash, builds per IP hash (HMAC-SHA256 with `AGENT_IP_HASH_SALT`),
   plans (first messages of new chats) per account and per IP hash, and LLM calls per UTC day. Daily counters are deleted after two days. Guest lifetime counters are kept.
+- **Ledger:** for each build and model: the account hash, new or follow-up, how it ended, call and token counts
+  and the estimated cost. Numbers and model names only, and kept: it is not deleted with the chat.
 - **Lead searches:** an account hash, the status, how the request was understood (the "Searched: ..." line
   and the ignored parts) and, once done, the CSV (gzip). Never the request itself; nothing in between
   (geocoder and Overpass answers stay in memory). Deleted `AGENT_LEADS_RETENTION_HOURS` (default 24) after
@@ -359,6 +361,13 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
 The person's messages and the site's files are sent to the configured LLM provider(s). **A free LLM tier may
 let the provider use prompts to improve its products.** So keep guest builds off (`AGENT_GUEST_BUILDS=false`)
 until a paid tier, whose terms rule that out, is configured, and tell signed-in users where their prompts go.
+
+## Edit mode
+
+`LLM_EDIT_MODE=patch` makes the Builder return only its changes for edits and fix rounds: find-and-replace
+pairs, whole new files and deletions. `agent/patch.py` applies all of them or none, then the merged site goes
+through the same checks, review and publish. When they don't fit, the Builder writes the whole site as with the
+default, `full`. The logs say `builder.patch_applied` or `builder.patch_rejected`.
 
 ## Tests
 

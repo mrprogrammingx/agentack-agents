@@ -188,6 +188,11 @@ class _Builds:
             return {k: v for k, v in state.items() if k != "emit"} if state else None
 
 
+def _usage_json(row: dict) -> dict:
+    fields = ("builds", "calls", "input", "output", "cache_read", "cache_write", "unpriced_builds")
+    return {**{name: row[name] for name in fields}, "cost_usd": row["cost_micros"] / 1_000_000}
+
+
 class _Counted:
     """Wraps an LLM client so every call counts toward the global daily budget."""
 
@@ -222,6 +227,7 @@ def create_app(
     lead_deps = (leads or lead_jobs.make_deps(settings)) if leads_on else None
     lead_runs = lead_jobs.LeadJobs(settings.agent_leads_max_concurrent)
     operators = {limits.hmac_hex(hash_secret, f"account:{a}") for a in settings.leads_operator_ids()}
+    admins = {limits.hmac_hex(hash_secret, f"account:{a}") for a in settings.admin_operator_ids()}
     left = store.fail_unfinished_lead_jobs(clock())  # a previous process stopped mid-job (even if now off)
     if left:
         log.warning("leads.failed_at_start jobs=%d", left)
@@ -524,6 +530,7 @@ def create_app(
 
         job = {
             "chat_id": chat_id,
+            "owner": owner,
             "request": request_text,
             "agentack": agentack,
             "site_id": site_id,
@@ -567,6 +574,38 @@ def create_app(
             stream(),
             media_type="text/event-stream",
             headers=SSE_HEADERS,
+        )
+
+    # ---- admin: what builds used ------------------------------------------------------------
+
+    @app.get("/v1/admin/usage")
+    async def admin_usage(
+        request: Request,
+        days: int = Query(30, ge=1, le=366),
+        account_id: str | None = Query(None, min_length=1, max_length=200),
+    ):
+        """Token and estimated-cost totals from the ledger. 404 for everyone but the listed operators."""
+        if not admins:
+            raise ApiError(404, "not_found", "not found")
+        _, account = await authenticate(request)
+        if owner_hash(account) not in admins:
+            raise ApiError(404, "not_found", "not found")
+        one = None if account_id is None else limits.hmac_hex(hash_secret, f"account:{account_id.strip()}")
+        since = clock() - days * 86400
+        kinds, rows = await asyncio.to_thread(store.usage_totals, since, one)
+        accounts: dict[str, dict] = {}
+        for row in rows:
+            entry = accounts.setdefault(row["owner_hash"], {"account": row["owner_hash"], "kinds": {}})
+            entry["kinds"][row["kind"]] = _usage_json(row)
+        return JSONResponse(
+            {
+                "since": _iso(since),
+                "totals": {row["kind"]: _usage_json(row) for row in kinds},
+                "accounts": sorted(
+                    accounts.values(), key=lambda a: -sum(k["cost_usd"] for k in a["kinds"].values())
+                ),
+            },
+            headers={"Cache-Control": "no-store"},
         )
 
     # ---- lead finder ------------------------------------------------------------------------
@@ -724,6 +763,10 @@ def create_app(
                 before_build=job["before_build"],
                 stock=stock,
                 draw=draw,
+                changes_only=settings.llm_edit_mode == "patch",
+                on_usage=lambda build_id, kind, outcome, totals: store.add_usage(
+                    build_id, job["owner"], kind, outcome, totals, clock()
+                ),
             )
             for event in pipeline_events:
                 if event.type == "preview" and "url" not in event.data:

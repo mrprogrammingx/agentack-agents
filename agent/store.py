@@ -19,6 +19,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from agent import prices
 from agent.schemas import SiteFile
 
 log = logging.getLogger(__name__)
@@ -52,6 +53,23 @@ CREATE TABLE IF NOT EXISTS usage (
     count   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, kind, subject)
 );
+CREATE TABLE IF NOT EXISTS ledger (
+    build_id    TEXT NOT NULL,   -- one row per build and model
+    model       TEXT NOT NULL,
+    at          REAL NOT NULL,
+    owner_hash  TEXT NOT NULL,   -- HMAC of the AgenTack account id, like chats
+    kind        TEXT NOT NULL,   -- new, follow_up
+    outcome     TEXT NOT NULL,   -- published, questions, refused, failed, error
+    calls       INTEGER NOT NULL,
+    input       INTEGER NOT NULL,
+    output      INTEGER NOT NULL,
+    cache_read  INTEGER NOT NULL,
+    cache_write INTEGER NOT NULL,
+    cost_micros INTEGER,         -- estimated, millionths of a US dollar; NULL: no price for the model
+    PRIMARY KEY (build_id, model)
+);
+CREATE INDEX IF NOT EXISTS ledger_at ON ledger(at);
+CREATE INDEX IF NOT EXISTS ledger_owner ON ledger(owner_hash, at);
 CREATE TABLE IF NOT EXISTS lead_jobs (
     job_id      TEXT PRIMARY KEY,
     owner_hash  TEXT NOT NULL,   -- HMAC of the AgenTack account id, like chats
@@ -253,6 +271,42 @@ class Store:
             return conn.execute("DELETE FROM usage WHERE day <> 'all' AND day < ?", (day,)).rowcount
 
 
+    # ---- ledger: what each build's model calls used (numbers only, kept) -------------------
+
+    def add_usage(self, build_id: str, owner_hash: str, kind: str, outcome: str, totals: dict, now: float) -> None:
+        rows = [
+            (build_id, model, now, owner_hash, kind, outcome, c["calls"], c["input"], c["output"], c["cache_read"],
+             c["cache_write"], prices.cost_micros(model, c))
+            for model, c in totals.items()
+        ]
+        with closing(self._connect()) as conn, conn:
+            conn.executemany("INSERT INTO ledger VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+    def usage_totals(self, since: float, owner_hash: str | None = None, limit: int = 100) -> tuple[list, list]:
+        """(totals per kind, totals per account and kind) since `since`; the second holds the `limit`
+        accounts that cost the most. `owner_hash` narrows both to one account."""
+        where, args = "at >= ?", [since]
+        if owner_hash is not None:
+            where, args = where + " AND owner_hash = ?", [since, owner_hash]
+        sums = (
+            "COUNT(DISTINCT build_id) AS builds, SUM(calls) AS calls, SUM(input) AS input, SUM(output) AS output,"
+            " SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,"
+            " COALESCE(SUM(cost_micros), 0) AS cost_micros,"
+            " COUNT(DISTINCT CASE WHEN cost_micros IS NULL THEN build_id END) AS unpriced_builds"
+        )
+        top = (
+            f"SELECT owner_hash FROM ledger WHERE {where} GROUP BY owner_hash"
+            " ORDER BY COALESCE(SUM(cost_micros), 0) DESC, owner_hash LIMIT ?"
+        )
+        with closing(self._connect()) as conn:
+            kinds = conn.execute(f"SELECT kind, {sums} FROM ledger WHERE {where} GROUP BY kind", args).fetchall()
+            accounts = conn.execute(
+                f"SELECT owner_hash, kind, {sums} FROM ledger WHERE {where} AND owner_hash IN ({top})"
+                " GROUP BY owner_hash, kind",
+                (*args, *args, limit),
+            ).fetchall()
+        return [dict(r) for r in kinds], [dict(r) for r in accounts]
+
     # ---- lead jobs ------------------------------------------------------------------------
 
     def create_lead_job(self, job_id: str, owner_hash: str, now: float) -> None:
@@ -340,7 +394,7 @@ def _lead_job(row) -> dict:
 
 # ---- schema versions ---------------------------------------------------------------------------
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -355,6 +409,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     created by _SCHEMA. Nothing is deleted.
 
     2 -> 3: the lead_jobs table, created by _SCHEMA. Nothing else changes.
+
+    3 -> 4: the ledger table, created by _SCHEMA. Nothing else changes.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     columns = {row[1] for row in conn.execute("PRAGMA table_info(chats)")}
@@ -375,6 +431,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         log.info("store.migrated version=2")
     if version < 3:
         log.info("store.migrated version=3")
+    if version < 4:
+        log.info("store.migrated version=4")
 
 
 def _encode_cursor(updated_at: float, chat_id: str) -> str:
