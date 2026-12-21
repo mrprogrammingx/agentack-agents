@@ -1,5 +1,6 @@
 """Settings from environment variables (and an optional local .env file)."""
 
+import ipaddress
 import re
 from typing import Literal
 from urllib.parse import urlparse
@@ -136,6 +137,11 @@ class Settings(BaseSettings):
     # AgenTack account ids (comma-separated) that may read GET /v1/admin/usage. Empty: the route is 404.
     agent_admin_operators: str = ""
 
+    # AI credits (agent/credits.py): AgenTack's internal app on the Docker network, asked before a run calls
+    # a model. Both or neither; neither = no calls and no credits check.
+    agent_credits_url: str = ""
+    agent_credits_secret: SecretStr = SecretStr("")
+
     # Lead finder (agent/leads/). Off by default; when on, only the listed AgenTack accounts may use it.
     agent_leads_enabled: bool = False
     agent_leads_operators: str = ""  # comma-separated AgenTack account ids
@@ -156,6 +162,27 @@ class Settings(BaseSettings):
     llm_model_leads: str = ""
     llm_leads_role_arn: str = ""
     llm_leads_max_tokens: int = 4000
+
+    def credits_on(self) -> bool:
+        return bool(self.agent_credits_url.strip() and self.agent_credits_secret.get_secret_value().strip())
+
+    def credits_problems(self) -> list[str]:
+        url, secret = self.agent_credits_url.strip(), self.agent_credits_secret.get_secret_value().strip()
+        if not url and not secret:
+            return []
+        problems = []
+        if not url:
+            problems.append("AGENT_CREDITS_URL is missing; AGENT_CREDITS_SECRET is set (set both or neither)")
+        elif not _is_internal_endpoint(url):
+            problems.append(
+                "AGENT_CREDITS_URL must be AgenTack's internal address on the Docker network, an http(s) URL with"
+                " no path, user, query or fragment and no public IP address (e.g. http://api:8002)"
+            )
+        if not secret:
+            problems.append("AGENT_CREDITS_SECRET is missing; AGENT_CREDITS_URL is set (set both or neither)")
+        elif len(secret) < MIN_SECRET_CHARS:
+            problems.append(f"AGENT_CREDITS_SECRET is shorter than {MIN_SECRET_CHARS} characters; use AgenTack's AGENTACK_CREDITS_SECRET")
+        return problems
 
     def admin_operator_ids(self) -> list[str]:
         return [x.strip() for x in self.agent_admin_operators.split(",") if x.strip()]
@@ -294,6 +321,7 @@ class Settings(BaseSettings):
                 "AGENT_ALLOWED_ORIGIN must be one origin, scheme://host[:port] with no path or trailing slash,"
                 " https unless localhost (e.g. https://www.example.com)"
             )
+        problems += self.credits_problems()
         if self.agent_leads_enabled:
             problems += self.leads_problems()
         return list(dict.fromkeys(problems))
@@ -307,6 +335,18 @@ def _is_endpoint(value: str) -> bool:
         url.scheme in ("http", "https") and bool(url.hostname) and not url.username and not url.password
         and not url.query and not url.fragment
     )
+
+
+def _is_internal_endpoint(value: str) -> bool:
+    """AGENT_CREDITS_URL: a bare http(s) origin that is not a public IP address. A name can't be judged
+    here; the deployment keeps it on the Docker network (docs/API.md, "AI credits")."""
+    url = urlparse(value)
+    if not _is_endpoint(value) or url.path not in ("", "/") or url.params:
+        return False
+    try:
+        return not ipaddress.ip_address(url.hostname).is_global
+    except ValueError:
+        return True  # a name, e.g. api
 
 
 def _is_origin(value: str) -> bool:

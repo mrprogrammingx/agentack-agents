@@ -81,6 +81,14 @@ CREATE TABLE IF NOT EXISTS lead_jobs (
     info        TEXT NOT NULL DEFAULT '{}',  -- JSON: searched, ignored, notes, counts (never the request)
     csv         BLOB             -- gzip of the CSV; only once done
 );
+CREATE TABLE IF NOT EXISTS credit_settlements (
+    request_id  TEXT PRIMARY KEY,  -- the reservation's random id; nothing about the person
+    outcome     TEXT NOT NULL,     -- charged, failed, cancelled, questions
+    cost_micros INTEGER,           -- the run's model cost, millionths of a US dollar; NULL: unknown
+    reserved_at REAL NOT NULL,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    next_at     REAL NOT NULL
+);
 CREATE INDEX IF NOT EXISTS lead_jobs_owner ON lead_jobs(owner_hash, created_at DESC, job_id DESC);
 """
 
@@ -271,6 +279,38 @@ class Store:
             return conn.execute("DELETE FROM usage WHERE day <> 'all' AND day < ?", (day,)).rowcount
 
 
+    # ---- AI credits: settlements AgenTack has not accepted yet (agent/credits.py) ---------------
+
+    def save_settlement(self, request_id: str, outcome: str, cost_micros: int | None, reserved_at: float, now: float) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO credit_settlements (request_id, outcome, cost_micros, reserved_at, next_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (request_id, outcome, cost_micros, reserved_at, now),
+            )
+
+    def due_settlements(self, now: float, limit: int = 50) -> list[dict]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM credit_settlements WHERE next_at <= ? ORDER BY next_at LIMIT ?", (now, limit)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def retry_settlement_at(self, request_id: str, next_at: float) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute(
+                "UPDATE credit_settlements SET attempts = attempts + 1, next_at = ? WHERE request_id = ?",
+                (next_at, request_id),
+            )
+
+    def delete_settlement(self, request_id: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM credit_settlements WHERE request_id = ?", (request_id,))
+
+    def pending_settlements(self) -> int:
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT COUNT(*) FROM credit_settlements").fetchone()[0]
+
     # ---- ledger: what each build's model calls used (numbers only, kept) -------------------
 
     def add_usage(self, build_id: str, owner_hash: str, kind: str, outcome: str, totals: dict, now: float) -> None:
@@ -394,7 +434,7 @@ def _lead_job(row) -> dict:
 
 # ---- schema versions ---------------------------------------------------------------------------
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -411,6 +451,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     2 -> 3: the lead_jobs table, created by _SCHEMA. Nothing else changes.
 
     3 -> 4: the ledger table, created by _SCHEMA. Nothing else changes.
+
+    4 -> 5: the credit_settlements table, created by _SCHEMA. Nothing else changes.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     columns = {row[1] for row in conn.execute("PRAGMA table_info(chats)")}
@@ -433,6 +475,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         log.info("store.migrated version=3")
     if version < 4:
         log.info("store.migrated version=4")
+    if version < 5:
+        log.info("store.migrated version=5")
 
 
 def _encode_cursor(updated_at: float, chat_id: str) -> str:

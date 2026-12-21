@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agent import checks, events, limits, preview, render
+from agent import credits as ai_credits
 from agent.leads import categories as lead_categories
 from agent.leads import jobs as lead_jobs
 from agent.leads.understand import MAX_REQUEST_CHARS as LEAD_REQUEST_CHARS
@@ -211,6 +212,7 @@ def create_app(
     agentack_transport: httpx.BaseTransport | None = None,
     clock=time.time,
     leads: lead_jobs.LeadDeps | None = None,
+    credits_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     store = Store(Path(settings.agent_data_dir) / DB_FILE)
@@ -222,6 +224,20 @@ def create_app(
     hash_secret = settings.agent_hash_secret.get_secret_value()
     ip_salt = settings.agent_ip_hash_salt.get_secret_value()
     shutdown: dict[str, float] = {}
+    # AI credits (agent/credits.py): None when AGENT_CREDITS_URL and AGENT_CREDITS_SECRET are not set.
+    settlements = (
+        ai_credits.Settlements(
+            ai_credits.Credits(
+                settings.agent_credits_url.strip(), settings.agent_credits_secret.get_secret_value().strip(),
+                transport=credits_transport,
+            ),
+            store,
+            clock,
+        )
+        if settings.credits_on()
+        else None
+    )
+    runs: dict[str, tuple[ai_credits.Reservation, set[str]]] = {}  # chat id -> its run's reservation and events
     # Lead finder (agent/leads/): only for the operators' account hashes, and only when enabled.
     leads_on = settings.agent_leads_enabled
     lead_deps = (leads or lead_jobs.make_deps(settings)) if leads_on else None
@@ -255,6 +271,12 @@ def create_app(
             if emit:
                 emit(event)
                 emit(None)
+            # The build thread may never get to its own settlement: it is cut short with the process.
+            if settlements and (run := runs.pop(chat_id, None)):
+                reservation, seen = run
+                settlements.settle(reservation, "charged" if "published" in seen else "cancelled")
+        if settlements:
+            settlements.retry_due(everything=True)  # a last try for what could not be sent so far
 
     def purge() -> None:
         now = clock()
@@ -273,14 +295,25 @@ def create_app(
                     log.error("retention.error error=%s", type(exc).__name__)
                 await asyncio.sleep(RETENTION_EVERY_SECONDS)
 
+        async def settle_loop():
+            while True:
+                try:
+                    await asyncio.to_thread(settlements.retry_due)
+                except Exception as exc:
+                    log.error("credits.retry_error error=%s", type(exc).__name__)
+                await asyncio.sleep(ai_credits.RETRY_EVERY_SECONDS)
+
         task = asyncio.create_task(retention_loop())
+        settle_task = asyncio.create_task(settle_loop()) if settlements else None
         yield
         task.cancel()
+        if settle_task:
+            settle_task.cancel()
         await asyncio.to_thread(drain)
 
     app = FastAPI(title="agentack-agents", lifespan=lifespan)
     app.state.store, app.state.builds, app.state.purge = store, builds, purge
-    app.state.lead_runs = lead_runs
+    app.state.lead_runs, app.state.settlements = lead_runs, settlements
     app.state.begin_shutdown, app.state.drain = begin_shutdown, drain
     app.add_middleware(_BodyLimit, limit=MAX_BODY_BYTES)  # inside CORS, so a 413 carries its headers
     if settings.agent_allowed_origin.strip():
@@ -328,6 +361,27 @@ def create_app(
         key = _bearer(request)
         agentack = AgenTackClient(settings.agentack_api_base_url, key, transport=agentack_transport)
         return agentack, await asyncio.to_thread(_check_key, agentack)
+
+    async def reserve_credits(account: dict, action: str, refund) -> ai_credits.Reservation | None:
+        """Ask AgenTack for credits before any model call; None when credits are off. A refusal (or no answer:
+        fail closed) is an ApiError, after `refund` gives back the allowance this service counted."""
+        if settlements is None:
+            return None
+        try:
+            return await asyncio.to_thread(settlements.reserve, str(account["account_id"]).strip(), action)
+        except (ai_credits.CreditsRefused, ai_credits.CreditsUnavailable) as exc:
+            await asyncio.to_thread(refund)
+            if isinstance(exc, ai_credits.CreditsUnavailable):
+                raise ApiError(
+                    503, "credits_unavailable", "AI credits can't be checked right now. Try again in a minute.",
+                    {"Retry-After": "60"},
+                ) from None
+            if exc.status == 404:  # unknown_account: AgenTack does not know whose key this is
+                raise ApiError(
+                    401, "unauthorized", "invalid or expired AgenTack key or token", {"WWW-Authenticate": "Bearer"}
+                ) from None
+            headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+            raise ApiError(exc.status, exc.code, exc.message, headers) from None
 
     def owned_chat(chat_id: str, owner: str) -> dict:
         chat = store.get_chat(chat_id)
@@ -468,6 +522,14 @@ def create_app(
         now = clock()
         builds.reserve(chat_id, now)
         pending = None
+        reservation = None
+        action = "edit" if site_id else "build"  # AI credits; answering questions is a new run of its own
+
+        def refund_build() -> None:
+            limits.refund_build(
+                store, kind=kind, owner_hash=owner, ip_hash=ip_hash, follow_up=bool(site_id), now=now
+            )
+
         try:
             if mode == "answers":
                 pending = await asyncio.to_thread(store.take_pending, chat_id)  # only one answer wins
@@ -478,6 +540,7 @@ def create_app(
                         limits.admit_build, store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash,
                         follow_up=False, now=now,
                     )
+                    reservation = await reserve_credits(account, action, refund_build)
                 except BaseException:
                     await asyncio.to_thread(store.set_pending, chat_id, pending)  # still waiting
                     raise
@@ -488,11 +551,16 @@ def create_app(
                     follow_up=False, now=now, count=False,
                 )
                 await asyncio.to_thread(limits.admit_plan, store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash, now=now)
+                reservation = await reserve_credits(
+                    account, action,
+                    lambda: limits.refund_plan(store, owner_hash=owner, ip_hash=ip_hash, now=now),
+                )
             elif mode == "build":
                 await asyncio.to_thread(
                     limits.admit_build, store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash,
                     follow_up=bool(site_id), now=now,
                 )
+                reservation = await reserve_credits(account, action, refund_build)
                 if chat and chat["pending"]:  # a message instead of answers: the questions are dropped
                     pending = await asyncio.to_thread(store.take_pending, chat_id)
             if chat is None:
@@ -503,59 +571,80 @@ def create_app(
             else:
                 extra = {"images": [{"path": n.path, "role": n.role} for _, n in images]} if images else None
                 await asyncio.to_thread(store.add_message, chat_id, "user", body.message, now, extra)
-        except BaseException:
+        except BaseException as exc:
             builds.release(chat_id)
+            if reservation:  # reserved, but the chat or its message could not be saved: no model call was made
+                await asyncio.to_thread(
+                    settlements.settle, reservation, "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed", 0
+                )
             raise
 
-        if mode == "answers":
-            request_text = pending["request"]
-        elif mode == "build" and not site_id:
-            # Until a site exists, the chat's earlier messages are part of the request ("try again").
-            earlier = [m["text"] for m in chat["messages"] if m["role"] == "user"] if chat else []
-            request_text = "\n\n".join([*earlier, body.message])
-        else:
-            request_text = body.message
-        if pending and pending.get("images"):  # images sent with the first message
-            new_paths = {f.path for f, _ in images}
-            images = [img for img in _load_images(pending["images"]) if img[0].path not in new_paths] + images
+        started = False
+        try:
+            if mode == "answers":
+                request_text = pending["request"]
+            elif mode == "build" and not site_id:
+                # Until a site exists, the chat's earlier messages are part of the request ("try again").
+                earlier = [m["text"] for m in chat["messages"] if m["role"] == "user"] if chat else []
+                request_text = "\n\n".join([*earlier, body.message])
+            else:
+                request_text = body.message
+            if pending and pending.get("images"):  # images sent with the first message
+                new_paths = {f.path for f, _ in images}
+                images = [img for img in _load_images(pending["images"]) if img[0].path not in new_paths] + images
 
-        def before_build() -> str | None:
-            try:
-                limits.admit_build(
-                    store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash, follow_up=False, now=clock()
-                )
-            except limits.LimitExceeded as exc:
-                return exc.code
-            return None
+            def before_build() -> str | None:
+                try:
+                    limits.admit_build(
+                        store, settings, kind=kind, owner_hash=owner, ip_hash=ip_hash, follow_up=False, now=clock()
+                    )
+                except limits.LimitExceeded as exc:
+                    return exc.code
+                return None
 
-        job = {
-            "chat_id": chat_id,
-            "owner": owner,
-            "request": request_text,
-            "agentack": agentack,
-            "site_id": site_id,
-            "files": chat["files"] if chat else None,
-            "allow_name": kind != limits.TRIAL,
-            "limits": site_limits,
-            "ask": mode == "ask",
-            "draft_plan": MasterPlan.model_validate(pending["plan"]) if mode == "answers" else None,
-            "answers": resolved,
-            "images": images,
-            "made_up": [MadeUp(**m) for m in chat["made_up"]] if chat and site_id else None,
-            "before_build": before_build if mode == "ask" else None,
-            "base_url": base_url(request),
-        }
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue = asyncio.Queue()
+            job = {
+                "chat_id": chat_id,
+                "owner": owner,
+                "request": request_text,
+                "agentack": agentack,
+                "site_id": site_id,
+                "files": chat["files"] if chat else None,
+                "allow_name": kind != limits.TRIAL,
+                "limits": site_limits,
+                "ask": mode == "ask",
+                "draft_plan": MasterPlan.model_validate(pending["plan"]) if mode == "answers" else None,
+                "answers": resolved,
+                "images": images,
+                "made_up": [MadeUp(**m) for m in chat["made_up"]] if chat and site_id else None,
+                "before_build": before_build if mode == "ask" else None,
+                "base_url": base_url(request),
+                "reservation": reservation,
+                "seen": set(),  # the types of the events the run sent, for its settlement
+            }
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue = asyncio.Queue()
 
-        def emit(item) -> None:
-            try:
-                loop.call_soon_threadsafe(queue.put_nowait, item)
-            except RuntimeError:  # loop closed (shutdown); the result is still saved
-                pass
+            def emit(item) -> None:
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, item)
+                except RuntimeError:  # loop closed (shutdown); the result is still saved
+                    pass
 
-        builds.attach(chat_id, emit)
-        threading.Thread(target=_run_build, args=(job, emit), daemon=True).start()
+            builds.attach(chat_id, emit)
+            if reservation:
+                runs[chat_id] = (reservation, job["seen"])
+            threading.Thread(target=_run_build, args=(job, emit), daemon=True).start()
+            started = True
+        except BaseException as exc:
+            if not started:  # nothing is running: the reservation and the build slot are ours to give back
+                runs.pop(chat_id, None)
+                builds.release(chat_id)
+                if reservation:
+                    await asyncio.to_thread(
+                        settlements.settle, reservation,
+                        "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed", 0,
+                    )
+            raise
         log.info("build.start chat=%s mode=%s follow_up=%s images=%d", chat_id, mode, bool(site_id), len(images))
 
         async def stream():
@@ -740,11 +829,20 @@ def create_app(
     def _run_build(job: dict, emit) -> None:
         """Runs in its own thread, so the build finishes and is saved even if the client leaves."""
         chat_id, started = job["chat_id"], time.monotonic()
+        reservation, seen = job["reservation"], job["seen"]
+        cost: list[int | None] = [0]  # millionths of a US dollar; 0 until a model is called, None: unknown
+        finished = False
+
         def on_call() -> None:
             limits.count_llm_call(store, clock())
 
         counted = LLMs(*(_Counted(c, on_call) for c in (llms.planner, llms.builder, llms.reviewer)))
         result = "failed"
+
+        def on_usage(build_id: str, kind: str, outcome: str, totals: dict) -> None:
+            cost[0] = ai_credits.cost_micros(totals)  # first: a ledger failure must not lose the cost
+            store.add_usage(build_id, job["owner"], kind, outcome, totals, clock())
+
         try:
             pipeline_events = run_pipeline(
                 job["request"],
@@ -764,11 +862,10 @@ def create_app(
                 stock=stock,
                 draw=draw,
                 changes_only=settings.llm_edit_mode == "patch",
-                on_usage=lambda build_id, kind, outcome, totals: store.add_usage(
-                    build_id, job["owner"], kind, outcome, totals, clock()
-                ),
+                on_usage=on_usage,
             )
             for event in pipeline_events:
+                seen.add(event.type)  # before anything that could fail: a published site is delivered
                 if event.type == "preview" and "url" not in event.data:
                     store.set_draft(chat_id, event.data["round"], event.files, clock())
                     event.data = {"url": preview_url(job["base_url"], chat_id, event.data["round"]), **event.data}
@@ -778,15 +875,25 @@ def create_app(
                 _save(chat_id, event, job)
                 result = event.type
                 emit(event)
+            finished = True
         except Exception as exc:
+            finished = True
             log.error("build.crashed chat=%s error=%s", chat_id, type(exc).__name__)
             event = Event("failed", {"code": "internal_error"})
             _save(chat_id, event, job)
             emit(event)
         finally:
+            row = None
+            if reservation and settlements:
+                runs.pop(chat_id, None)
+                # Not finished and not delivered: the thread was stopped (BaseException) -> cancelled.
+                outcome = ai_credits.outcome_of(seen) if finished or "published" in seen else "cancelled"
+                row = settlements.record(reservation, outcome, cost[0])  # saved first; sent after the stream is closed
             builds.release(chat_id)
             log.info("build.end chat=%s result=%s elapsed=%.1fs", chat_id, result, time.monotonic() - started)
             emit(None)
+            if row:
+                settlements.send(row)
 
     def _save(chat_id: str, event, job: dict | None = None) -> None:
         if not builds.abandoned(chat_id):  # already saved as failed(shutdown)
