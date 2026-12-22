@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import random
+from dataclasses import replace
 
 import pytest
 from PIL import ExifTags, Image
@@ -140,6 +141,27 @@ def test_three_images_share_the_trial_budget():
     assert [f.path for f, _ in out] == ["images/p0.webp", "images/p1.webp", "images/p2.webp"]
 
 
+def test_ten_photos_fit_every_plans_limits():
+    """The worst case: ten photos of pure noise, which don't compress at all."""
+    photos = [image_payload(f"p{i}.jpg", "photo", noisy_jpeg((800, 600), seed=i)) for i in range(10)]
+    for limits in (TRIAL_LIMITS, ACCOUNT_LIMITS, replace(ACCOUNT_LIMITS, kind="paid")):
+        out = prepare_images(photos, limits)
+        sizes = [file_bytes(f) for f, _ in out]
+        assert len(sizes) == 10
+        assert all(size <= limits.max_image_bytes for size in sizes), (limits.kind, sizes)
+        assert sum(sizes) <= limits.max_images_bytes, (limits.kind, sum(sizes))
+        # what is left of the whole site's size limit is enough for the pages and the stylesheets
+        assert limits.max_site_bytes - sum(sizes) >= 500_000
+
+
+def test_photos_that_would_pass_the_file_count_are_refused_before_publishing():
+    pages = [SiteFile(path=f"p{i}.html", content="<p>x</p>") for i in range(12)]
+    with pytest.raises(ImageError) as exc:
+        prepare_images([image_payload(f"p{i}.png", "photo", png_bytes()) for i in range(10)], TRIAL_LIMITS, pages)
+    assert exc.value.code == "image_too_large"  # 12 + 10 files is over the guest limit of 20
+    prepare_images([image_payload(f"p{i}.png", "photo", png_bytes()) for i in range(8)], TRIAL_LIMITS, pages)
+
+
 def test_a_logo_is_kept_smaller():
     [(_, note)] = prepared(png_bytes((2000, 1000)), role="logo", name="logo.png")
     assert (note.width, note.height) == (800, 400)
@@ -213,6 +235,21 @@ def test_images_wait_with_the_questions(tmp_path):
     assert any(f["path"] == "images/logo.webp" for f in env.agentack.sites["site_1"]["files"])
 
 
+def test_a_guest_site_with_ten_photos_fits_the_guest_rules(tmp_path):
+    env = Env(tmp_path, keys={TEST_KEY: "trial"}, agent_guest_builds=True)
+    env.llm.add((MasterPlan, plan()), (SiteFiles, guest_site()), (Review, review()))
+    # 10 files of about 450 KB: together under the 8 MiB body limit once in base64
+    images = [image_payload(f"p{i}.jpg", "photo", noisy_jpeg((800, 600), seed=i)) for i in range(10)]
+    _, events = post(env, "Padaria Sol, a bakery", images)
+    assert types(events)[-1] == "published"
+    files = [SiteFile(**f) for f in env.agentack.sites["site_1"]["files"]]
+    assert len(files) <= TRIAL_LIMITS.max_files
+    assert all(file_bytes(f) <= TRIAL_LIMITS.max_file_bytes for f in files)
+    assert sum(file_bytes(f) for f in files) <= TRIAL_LIMITS.max_site_bytes
+    assert sum(file_bytes(f) for f in files if f.path.startswith("images/")) <= TRIAL_LIMITS.max_images_bytes
+    assert sum(f.path.startswith("images/") for f in files) == 10
+
+
 def test_a_trial_site_with_an_image_fits_the_guest_rules(tmp_path):
     env = Env(tmp_path, keys={TEST_KEY: "trial"}, agent_guest_builds=True)
     env.llm.add((MasterPlan, plan()), (SiteFiles, guest_site()), (Review, review()))
@@ -234,10 +271,53 @@ def test_wrong_type_refused_before_any_llm_call(tmp_path, data, code):
     assert env.llm.calls == []
 
 
-def test_more_than_three_images(tmp_path):
+def test_more_than_ten_images(tmp_path):
     env = Env(tmp_path)
-    resp, _ = post(env, "Padaria Sol, a bakery", [image_payload(f"{i}.png", "photo", png_bytes()) for i in range(4)])
+    resp, _ = post(env, "Padaria Sol, a bakery", [image_payload(f"{i}.png", "photo", png_bytes()) for i in range(11)])
     assert resp.status_code == 422 and error_code(resp) == "validation_error"
+    assert env.llm.calls == []
+    with pytest.raises(ImageError):  # and the function itself says no, whatever calls it
+        prepare_images([image_payload(f"{i}.png", "photo", png_bytes()) for i in range(11)], ACCOUNT_LIMITS)
+
+
+def test_ten_images_are_accepted_and_all_reach_the_builder_and_the_site(tmp_path):
+    env = Env(tmp_path)
+    env.script_build()
+    images = [image_payload(f"photo-{i}.jpg", f"photo number {i}", noisy_jpeg((640, 480), seed=i)) for i in range(10)]
+    resp, events = post(env, "Padaria Sol, a bakery", images)
+    assert resp.status_code == 200 and types(events)[-1] == "published"
+    for i in range(10):
+        assert f"images/photo-{i}.webp" in env.llm.calls[1].prompt  # the Builder is told about every one
+        assert f"photo number {i}" in env.llm.calls[1].prompt
+    sent = {f["path"] for f in env.agentack.sites["site_1"]["files"]}
+    assert {f"images/photo-{i}.webp" for i in range(10)} <= sent
+
+
+def test_ten_images_sent_with_the_first_message_survive_the_questions(tmp_path):
+    from tests.test_questions import answer, ask
+
+    env = Env(tmp_path)
+    ask(env)
+    images = [image_payload(f"p{i}.png", "photo", png_bytes((300 + i, 200))) for i in range(10)]
+    _, events = post(env, "Padaria Sol, a bakery", images)
+    assert types(events)[-1] == "questions"
+    _, events = answer(env, events[0][1]["chat_id"], "skip")
+    assert types(events)[-1] == "published"
+    sent = {f["path"] for f in env.agentack.sites["site_1"]["files"]}
+    assert {f"images/p{i}.webp" for i in range(10)} <= sent
+
+
+def test_a_follow_up_adds_photos_to_a_site_that_has_some(tmp_path):
+    env = Env(tmp_path)
+    env.script_build()
+    first = [image_payload(f"a{i}.png", "photo", png_bytes((400, 300 + i))) for i in range(10)]
+    _, events = post(env, "Padaria Sol, a bakery", first)
+    env.script_build("more")
+    more = [image_payload(f"b{i}.png", "photo", png_bytes((400, 300 + i))) for i in range(10)]
+    _, events = post(env, "add these photos to the gallery", more, chat_id=events[0][1]["chat_id"])
+    assert types(events)[-1] == "published"
+    sent = {f["path"] for f in env.agentack.sites["site_1"]["files"]}
+    assert {f"images/a{i}.webp" for i in range(10)} | {f"images/b{i}.webp" for i in range(10)} <= sent
 
 
 def test_a_body_over_8_mib_is_413(tmp_path):

@@ -40,7 +40,7 @@ from agent.leads import categories as lead_categories
 from agent.leads import jobs as lead_jobs
 from agent.leads.understand import MAX_REQUEST_CHARS as LEAD_REQUEST_CHARS
 from agent.config import Settings, load_service_settings
-from agent.images import ImageError, ImageNote, prepare_images
+from agent.images import MAX_IMAGES, ImageError, ImageNote, prepare_images
 from agent.stock import from_settings as stock_from_settings
 from agent.pipeline import Event, LLMs, Models, make_llms, rename_request, run_pipeline
 from agent.publisher import AgenTackClient, AgenTackError
@@ -54,7 +54,7 @@ DB_FILE = "agentack-agents.sqlite3"
 RETENTION_EVERY_SECONDS = 3600
 MAX_TOKEN_CHARS = 512
 TITLE_CHARS = 80
-MAX_BODY_BYTES = 8 * 1024 * 1024  # room for 3 images in base64; bigger is 413 payload_too_large
+MAX_BODY_BYTES = 8 * 1024 * 1024  # room for 10 photos of 600 KB in base64 (the build page sends at most 6 MB of photos); bigger is 413 payload_too_large
 # SSE through Cloudflare and any proxy: no caching, no compression or other changes (no-transform),
 # no buffering (X-Accel-Buffering). Pings keep the connection under Cloudflare's 100 s idle limit.
 SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
@@ -80,7 +80,7 @@ class BuildRequest(BaseModel):
     message: str | None = Field(default=None, min_length=1, max_length=4000)
     chat_id: str | None = Field(default=None, max_length=100)
     answers: dict[str, str] | Literal["skip"] | None = None
-    images: list[ImageIn] = Field(default_factory=list, max_length=3)
+    images: list[ImageIn] = Field(default_factory=list, max_length=MAX_IMAGES)
 
     @model_validator(mode="after")
     def _one_kind(self):

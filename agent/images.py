@@ -15,7 +15,7 @@ from PIL import Image, ImageOps
 from agent.checks import Limits, extension, file_bytes
 from agent.schemas import SiteFile
 
-MAX_IMAGES = 3
+MAX_IMAGES = 10
 MAX_PIXELS = 40_000_000
 MAX_SIDE = 1600
 MAX_LOGO_SIDE = 800
@@ -91,6 +91,8 @@ def prepare_images(images: list[dict], limits: Limits, existing: list[SiteFile] 
     for image in images:
         path = _unique_path(_safe_name(image["name"]), set(paths), len(paths) + 1)
         paths.append(path)
+    if len([f for f in existing or [] if f.path not in paths]) + len(paths) > limits.max_files:
+        raise ImageError("image_too_large", "the site has no room left for more files")
     kept_binary = sum(file_bytes(f) for f in existing or [] if f.encoding == "base64" and f.path not in paths)
     budget = limits.max_images_bytes - kept_binary
     out: list[tuple[SiteFile, ImageNote]] = []
