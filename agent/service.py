@@ -34,7 +34,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from agent import checks, events, limits, preview, render
+from agent import checks, events, limits, preview, render, screenshots
 from agent import credits as ai_credits
 from agent.leads import categories as lead_categories
 from agent.leads import jobs as lead_jobs
@@ -213,10 +213,12 @@ def create_app(
     clock=time.time,
     leads: lead_jobs.LeadDeps | None = None,
     credits_transport: httpx.BaseTransport | None = None,
+    screenshot_client=None,
 ) -> FastAPI:
     settings = settings or Settings()
     store = Store(Path(settings.agent_data_dir) / DB_FILE)
     llms = llms or make_llms(settings)
+    reader = screenshots.from_settings(settings, screenshot_client)  # None: the step is off
     models = Models(settings.llm_model_planner, settings.llm_model_builder, settings.llm_model_reviewer)
     stock = stock_from_settings(settings)
     draw = render.check_and_fix_pages if settings.agent_draw_check else None
@@ -509,7 +511,7 @@ def create_app(
         else:
             mode = "build"
 
-        images = []
+        images, uploads = [], []
         if body.images:
             current = chat["files"] if chat and chat["files"] else []
             try:
@@ -518,6 +520,8 @@ def create_app(
                 )
             except ImageError as exc:
                 raise ApiError(422, exc.code, exc.message) from None
+            if reader is not None:  # checked above; the build thread reads them before anything else does
+                uploads = [i.model_dump() for i in body.images]
 
         now = clock()
         builds.reserve(chat_id, now)
@@ -589,9 +593,11 @@ def create_app(
                 request_text = "\n\n".join([*earlier, body.message])
             else:
                 request_text = body.message
+            # With the screenshot step on, this request's pictures are only what it returns, in the build thread.
+            ready = [] if uploads else images
             if pending and pending.get("images"):  # images sent with the first message
-                new_paths = {f.path for f, _ in images}
-                images = [img for img in _load_images(pending["images"]) if img[0].path not in new_paths] + images
+                new_paths = {f.path for f, _ in ready}
+                ready = [img for img in _load_images(pending["images"]) if img[0].path not in new_paths] + ready
 
             def before_build() -> str | None:
                 try:
@@ -614,7 +620,9 @@ def create_app(
                 "ask": mode == "ask",
                 "draft_plan": MasterPlan.model_validate(pending["plan"]) if mode == "answers" else None,
                 "answers": resolved,
-                "images": images,
+                "images": ready,
+                "uploads": uploads,
+                "left_out_pictures": tuple((pending or {}).get("left_out_pictures") or (0, 0)),
                 "made_up": [MadeUp(**m) for m in chat["made_up"]] if chat and site_id else None,
                 "before_build": before_build if mode == "ask" else None,
                 "base_url": base_url(request),
@@ -645,7 +653,7 @@ def create_app(
                         "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed", 0,
                     )
             raise
-        log.info("build.start chat=%s mode=%s follow_up=%s images=%d", chat_id, mode, bool(site_id), len(images))
+        log.info("build.start chat=%s mode=%s follow_up=%s images=%d", chat_id, mode, bool(site_id), len(body.images))
 
         async def stream():
             yield _sse("chat", {"chat_id": chat_id})
@@ -857,6 +865,8 @@ def create_app(
                 draft_plan=job["draft_plan"],
                 answers=job["answers"],
                 images=job["images"],
+                screen=(lambda: reader.screen(job["uploads"], job["limits"], job["files"] or [])) if job["uploads"] else None,
+                left_out_pictures=job["left_out_pictures"],
                 made_up=job["made_up"],
                 before_build=job["before_build"],
                 stock=stock,
@@ -902,11 +912,14 @@ def create_app(
     def _record(chat_id: str, event, job: dict | None = None) -> None:
         now, d = clock(), event.data
         if event.type == "questions":
-            images = [{"file": f.model_dump(), "note": n.as_dict()} for f, n in (job or {}).get("images", [])]
+            images = [{"file": f.model_dump(), "note": n.as_dict()} for f, n in event.internal["images"]]
             plan = event.internal["plan"]
             store.set_pending(
                 chat_id,
-                {"plan": plan.model_dump(), "questions": d["questions"], "request": job["request"], "images": images},
+                {
+                    "plan": plan.model_dump(), "questions": d["questions"], "request": job["request"], "images": images,
+                    "left_out_pictures": event.internal["left_out_pictures"],
+                },
             )
             store.add_message(chat_id, "service", "A few questions before building.", now, {"questions": d["questions"]})
         elif event.type == "summary":

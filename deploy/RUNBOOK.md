@@ -564,3 +564,68 @@ unset KEY
 
 Another account's key must get `404` on all three. To turn it off: `AGENT_LEADS_ENABLED=false` and
 `docker compose up -d --wait`; searches already finished are deleted by the usual retention.
+
+## 12. Reading uploaded screenshots (off by default)
+
+A screenshot someone uploads is replaced by the photos cut out of it (`agent/screenshots.py`). It uses Amazon
+Nova 2 Lite with an IAM user of its own that may only invoke that model.
+
+### 12a. The IAM user and key (your machine, admin profile)
+
+Check where the `eu.` profile routes; the regions must be the ones in `deploy/iam-screenshots.json`:
+
+```bash
+aws bedrock get-inference-profile --profile agentack --region eu-north-1 --inference-profile-identifier eu.amazon.nova-2-lite-v1:0 --query '{profile:inferenceProfileArn,models:models[].modelArn}'
+```
+
+```bash
+aws iam create-user --profile agentack --user-name agentack-agents-screenshots
+```
+
+```bash
+sed "s/ACCOUNT_ID/$(aws sts get-caller-identity --profile agentack --query Account --output text)/g" deploy/iam-screenshots.json > /tmp/iam-screenshots.json
+```
+
+```bash
+aws iam put-user-policy --profile agentack --user-name agentack-agents-screenshots --policy-name invoke-nova-2-lite-eu --policy-document file:///tmp/iam-screenshots.json
+```
+
+```bash
+aws iam create-access-key --profile agentack --user-name agentack-agents-screenshots
+```
+
+The secret is shown once. Put it only in `.env` files.
+
+### 12b. Try it on one screenshot first (your machine)
+
+```bash
+read -r "KEY_ID?Access key ID: " && read -rs "SECRET?Secret access key: " && echo
+```
+
+```bash
+LLM_MODEL_SCREENSHOTS=eu.amazon.nova-2-lite-v1:0 LLM_SCREENSHOTS_ACCESS_KEY_ID="$KEY_ID" LLM_SCREENSHOTS_SECRET_ACCESS_KEY="$SECRET" uv run python -m agent.screenshots ~/Desktop/screenshot.png
+```
+
+The cut-outs are in `out/screenshot-preview/`.
+
+### 12c. Turn it on (server)
+
+```bash
+cd /opt/agentack-agents
+git pull --ff-only
+```
+
+Add to `.env`:
+
+```bash
+LLM_MODEL_SCREENSHOTS=eu.amazon.nova-2-lite-v1:0
+LLM_SCREENSHOTS_REGION=eu-north-1
+LLM_SCREENSHOTS_ACCESS_KEY_ID=<key id>
+LLM_SCREENSHOTS_SECRET_ACCESS_KEY=<secret>
+```
+
+```bash
+docker compose up -d --build --wait
+```
+
+To turn it off, empty `LLM_MODEL_SCREENSHOTS` and run `docker compose up -d --wait`.

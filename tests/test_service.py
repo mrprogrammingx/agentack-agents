@@ -45,7 +45,7 @@ class Clock:
 
 
 class Env:
-    def __init__(self, tmp_path: Path, keys=None, accounts=None, credits=None, **overrides):
+    def __init__(self, tmp_path: Path, keys=None, accounts=None, credits=None, screenshot_client=None, **overrides):
         values = dict(
             agent_data_dir=str(tmp_path),
             agent_hash_secret="test-hash-secret",
@@ -69,6 +69,7 @@ class Env:
             agentack_transport=self.agentack.transport(),
             clock=self.clock,
             credits_transport=credits.transport() if credits is not None else None,
+            screenshot_client=screenshot_client,
         )
         self.client = TestClient(self.app)
         self.db_path = tmp_path / DB_FILE

@@ -1,0 +1,29 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "Profile",
+      "Effect": "Allow",
+      "Action": "bedrock:InvokeModel",
+      "Resource": "arn:aws:bedrock:eu-north-1:ACCOUNT_ID:inference-profile/eu.amazon.nova-2-lite-v1:0"
+    },
+    {
+      "Sid": "ModelBehindTheProfile",
+      "Effect": "Allow",
+      "Action": "bedrock:InvokeModel",
+      "Resource": [
+        "arn:aws:bedrock:eu-north-1::foundation-model/amazon.nova-2-lite-v1:0",
+        "arn:aws:bedrock:eu-central-1::foundation-model/amazon.nova-2-lite-v1:0",
+        "arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-2-lite-v1:0",
+        "arn:aws:bedrock:eu-west-3::foundation-model/amazon.nova-2-lite-v1:0",
+        "arn:aws:bedrock:eu-south-1::foundation-model/amazon.nova-2-lite-v1:0",
+        "arn:aws:bedrock:eu-south-2::foundation-model/amazon.nova-2-lite-v1:0"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "bedrock:InferenceProfileArn": "arn:aws:bedrock:eu-north-1:ACCOUNT_ID:inference-profile/eu.amazon.nova-2-lite-v1:0"
+        }
+      }
+    }
+  ]
+}

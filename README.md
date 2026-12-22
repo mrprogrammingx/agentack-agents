@@ -95,6 +95,7 @@ agent/
   questions.py    cleaning the Planner's questions, checking answers
   stream_paths.py file paths from the Builder's partial JSON output
   images.py       the person's images: type by bytes, metadata stripped, resized to WebP (Pillow)
+  screenshots.py  uploaded screenshots: found by a vision model, their photos cut out; off by default
   preview.py      signed draft-preview tokens and the headers drafts are served with
   agents/         planner.py, builder.py, reviewer.py and their prompts/*.md
   checks.py       local copy of AgenTack's upload rules (per kind) + external-URL and broken-link checks
