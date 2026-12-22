@@ -25,6 +25,7 @@ from agent.agents import builder, planner, reviewer
 from agent.design import styles
 from agent.events import clip, clip_list
 from agent.llm import FallbackLLM, LLMClient, LLMError
+from agent.screenshots import Screened
 from agent.stock import photo_checker, picture_checker
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.schemas import Issue, MadeUp, MasterPlan, Review, SiteFile, SiteFiles
@@ -119,6 +120,8 @@ def run_pipeline(
     draw: Callable[[list[SiteFile], list[str]], list[Issue]] | None = None,
     on_usage: Callable[[str, str, str, dict], None] | None = None,
     changes_only: bool = False,
+    screen: Callable[[], Screened] | None = None,
+    left_out_pictures: tuple[int, int] = (0, 0),
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -135,10 +138,13 @@ def run_pipeline(
     `on_usage(build id, kind, outcome, {model: token counts})` gets the run's tokens when it ends; the
     outcome is the last event's type, or "error" for a run that didn't get to one. With `changes_only`, a
     Builder call that has current files (a follow-up, a fix round) asks for its changes only (agent/patch.py).
+    `screen` (agent/screenshots.py, when on) checks this request's uploads before any other model sees them and
+    returns the pictures to use; they join `images`. `left_out_pictures` (left out, over the limit) carries an
+    earlier run's counts over a round of questions.
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
     try:
-        if site_id is not None and not images and (name := rename_request(request)):
+        if site_id is not None and not images and screen is None and (name := rename_request(request)):
             result = agentack.rename_site(site_id, name)
             yield Event("renamed", {"url": result.url, "site_id": result.site_id, "name": name})
             return
@@ -149,6 +155,7 @@ def run_pipeline(
                 for event in _run(
                     request, llms, agentack, models, site_id, current_files, allow_name, limits,
                     ask, draft_plan, answers, images or [], made_up, before_build, stock, draw, changes_only,
+                    screen, left_out_pictures,
                 ):
                     if event.type in ("questions", "published", "refused", "failed"):
                         outcome = event.type
@@ -201,12 +208,20 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
     ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None, changes_only=False,
+    screen=None, left_out_pictures=(0, 0),
 ) -> Iterator[Event]:
     follow_up = site_id is not None
     # The style the site was built in ("" from before styles); None for a new site.
     current_style = styles.of_site(current_files or []) if follow_up else None
 
     yield Event("planning")
+    left_out_count, over_limit = left_out_pictures
+    if screen is not None:
+        with _timed("screenshots"):
+            screened = screen()
+        new = {f.path for f, _ in screened.images}
+        images = [i for i in images if i[0].path not in new] + screened.images
+        left_out_count, over_limit = left_out_count + screened.left_out, over_limit + screened.over_limit
     with _timed("planning"):
         if draft_plan is not None and answers is not None:
             plan = planner.revise(llms.planner, models.planner, request, draft_plan, answers)
@@ -219,7 +234,9 @@ def _run(
                 language = i18n.resolve_language(request, plan.request_language, plan.language)
                 questions = with_kinds_question(questions, language, plan.interface_texts)
             if questions and not plan.refusal.strip():
-                yield Event("questions", {"questions": questions}, internal={"plan": plan})
+                yield Event("questions", {"questions": questions}, internal={
+                    "plan": plan, "images": images, "left_out_pictures": [left_out_count, over_limit],
+                })
                 return
         else:
             plan = planner.plan(llms.planner, models.planner, request, current_files, style=current_style)
@@ -522,6 +539,7 @@ def _run(
             add = " ".join(filter(None, [structure.ask_for_work(talk), add]))
         unshown = sum(1 for f in chosen.files if f.path in off)  # never dropped: kept in the files, named here
         add = " ".join(filter(None, [details.picture_line(unshown, talk), add]))
+        add = " ".join(filter(None, [details.left_out_line(left_out_count, over_limit, talk), add]))
         built = chosen.built
         if removed_pages:
             titles = [p.title for p in plan.pages if p.path in removed_pages]
@@ -677,6 +695,7 @@ def summary_event(
         if made_up:
             text = clip(text + " Some details are made up; replace them with real ones.", 400)
     if add:
+        add = clip(add, 360)
         text = f"{clip(text, 399 - len(add))} {add}"
     suggestions = []
     for s in built.suggestions:

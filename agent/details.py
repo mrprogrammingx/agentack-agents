@@ -160,6 +160,63 @@ _PICTURE = {
 }
 
 
+# Uploads the screenshot step left out (agent/screenshots.py). language -> (one picture, several pictures)
+_LEFT_OUT = {
+    "en": ("One picture you attached was left out: no clean photo could be taken from it safely. Send the photo itself.",
+           "Some pictures you attached were left out: no clean photo could be taken from them safely. Send the photos themselves."),
+    "fa": ("یکی از تصویرهایتان کنار گذاشته شد: نشد با اطمینان عکس تمیزی از آن برداشت. خود عکس را بفرستید.",
+           "چند تصویرتان کنار گذاشته شد: نشد با اطمینان عکس تمیزی از آنها برداشت. خود عکس‌ها را بفرستید."),
+    "ar": ("استُبعدت إحدى صورك: تعذّر استخراج صورة نظيفة منها بأمان. أرسل الصورة نفسها.",
+           "استُبعدت بعض صورك: تعذّر استخراج صور نظيفة منها بأمان. أرسل الصور نفسها."),
+    "ru": ("Одна из ваших картинок не использована: из неё нельзя было надёжно взять чистое фото. Пришлите само фото.",
+           "Некоторые ваши картинки не использованы: из них нельзя было надёжно взять чистое фото. Пришлите сами фото."),
+    "uk": ("Одну з ваших картинок не використано: з неї не вдалося надійно взяти чисте фото. Надішліть саме фото.",
+           "Деякі ваші картинки не використано: з них не вдалося надійно взяти чисте фото. Надішліть самі фото."),
+    "hy": ("Ձեր նկարներից մեկը չի օգտագործվել․ դրանից հնարավոր չեղավ վստահորեն մաքուր լուսանկար վերցնել։ Ուղարկեք հենց լուսանկարը։",
+           "Ձեր որոշ նկարներ չեն օգտագործվել․ դրանցից հնարավոր չեղավ վստահորեն մաքուր լուսանկար վերցնել։ Ուղարկեք հենց լուսանկարները։"),
+    "es": ("No usamos una de tus imágenes: no se pudo sacar de ella una foto limpia con seguridad. Envía la foto original.",
+           "No usamos algunas de tus imágenes: no se pudo sacar de ellas una foto limpia con seguridad. Envía las fotos originales."),
+    "fr": ("Une de vos images a été écartée : impossible d’en tirer une photo propre de façon sûre. Envoyez la photo elle-même.",
+           "Certaines de vos images ont été écartées : impossible d’en tirer une photo propre de façon sûre. Envoyez les photos elles-mêmes."),
+    "de": ("Eines Ihrer Bilder wurde weggelassen: Daraus ließ sich kein sauberes Foto sicher gewinnen. Schicken Sie das Foto selbst.",
+           "Einige Ihrer Bilder wurden weggelassen: Daraus ließ sich kein sauberes Foto sicher gewinnen. Schicken Sie die Fotos selbst."),
+    "pt": ("Uma das suas imagens ficou de fora: não foi possível tirar dela uma foto limpa com segurança. Envie a própria foto.",
+           "Algumas das suas imagens ficaram de fora: não foi possível tirar delas uma foto limpa com segurança. Envie as próprias fotos."),
+    "it": ("Una delle tue immagini è stata esclusa: non è stato possibile ricavarne con certezza una foto pulita. Invia la foto originale.",
+           "Alcune delle tue immagini sono state escluse: non è stato possibile ricavarne con certezza una foto pulita. Invia le foto originali."),
+    "tr": ("Resimlerinizden biri kullanılmadı: ondan güvenle temiz bir fotoğraf alınamadı. Fotoğrafın kendisini gönderin.",
+           "Bazı resimleriniz kullanılmadı: onlardan güvenle temiz bir fotoğraf alınamadı. Fotoğrafların kendisini gönderin."),
+}
+
+# Photos cut from screenshots that did not fit the site's file count or size.
+_OVER_LIMIT = {
+    "en": "Not every photo in your screenshots fit on the site.",
+    "fa": "همهٔ عکس‌های اسکرین‌شات‌ها در سایت جا نشد.",
+    "ar": "لم تتسع كل الصور الموجودة في لقطات الشاشة في الموقع.",
+    "ru": "Не все фото из ваших скриншотов поместились на сайт.",
+    "uk": "Не всі фото з ваших скриншотів помістилися на сайт.",
+    "hy": "Ձեր էկրանի նկարների ոչ բոլոր լուսանկարներն են տեղավորվել կայքում։",
+    "es": "No todas las fotos de tus capturas cupieron en el sitio.",
+    "fr": "Toutes les photos de vos captures d’écran n’ont pas pu tenir sur le site.",
+    "de": "Nicht alle Fotos aus Ihren Screenshots passten auf die Website.",
+    "pt": "Nem todas as fotos das suas capturas de tela couberam no site.",
+    "it": "Non tutte le foto dei tuoi screenshot sono entrate nel sito.",
+    "tr": "Ekran görüntülerinizdeki fotoğrafların tümü siteye sığmadı.",
+}
+
+
+def left_out_line(count: int, over_limit: int, language: str) -> str:
+    """What the person hears about uploads the screenshot step did not use; "" when it used everything."""
+    short = (language or "").strip().lower().replace("_", "-").split("-")[0]
+    lines = []
+    if count > 0:
+        texts = _LEFT_OUT.get(short, _LEFT_OUT["en"])
+        lines.append(texts[min(count, 2) - 1])
+    if over_limit > 0:
+        lines.append(_OVER_LIMIT.get(short, _OVER_LIMIT["en"]))
+    return " ".join(lines)
+
+
 def picture_line(count: int, language: str) -> str:
     """One plain sentence for `count` attached pictures that don't fit the business, in `language` (English when
     we have no words for it: the person must hear about their picture); "" for none."""

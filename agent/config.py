@@ -162,6 +162,27 @@ class Settings(BaseSettings):
     llm_model_leads: str = ""
     llm_leads_role_arn: str = ""
     llm_leads_max_tokens: int = 4000
+    # Reading uploaded screenshots (agent/screenshots.py). Off unless the model is set. Its key may only
+    # invoke that model.
+    llm_model_screenshots: str = ""
+    llm_screenshots_region: str = "eu-north-1"
+    llm_screenshots_access_key_id: SecretStr = SecretStr("")
+    llm_screenshots_secret_access_key: SecretStr = SecretStr("")
+    llm_screenshots_timeout_seconds: float = 20.0
+
+    def screenshots_problems(self) -> list[str]:
+        """Why the screenshot step can't run with these settings (only when its model is set)."""
+        if not self.llm_model_screenshots.strip():
+            return []
+        problems = []
+        if not self.llm_screenshots_region.strip():
+            problems.append("LLM_SCREENSHOTS_REGION is missing")
+        for name in ("llm_screenshots_access_key_id", "llm_screenshots_secret_access_key"):
+            if not getattr(self, name).get_secret_value().strip():
+                problems.append(f"{name.upper()} is missing; LLM_MODEL_SCREENSHOTS is set")
+        if self.llm_screenshots_timeout_seconds <= 0:
+            problems.append("LLM_SCREENSHOTS_TIMEOUT_SECONDS must be positive")
+        return problems
 
     def credits_on(self) -> bool:
         return bool(self.agent_credits_url.strip() and self.agent_credits_secret.get_secret_value().strip())
@@ -322,6 +343,7 @@ class Settings(BaseSettings):
                 " https unless localhost (e.g. https://www.example.com)"
             )
         problems += self.credits_problems()
+        problems += self.screenshots_problems()
         if self.agent_leads_enabled:
             problems += self.leads_problems()
         return list(dict.fromkeys(problems))

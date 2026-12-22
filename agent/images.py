@@ -40,12 +40,15 @@ class ImageNote:
     height: int
     bytes: int
     role: str
+    small: bool = False  # cut out of a screenshot (agent/screenshots.py) and too small to be shown large
 
     def line(self) -> str:
         kind = "the logo" if self.role.strip().lower() == "logo" else (
             "a photo" if self.role.strip().lower() == "photo" else f'"{self.role}"'
         )
-        return f"- {self.path}: {self.width}×{self.height} px, {max(1, self.bytes // 1000)} KB, role: {kind}"
+        return f"- {self.path}: {self.width}×{self.height} px, {max(1, self.bytes // 1000)} KB, role: {kind}" + (
+            "; small: show it no larger than its size, never as a large banner or background" if self.small else ""
+        )
 
     def as_dict(self) -> dict:
         return asdict(self)
