@@ -12,7 +12,7 @@ Three agents in plain Python. Each agent is one system prompt plus one LLM call,
 against a Pydantic schema.
 
 ```
-user request [+ up to 3 of the person's images: checked, stripped of metadata, resized, images/*.webp]
+user request [+ up to 10 of the person's images: checked, stripped of metadata, resized, images/*.webp]
   → Planner:   request → MasterPlan; the first message of a new chat may also get ≤ 3 questions,
                and then the chat waits; the answers (or "skip") make one more Planner call
                (AGENT_ASK_QUESTIONS=false: never asks; new chats build straight away)

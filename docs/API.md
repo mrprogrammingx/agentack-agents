@@ -49,9 +49,13 @@ product origin (`AGENT_ALLOWED_ORIGIN`).
 | `message` | string | 1 to 4,000 characters. Required unless `answers` is sent; not allowed with `answers`. |
 | `chat_id` | string or null | At most 100 characters. `null` or absent: a new chat. Required with `answers`. |
 | `answers` | object or the string `"skip"` | Only for a chat waiting for answers (see "Questions"). |
-| `images` | array of Image | 0 to 3 images. Only with `message` (a new build or a follow-up). |
+| `images` | array of Image | 0 to 10 images. Only with `message` (a new build or a follow-up). |
 
 Any other field is `422 validation_error`.
+
+The 8 MiB body limit covers all images together (base64 is a third larger than the file), so 10 photos fit when
+their files add up to about 6 MB, 600 KB each on average. A page that lets people add photos should shrink them
+before sending.
 
 **Image** (the person's own photos or logo):
 
