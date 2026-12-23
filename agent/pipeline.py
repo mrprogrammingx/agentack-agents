@@ -619,7 +619,10 @@ def shop_queries(plan: MasterPlan, said: str, skipped: bool) -> list[str]:
     if skipped and not styles.sells_goods(said):
         general = [q for q in stock_photos.GENERAL_SHOP if q != hero]
         return [hero, *general[:stock_photos.MAX_STOCK - 2]]
-    return [hero, *queries[1:]]
+    queries = [hero, *queries[1:]]
+    if len(queries) > 3:  # a grid of kinds: the one the first screen's search named needs a photo of its own too
+        queries += stock_photos.missing_goods(queries, f"{said.replace(plan.site_name or said, ' ')} {queries[0]}")
+    return queries[:stock_photos.MAX_STOCK]
 
 
 _ABOUT_PAGE = re.compile(r"(?:^|/)about(?:[-_]us)?\.html?$", re.IGNORECASE)

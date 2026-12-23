@@ -20,7 +20,7 @@ _GOODS = (
     r"chocolates?|pasta|bread|cakes?|sweets|decorations?|ornaments?)"
 )
 _STUFF = (
-    r"(?:(?:soy|beeswax|wax|scented|natural|ceramic|clay|stoneware|porcelain|glass|wood|wooden|leather|silver|gold|wool|"
+    r"(?:(?:home|household|soy|beeswax|wax|scented|natural|ceramic|clay|stoneware|porcelain|glass|wood|wooden|leather|silver|gold|wool|"
     r"woollen|linen|cotton|silk|felt|paper|small)\s+){0,2}"
 )
 _NEEDS_IT = re.compile(r"(?:\b(?:not|never|no|non|than|versus|vs\.?|like|between|\w+ly)|%|\bisn['’]t|\baren['’]t)[\s-]+$", re.I)

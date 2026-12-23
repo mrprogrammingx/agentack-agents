@@ -588,7 +588,22 @@ _CLAIMS = {
         _L + r"шифр\w*", _L + r"գաղտնագր\w*"),
     "handmade goods": (
         r"\bhand[- ]?(?:made|crafted|built|sewn|painted|poured|thrown)\b|\bmass[- ]produced\b|\bby hand\b|\bmade to order\b",
+        r"\bhand[- ](?:shaped|dipped|tied|finished|woven|knitted|cut|rolled)\b|\bwheel[- ]?thrown\b",
+        r"\bnot (?:by|in|on|from) (?:an? |the )?(?:machines?|factor(?:y|ies)|production lines?)\b",
+        r"\bno two (?:\w+ )?(?:are |is )?(?:\w+ )?(?:alike|the same)\b|\bmark of the (?:person|maker|hands?)\b",
         _L + r"دست ?(?:ساز|دوز)", _AR + r"(?:مصنوع|صنع) يدوي\w*", _L + r"ручн\w+ работ\w*", _L + r"ձեռագործ\w*"),
+    # Two live shops said "small batches", "natural wax", "locally sourced and foraged": none of it was theirs.
+    "small batches": (
+        r"\bsmall[- ]batch(?:es)?\b|\b(?:small|limited) (?:runs|batches)\b", _L + r"небольши\w+ парти\w+"),
+    "where materials come from": (
+        r"\blocal(?:ly)?[- ](?:sourced|grown|foraged|picked|materials|ingredients|produce|suppliers?|farms?|farmers)\b",
+        r"\blocal (?:and \w+ )(?:\w+ )?(?:materials|ingredients|produce)\b|\bforaged\b|\ball[- ]natural\b",
+        r"\b(?:natural|organic|sustainable|recycled|ethical|eco[- ]friendly) (?:\w+ )?(?:wax|ingredients?|materials?|dyes?|"
+        r"fib(?:er|re)s?|cotton|clay|produce|oils?)\b",
+        r"\b(?:ethically|sustainably|responsibly|organically) (?:sourced|made|grown|produced)\b|\beco[- ]friendly\b",
+        _L + r"مواد (?:اولیه )?(?:طبیعی|محلی|ارگانیک)", _AR + r"(?:مواد|مكونات) (?:طبيعية|محلية|عضوية)" + _E,
+        _L + r"(?:натуральн|местн|экологичн)\w+ (?:материал|ингредиент|воск|продукт)\w*",
+        _L + r"(?:բնական|տեղական) (?:նյութ|մոմ|բաղադրիչ|մթերք)\w*"),
     "awards": (
         r"\bawards\b|\baward[- ]winning\b|\ban award\b",
         _L + r"برنده (?:ی )?جایزه", _L + r"جایزه", _AR + r"جائزة" + _E,
