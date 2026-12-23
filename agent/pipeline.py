@@ -120,6 +120,7 @@ def run_pipeline(
     draw: Callable[[list[SiteFile], list[str]], list[Issue]] | None = None,
     on_usage: Callable[[str, str, str, dict], None] | None = None,
     changes_only: bool = False,
+    fix_changes_only: bool = False,
     screen: Callable[[], Screened] | None = None,
     left_out_pictures: tuple[int, ...] = (0, 0, 0),
 ) -> Iterator[Event]:
@@ -137,7 +138,8 @@ def run_pipeline(
     still drawn broken after the last fix round ends with failed("broken_layout"), its problems listed.
     `on_usage(build id, kind, outcome, {model: token counts})` gets the run's tokens when it ends; the
     outcome is the last event's type, or "error" for a run that didn't get to one. With `changes_only`, a
-    Builder call that has current files (a follow-up, a fix round) asks for its changes only (agent/patch.py).
+    Builder call that has current files (a follow-up, a fix round) asks for its changes only (agent/patch.py);
+    with `fix_changes_only`, only a fix round does.
     `screen` (agent/screenshots.py, when on) checks this request's uploads before any other model sees them and
     returns the pictures to use; they join `images`. `left_out_pictures` (left out, over the limit, not checked) carries an
     earlier run's counts over a round of questions.
@@ -155,7 +157,7 @@ def run_pipeline(
                 for event in _run(
                     request, llms, agentack, models, site_id, current_files, allow_name, limits,
                     ask, draft_plan, answers, images or [], made_up, before_build, stock, draw, changes_only,
-                    screen, left_out_pictures,
+                    fix_changes_only, screen, left_out_pictures,
                 ):
                     if event.type in ("questions", "published", "refused", "failed"):
                         outcome = event.type
@@ -208,7 +210,7 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
     ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None, changes_only=False,
-    screen=None, left_out_pictures=(0, 0, 0),
+    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0),
 ) -> Iterator[Event]:
     follow_up = site_id is not None
     # The style the site was built in ("" from before styles); None for a new site.
@@ -374,6 +376,7 @@ def _run(
     talk_language = i18n.resolve_language(request, plan.request_language, plan.language)
     base = shown
     rounds = 0
+    repaired: _Attempt | None = None  # the attempt a fix round starts from
     while True:
         if rounds == 0:
             yield Event("building")
@@ -384,7 +387,8 @@ def _run(
                 lambda on_file: builder.build(
                     llms.builder, models.builder, plan, request, issues, base,
                     limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours, restyle=restyle,
-                    changes_only=changes_only,
+                    changes_only=changes_only or (fix_changes_only and rounds > 0),
+                    previous=repaired.built if repaired else None,
                 ),
                 rounds,
             )
@@ -458,8 +462,9 @@ def _run(
             chosen = attempt
         elif rounds < MAX_FIX_ROUNDS:
             issues = attempt.check_issues or attempt.review.issues or [_vague_fail()]
-            issues = [*issues, *(i for i in attempt.lessons if i not in issues)]
-            base, rounds = files, rounds + 1
+            if not (changes_only or fix_changes_only):  # lessons are for a whole rewrite: code already put them right
+                issues = [*issues, *(i for i in attempt.lessons if i not in issues)]
+            base, rounds, repaired = files, rounds + 1, attempt
             continue
         else:
             log.info("pipeline.cap_reached attempts=%d", len(attempts))
@@ -539,7 +544,7 @@ def _run(
                 log.warning("pipeline.publish_rejected code=%s", exc.code)
                 chosen.rejected = True
                 issues = [Issue(category="agentack", detail=f"Upload rejected ({exc.code}): {exc.message}")]
-                base, rounds = chosen.files, rounds + 1
+                base, rounds, repaired = chosen.files, rounds + 1, chosen
                 continue
             raise
 

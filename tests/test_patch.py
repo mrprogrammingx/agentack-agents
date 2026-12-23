@@ -8,7 +8,7 @@ import pytest
 from agent import patch
 from agent.agents import builder
 from agent.llm import LLMError, fits_bedrock_limits, json_schema_for
-from agent.schemas import MasterPlan, Review, SiteChanges, SiteFile, SiteFiles
+from agent.schemas import Issue, MasterPlan, Review, SiteChanges, SiteFile, SiteFiles
 from agent.stream_paths import FilePaths
 from tests.fakes import FakeLLM, plan, review, site
 from tests.test_service import Env
@@ -98,3 +98,59 @@ def test_a_follow_up_through_the_service_in_patch_mode(tmp_path):
     _, events = env.build("say warm rolls", chat_id=events[0][1]["chat_id"])
     assert events[-1][0] == "published" and env.llm.script == []
     assert "Warm rolls" in env.llm.calls[-1].prompt  # the Reviewer sees the merged site
+
+
+def test_spaces_and_line_breaks_may_differ_but_words_may_not():
+    current = [SiteFile(path="index.html", content='<div class="a">\n    <p>Open\n    late</p>\n</div><p>Open now</p>')]
+
+    def edit(find):
+        return patch.apply(current, changes(edits=[{"path": "index.html", "find": find, "replace": "X"}]))[0].content
+
+    assert edit('<div class="a">\n  <p>Open late</p>') == "X\n</div><p>Open now</p>"
+    with pytest.raises(patch.PatchRejected, match="not_found"):
+        edit("<p>Open  early</p>")
+    with pytest.raises(patch.PatchRejected, match="not_found"):
+        edit(" \n ")
+    twice = [SiteFile(path="index.html", content="<p>a\nb</p><p>a\tb</p>")]
+    with pytest.raises(patch.PatchRejected, match="ambiguous"):
+        patch.apply(twice, changes(edits=[{"path": "index.html", "find": "a b", "replace": "X"}]))
+
+
+ISSUE = Issue(category="quality", path="index.html", detail="wrong hours")
+FIRST = SiteFiles(files=[], summary="A bakery site", made_up=[{"what": "hours", "value": "9-5"}])
+
+
+def test_a_repair_keeps_the_first_words_and_is_not_sent_our_css():
+    llm = FakeLLM([(SiteChanges, {"edits": [HOURS], "summary": "Fixed the hours"})])
+    built = build(llm, issues=[ISSUE], changes_only=True, previous=FIRST)
+    assert (built.summary, built.made_up) == (FIRST.summary, FIRST.made_up) and "8-7" in built.files[0].content
+    assert "body{}" not in llm.calls[0].prompt and "=== base.css (the system's own" in llm.calls[0].prompt
+
+
+def test_a_repair_that_does_not_fit_is_written_whole_with_every_file_shown():
+    llm = FakeLLM([(SiteChanges, {"edits": [{**HOURS, "find": "nope"}]}), (SiteFiles, site("Whole"))])
+    assert build(llm, issues=[ISSUE], changes_only=True, previous=FIRST).files
+    assert "body{}" in llm.calls[1].prompt
+
+
+def test_the_service_repairs_with_changes_by_default_and_writes_edits_whole(tmp_path):
+    env = Env(tmp_path, agent_ask_questions=False)
+    failed = review(passed=False, issues=[{"category": "request", "path": "index.html", "detail": "say warm rolls"}])
+    env.llm.add((MasterPlan, plan()), (SiteFiles, site("Fresh bread daily")), (Review, failed),
+                (SiteChanges, {"edits": [{"path": "index.html", "find": "Fresh bread daily", "replace": "Warm rolls"}]}),
+                (Review, review()))
+    _, events = env.build()
+    assert events[-1][0] == "published" and "Warm rolls" in env.llm.calls[-1].prompt
+    env.llm.add((MasterPlan, plan()), (SiteFiles, site("Cakes")), (Review, review()))
+    _, events = env.build("now say cakes", chat_id=events[0][1]["chat_id"])
+    assert events[-1][0] == "published" and env.llm.script == []
+
+
+def test_edits_are_found_in_the_file_as_shown_else_one_after_another():
+    current = [SiteFile(path="index.html", content="<b>one</b><i>two</i>")]
+
+    def edited(*pairs):
+        return patch.apply(current, changes(edits=[{"path": "index.html", "find": a, "replace": b} for a, b in pairs]))[0].content
+
+    assert edited(("one", "two"), ("two", "three")) == "<b>two</b><i>three</i>"
+    assert edited(("one", "four"), ("four</b>", "five</b>")) == "<b>five</b><i>two</i>"  # the second edits the first

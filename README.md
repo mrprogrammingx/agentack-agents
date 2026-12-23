@@ -365,10 +365,16 @@ until a paid tier, whose terms rule that out, is configured, and tell signed-in 
 
 ## Edit mode
 
-`LLM_EDIT_MODE=patch` makes the Builder return only its changes for edits and fix rounds: find-and-replace
-pairs, whole new files and deletions. `agent/patch.py` applies all of them or none, then the merged site goes
-through the same checks, review and publish. When they don't fit, the Builder writes the whole site as with the
-default, `full`. The logs say `builder.patch_applied` or `builder.patch_rejected`.
+Two settings choose whether the Builder writes every file again (`full`) or returns only its changes (`patch`:
+find-and-replace pairs, whole new files and deletions):
+
+- `LLM_FIX_MODE` (default `patch`): fix rounds, when the checks or the Reviewer send a site back. The Builder is
+  asked to change only what the issues name, and is not sent `base.css`, which it may not change.
+- `LLM_EDIT_MODE` (default `full`): the person's own edits. `patch` here also makes fix rounds `patch`.
+
+`agent/patch.py` applies all of the changes or none (a `find` may differ from the file in spaces and line breaks
+only), then the merged site goes through the same checks, review and publish. When they don't fit, the Builder
+writes the whole site. The logs say `builder.patch_applied` or `builder.patch_rejected`.
 
 ## Tests
 

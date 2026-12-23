@@ -872,6 +872,7 @@ def create_app(
                 stock=stock,
                 draw=draw,
                 changes_only=settings.llm_edit_mode == "patch",
+                fix_changes_only=settings.llm_fix_mode == "patch",
                 on_usage=on_usage,
             )
             for event in pipeline_events:
