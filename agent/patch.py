@@ -48,15 +48,15 @@ def _edited(text: str, edits: list) -> str:
     return text
 
 
-def apply(current: list[SiteFile], changes: SiteChanges) -> list[SiteFile]:
+def apply(current: list[SiteFile], changes: SiteChanges, *, may_be_empty: bool = False) -> list[SiteFile]:
     """The site's text files after `changes`. base.css and binary files are never changed or returned
-    (the pipeline carries them)."""
+    (the pipeline carries them). `may_be_empty`: no change to any file is an answer too."""
     kept = {f.path for f in current if f.encoding != "utf8"} | {BASE_CSS}
     files = {f.path: f.content for f in current if f.path not in kept}
     new = [f.path for f in changes.new_files]
     deleted = set(changes.delete)
     edited = {e.path for e in changes.edits}
-    if not (changes.edits or new or deleted):
+    if not (changes.edits or new or deleted or may_be_empty):
         raise PatchRejected("empty")
     if len(set(new)) != len(new) or edited & (set(new) | deleted) or deleted & set(new):
         raise PatchRejected("conflict")

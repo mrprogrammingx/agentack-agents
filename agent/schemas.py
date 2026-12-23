@@ -153,6 +153,16 @@ class SiteChanges(BaseModel):
     )
 
 
+class SiteRepair(SiteChanges):
+    """SiteChanges in a fix round: null leaves what was already written as it is, an empty list empties it."""
+
+    made_up: list[MadeUp] | None = Field(
+        default=None, description="null if still right; else the whole corrected list ([] if nothing is made up now)"
+    )
+    summary: str | None = Field(default=None, description="null if still true; else the corrected summary")
+    suggestions: list[Suggestion] | None = Field(default=None, description="null if they still fit; else the corrected ones")
+
+
 class Issue(BaseModel):
     category: str = Field(
         description="One of: request, links, mobile, placeholder, accessibility, safety, other"

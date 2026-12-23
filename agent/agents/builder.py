@@ -4,17 +4,19 @@ With `on_file`, the completion is streamed and `on_file(path)` is called once pe
 the path appears in the output (never the contents).
 """
 
+import html
+import json
 import logging
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
-from agent import patch
-from agent.checks import Limits
+from agent import patch, quality
+from agent.checks import Limits, extension
 from agent.design import styles
 from agent.design.fonts import script_for
 from agent.llm import LLMError
-from agent.schemas import Issue, MadeUp, MasterPlan, SiteChanges, SiteFile, SiteFiles
+from agent.schemas import Issue, MadeUp, MasterPlan, SiteChanges, SiteFile, SiteFiles, SiteRepair
 from agent.stream_paths import FilePaths
 
 PROMPT = (Path(__file__).parent / "prompts" / "builder.md").read_text(encoding="utf-8")
@@ -33,7 +35,9 @@ CHANGES_ONLY = (
     "This overrides every instruction to return the complete site or every file. Code applies your answer to the "
     "current files; whatever you don't mention stays exactly as it is.\n"
     "- `edits`: `find` is copied character for character from the current file, whitespace and line breaks "
-    "included, and is long enough to occur there exactly once. Edits apply in order.\n"
+    "included, and is long enough to occur there exactly once (a link or button often stands in the menu and the "
+    "footer too: take in the line before it). Copy every `find` from the file as shown, not as an earlier edit "
+    "leaves it, and never let two overlap.\n"
     "- `new_files`: the whole content of a new file, or of a file you are mostly rewriting. Never edit and "
     "rewrite the same file.\n"
     "- `delete`: files to remove.\n"
@@ -44,8 +48,9 @@ FIX_ONLY = (
     "\n- This is a repair of a finished site. Make the smallest edits that fix the issues listed, and nothing else: "
     "never reword, restyle, reorder or swap a picture the issues don't name. An issue that names a class or a "
     "wording may stand on several pages: fix each.\n"
-    "- Leave `summary` and `suggestions` empty: the ones already written are kept. Fill `made_up` (the whole list) "
-    "only if a fix changes it."
+    "- The person reads `made_up`, `summary` and `suggestions` as shown under \"What the person is told\". Return null "
+    "for each that is still true. If a fix removes, renames or adds something they mention, or an issue says the "
+    "list is incomplete, return that one corrected and whole. If only these need fixing, return no edits."
 )
 log = logging.getLogger(__name__)
 RESTYLE = (
@@ -76,7 +81,9 @@ def build(
     """With `changes_only` and a current site, the model is asked for its changes, which are applied here;
     if they don't fit, it is asked once for the whole site as usual. A restyle is always written whole.
     `previous`: in a fix round with `changes_only`, the answer being repaired. Only the issues are then to change,
-    its summary, suggestions and made-up list stay, and base.css (ours, never the Builder's to change) isn't sent."""
+    its summary, suggestions and made-up list stay unless it corrects them (`_retold`), and base.css (ours, never the
+    Builder's to change) is sent only if an issue names it."""
+    repair = bool(issues) and previous is not None
     parts = [
         f"## User request\n{request}",
         f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts'})}",
@@ -94,7 +101,10 @@ def build(
     where = len(parts)
     if current_files:
         parts.append("## Current files\n" + format_files(current_files))
-    if made_up:
+    if repair:  # the list to correct is the one of the answer being repaired
+        parts.append("## What the person is told\n" + json.dumps(
+            previous.model_dump(include={"made_up", "summary", "suggestions"}), ensure_ascii=False, indent=2))
+    elif made_up:
         parts.append("## Made up so far (previous list)\n" + "\n".join(f"- {m.what}: {m.value}" for m in made_up))
     if restyle:
         parts.append(RESTYLE)
@@ -116,22 +126,21 @@ def build(
 
     if changes_only and current_files and not restyle:
         wanted = "Fix every issue above." if issues else "Apply the user's request to the current site."
-        repair = bool(issues) and previous is not None
         whole = parts[where]
-        if repair and base_css:
+        if repair and base_css and not any("base.css" in i.detail for i in issues):
             parts[where] = "## Current files\n" + format_files([f for f in current_files if f.path != "base.css"]) + (
                 "\n\n=== base.css (the system's own, linked on every page; not shown, never to change) ===")
         try:
             data = ask(f"{wanted} Return only your changes.", system + CHANGES_ONLY + (FIX_ONLY if repair else ""),
-                       SiteChanges, ("edits", "new_files"))
-            changes = SiteChanges.model_validate(data)
-            files = patch.apply(current_files, changes)
+                       SiteRepair if repair else SiteChanges, ("edits", "new_files"))
+            changes = (SiteRepair if repair else SiteChanges).model_validate(data)
+            told = _retold(previous, changes, current_files, request) if repair else None
+            files = patch.apply(current_files, changes, may_be_empty=repair and told(current_files) != previous.model_copy(
+                update={"files": current_files}))
             log.info("builder.patch_applied edits=%d new_files=%d deleted=%d", len(changes.edits),
                      len(changes.new_files), len(changes.delete))
             if repair:
-                return SiteFiles(files=files, made_up=changes.made_up or previous.made_up,
-                                 summary=previous.summary or changes.summary,
-                                 suggestions=previous.suggestions or changes.suggestions)
+                return told(files)
             return SiteFiles(files=files, made_up=changes.made_up, summary=changes.summary,
                              suggestions=changes.suggestions)
         except patch.PatchRejected as exc:
@@ -142,6 +151,43 @@ def build(
             log.warning("builder.patch_rejected reason=%s", exc.code)
         parts[where] = whole
     return SiteFiles.model_validate(ask(task, system, SiteFiles, ("files",)))
+
+
+def _words(files: list[SiteFile]) -> str:
+    """Everything the pages say, for looking a made-up value up."""
+    pages = [f.content for f in files if f.encoding == "utf8" and extension(f.path) == "html"]
+    return " ".join(f"{quality.page_text(p)} {quality.plain(html.unescape(p))}" for p in pages).casefold()
+
+
+def _retold(previous: SiteFiles, changes: SiteRepair, current: list[SiteFile], request: str):
+    """files -> the repaired answer, with what the person is told kept true whatever the model forgot: a made-up
+    detail still on a page stays listed (unless the person gave it), and one that left the pages leaves the list, the
+    summary and the suggestions."""
+
+    def seen(value: str, text: str) -> bool:
+        value = quality.plain(value).casefold()
+        return bool(value) and value in text
+
+    def told(files: list[SiteFile]) -> SiteFiles:
+        before, now, asked = _words(current), _words(files), quality.plain(request).casefold()
+        gone = [m.value for m in previous.made_up if seen(m.value, before) and not seen(m.value, now)]
+        if changes.made_up is None:
+            made_up = [m for m in previous.made_up if m.value not in gone]
+        else:
+            listed = " | ".join(quality.plain(m.value) for m in changes.made_up).casefold()
+            made_up = changes.made_up + [m for m in previous.made_up if seen(m.value, now)
+                                         and not seen(m.value, listed) and not seen(m.value, asked)]
+        summary, suggestions = changes.summary, changes.suggestions
+        if summary is None:
+            pages_gone = any(extension(path) == "html" for path in changes.delete)
+            told_gone = any(seen(v, quality.plain(previous.summary).casefold()) for v in gone)
+            summary = "" if pages_gone or told_gone else previous.summary  # empty: the pipeline writes a plain one
+        if suggestions is None:
+            suggestions = [s for s in previous.suggestions
+                           if not any(seen(v, quality.plain(f"{s.label} {s.message}").casefold()) for v in gone)]
+        return SiteFiles(files=files, made_up=made_up, summary=summary, suggestions=suggestions)
+
+    return told
 
 
 def _watch(on_file: Callable[[str], None], lists: tuple[str, ...]):

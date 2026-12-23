@@ -601,6 +601,16 @@ _NOT_CLAIMS = (
     r"(?:նվեր(?:ի)?|ssl)[- ]սերտիֆիկատ\w*",
     r"\bprivacy (?:policy|notice)\b", r"\bsecure (?:your|a|my) (?:spot|place|seat|table|booking|appointment)\b",
     r"\bsecurity (?:guards?|services?|systems?|cameras?|company)\b",
+    r"\b(?:wash|wip|rins|clean|dry|dri|deliver)\w*(?: \w+){0,2} by hand\b",  # care or delivery, not how it was made
+)
+# The person saying they make it themselves, in other words than "handmade".
+_MAKES_IT = (
+    r"\b(?:i|we) (?:\w+ ){0,2}(?:make|sew|knit|paint|craft|build|pour|throw|carve|weave|crochet|bake)\b[^.!?\n]{0,60}"
+    r"\b(?:myself|ourselves|(?:my|our) (?:own )?hands)\b",
+    r"\b(?:делаю|шью|вяжу|варю|леплю|делаем|шьем|шьём)\b(?: \w+){0,3} сам[аи]?\b",
+    r"\bсам[аи]? (?:\w+ ){0,2}(?:делаю|шью|вяжу|варю|леплю|делаем|шьем|шьём)\b", r"\bсвоими руками\b",
+    r"با دست ?(?:های)? خود", r"خودم (?:\w+ ){0,3}(?:می ?سازم|می ?دوزم|می ?بافم|درست می ?کنم)",
+    r"(?:أصنع|اصنع|أخيط|اخيط)\w*(?: \w+){0,3} بنفسي",
 )
 
 
@@ -611,6 +621,7 @@ def _arabic(pattern: str) -> str:
 _CLAIMS = {kind: re.compile(_arabic("|".join(f"(?:{p})" for p in ps)), re.I) for kind, ps in _CLAIMS.items()}
 CLAIM_KINDS = tuple(_CLAIMS)
 _NOT_CLAIMS = re.compile(_arabic("|".join(_NOT_CLAIMS)), re.I)
+_MAKES_IT = re.compile(_arabic("|".join(_MAKES_IT)), re.I)
 _MARKS = re.compile("[ً-ْٰ]")  # Arabic vowel marks: مرخّص, مجاناً
 _META = re.compile(r"""<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*>""", re.I)
 _CONTENT = re.compile(r"""\bcontent\s*=\s*(["'])(.*?)\1""", re.I | re.S)
@@ -636,6 +647,11 @@ def claim(kind: str, text: str) -> str | None:
     return m.group(0) if m else None
 
 
+def gave(kind: str, said: str) -> bool:
+    """Whether the person's words (plain()) make this claim, also as "I sew them all myself"."""
+    return bool(claim(kind, said) or (kind == "handmade goods" and _MAKES_IT.search(said)))
+
+
 def unprovided_claims(files: list[SiteFile], given: str, before: dict[str, str] | None = None) -> list[Issue]:
     """Claims on a page that the person never made. `given`: their words; `before`: the pages as they were
     (what a page already said on a follow-up is left alone)."""
@@ -646,7 +662,7 @@ def unprovided_claims(files: list[SiteFile], given: str, before: dict[str, str] 
             continue
         text = page_text(f.content)
         for kind in _CLAIMS:
-            if (found := claim(kind, text)) and not claim(kind, said):
+            if (found := claim(kind, text)) and not gave(kind, said):
                 out.append(Issue(category="quality", path=f.path, detail=(
                     f'claims {kind} ("{found}"), which the person did not say; remove it or reword it '
                     "without the claim")))

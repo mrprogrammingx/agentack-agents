@@ -369,7 +369,9 @@ Two settings choose whether the Builder writes every file again (`full`) or retu
 find-and-replace pairs, whole new files and deletions):
 
 - `LLM_FIX_MODE` (default `patch`): fix rounds, when the checks or the Reviewer send a site back. The Builder is
-  asked to change only what the issues name, and is not sent `base.css`, which it may not change.
+  asked to change only what the issues name, and is sent `base.css`, which it may not change, only if an issue
+  names it. It sees the summary, made-up list and suggestions and corrects what a fix made false; code keeps a
+  made-up detail listed while it is on a page and drops it once it is gone.
 - `LLM_EDIT_MODE` (default `full`): the person's own edits. `patch` here also makes fix rounds `patch`.
 
 `agent/patch.py` applies all of the changes or none (a `find` may differ from the file in spaces and line breaks

@@ -464,7 +464,7 @@ def _run(
             issues = attempt.check_issues or attempt.review.issues or [_vague_fail()]
             if not (changes_only or fix_changes_only):  # lessons are for a whole rewrite: code already put them right
                 issues = [*issues, *(i for i in attempt.lessons if i not in issues)]
-            base, rounds, repaired = files, rounds + 1, attempt
+            base, rounds, repaired = attempt.files, rounds + 1, attempt  # with the colours the drawn check fixed
             continue
         else:
             log.info("pipeline.cap_reached attempts=%d", len(attempts))

@@ -2,8 +2,8 @@
 
 A live build paid for two fix rounds only to lose the word "handmade": the Planner wrote it, the Builder copied it and
 quality.unprovided_claims refused it. English "handmade candles" is as good as "candles", so the word goes from the
-plan before the Builder reads it and from the pages before they are checked. What can't go without breaking the
-sentence ("everything is handmade") stays, for the check to report.
+plan before the Builder reads it and from the pages before they are checked. Only right before the goods themselves:
+code can't tell what else a sentence means ("Why handmade matters", "wash by hand"). The rest stays for agent/reword.py.
 """
 
 import re
@@ -12,15 +12,28 @@ from agent import quality
 from agent.schemas import MasterPlan
 
 _KIND = "handmade goods"
-_NOT_AFTER = r"(?!(?:and|or|in|by|with|from|for|to|at|on|here|using|but|of|as|the|a|an|our|your|every|each)\b)"
+_GOODS = (
+    r"(?:candles?|soaps?|wax|melts?|mugs?|cups?|bowls?|plates?|vases?|pots?|pottery|ceramics|tableware|tiles?|jewell?ery|"
+    r"rings?|earrings?|necklaces?|bracelets?|pendants?|bags?|purses?|wallets?|belts?|shoes|clothes|clothing|dresse?s?|"
+    r"shirts?|scar(?:f|ves)|hats?|blankets?|quilts?|cushions?|rugs?|carpets?|toys?|dolls?|furniture|tables?|chairs?|"
+    r"shelves|lamps?|baskets?|frames?|cards?|notebooks?|signs?|gifts?|goods|items?|objects?|pieces|products?|"
+    r"chocolates?|pasta|bread|cakes?|sweets|decorations?|ornaments?)"
+)
+_STUFF = (
+    r"(?:(?:soy|beeswax|wax|scented|natural|ceramic|clay|stoneware|porcelain|glass|wood|wooden|leather|silver|gold|wool|"
+    r"woollen|linen|cotton|silk|felt|paper|small)\s+){0,2}"
+)
+_NEEDS_IT = re.compile(r"(?:\b(?:not|never|no|non|than|versus|vs\.?|like|between|\w+ly)|%|\bisn['’]t|\baren['’]t)[\s-]+$", re.I)
 _ADJECTIVE = re.compile(
-    rf"(?P<article>\ba\s+)?\b(?P<word>hand[- ]?(?:made|crafted|built|sewn|painted|poured|thrown))\s+{_NOT_AFTER}(?P<next>[a-z])", re.I)
-_BY_HAND = re.compile(r"(?<=[a-z]ed)\s+by hand\b(?=\s*[.,;:!?—–]|\s+(?:in|with|and|for|at|every|each)\b|\s*$)", re.I)
+    rf"(?P<article>\ba\s+)?\b(?P<word>hand[- ]?(?:made|crafted|built|sewn|painted|poured|thrown))\s+"
+    rf"(?={_STUFF}{_GOODS}\b)(?P<next>[a-z])", re.I)
 WORDS = re.compile(r"(<(script|style|svg)\b.*?</\2\s*>|<!--.*?-->|<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>)", re.I | re.S)
 TEXT_ATTR = re.compile(r"""(\s(?:alt|content|title|aria-label)\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
 
 
 def _adjective(m: re.Match) -> str:
+    if _NEEDS_IT.search(m.string[:m.start()]):  # "truly handmade pieces", "not handmade soap"
+        return m[0]
     article, word, letter = m.group("article") or "", m.group("word"), m.group("next")
     if article and letter.lower() in "aeiou":
         article = article[0] + "n" + article[1:]
@@ -28,11 +41,11 @@ def _adjective(m: re.Match) -> str:
 
 
 def soften(text: str) -> str:
-    return _BY_HAND.sub("", _ADJECTIVE.sub(_adjective, text))
+    return _ADJECTIVE.sub(_adjective, text)
 
 
 def _said(given: str) -> bool:
-    return bool(quality.claim(_KIND, quality.plain(given)))
+    return quality.gave(_KIND, quality.plain(given))
 
 
 def soften_page(html: str, given: str) -> str:
