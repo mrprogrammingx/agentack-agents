@@ -43,6 +43,12 @@ def review(
                      + "\n".join(f"- {d}" for d in doubts))
     data = llm.chat(model, PROMPT, [{"role": "user", "content": "\n\n".join(parts)}], Review)
     result = Review.model_validate(data)
+    if any(f.path == "base.css" for f in files):
+        # The system adds and links base.css itself; a live review called it missing and paid for a rewrite.
+        kept = [i for i in result.issues if i.category.strip().lower() == "safety" or "base.css" not in i.detail]
+        if result.issues and not kept:
+            result.passed = True
+        result.issues = kept
     if result.issues:
         result.passed = False  # any reported issue blocks a pass
     return result

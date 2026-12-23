@@ -43,7 +43,7 @@ def mark(css: str) -> str:
     return styles.of_site([SiteFile(path="base.css", content=css)])
 
 
-SHOP_CAP = 17750  # 12500 before the redesign; the layer is 17562 bytes
+SHOP_CAP = 21500  # 12500 before the redesign, 17750 before the shared polish; the layer is 21250 characters
 
 # ---- composing ---------------------------------------------------------------------------------------
 

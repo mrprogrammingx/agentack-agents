@@ -14,3 +14,33 @@
 .split .steps > li { flex: none; border-top: 0; padding-top: 0; display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); column-gap: var(--space-2); align-items: start; }
 .split .steps > li::before { grid-row: 1 / span 20; line-height: 1.1; }
 .split .steps > li > * { grid-column: 2; }
+
+/* Rhythm: clear space between sections, never a screen of nothing. One value for every style; the section holds
+   it, so its container adds only the little that keeps words off an edge when a page sets the section's to 0. */
+:root { --space-5: clamp(2.75rem, 6vw, 4.75rem); }
+.section > .container { padding-block: var(--space-1); }
+/* Two plain sections in a row share one background: one space between them, not two. */
+.section[class="section"]:not([style]) + .section[class="section"]:not([style]) { padding-top: 0; }
+/* A dark band right above the dark footer: the footer goes a shade deeper, so they read as two things. */
+main:has(> .section--dark:last-child) + .site-footer { background: color-mix(in srgb, var(--dark) 78%, #000); }
+/* Nothing is drawn for a heading with nothing under it, or an empty column beside text. */
+.site-footer .container > div:has(> :is(h2, h3, h4)):not(:has(a, p, li, address, img)) { display: none; }
+.split > [aria-hidden="true"]:empty { display: none; }
+@media (min-width: 860px) { .split:has(> [aria-hidden="true"]:empty) { grid-template-columns: minmax(0, 44rem); } }
+/* A card's title is a card's title, also when the page wrote it as an <h2>. */
+.card h2 { font-size: clamp(1.3rem, 2.2vw, 1.65rem); }
+.split p { max-width: 38rem; }
+::selection { background: var(--accent); color: var(--on-accent); }
+/* Blocks settle into place as they are scrolled to, in browsers that can do it without a script. Moved only, never
+   faded: the words are readable at every moment. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .section > .container > :is(.split, .grid, .rows, .steps, .menu, .products, .tiles, .gallery, .feature-list) {
+      animation: settle linear both; animation-timeline: view(); animation-range: entry 0% entry 60%; }
+  }
+}
+@keyframes settle { from { translate: 0 2rem; } to { translate: 0 0; } }
+/* A card without a photo beside cards that have one: tinted, its words large at the foot, never a blank box. */
+.grid:has(> .card img) > .card:not(:has(img)) { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.grid:has(> .card img) > .card:not(:has(img)) h3 { margin-top: auto; font-size: clamp(1.4rem, 2.2vw, 1.8rem); }
+.grid:has(> .card img) > .card:not(:has(img)) .button { margin-top: 0; }

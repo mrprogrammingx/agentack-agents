@@ -47,6 +47,9 @@ class FakeLLM:
             # Unless a test scripts that answer, it is "yes", and the call is not recorded.
             if schema.__name__ == "PhotoFit" and not (self.script and self.script[0][0].__name__ == "PhotoFit"):
                 return {"fits": True}
+            # The same for rewording unproven claims (agent/reword.py): unless scripted, nothing is reworded.
+            if schema.__name__ == "Rewordings" and not (self.script and self.script[0][0].__name__ == "Rewordings"):
+                return {"texts": []}
             self.calls.append(Call(model, schema.__name__, messages[-1]["content"]))
             assert self.script, f"unexpected LLM call for {schema.__name__}"
             expected, response = self.script.pop(0)

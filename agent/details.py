@@ -188,6 +188,34 @@ _LEFT_OUT = {
            "Bazı resimleriniz kullanılmadı: onlardan güvenle temiz bir fotoğraf alınamadı. Fotoğrafların kendisini gönderin."),
 }
 
+# Uploads the screenshot step could not check (the model did not answer): (one picture, several pictures)
+_UNCHECKED = {
+    "en": ("One picture you attached could not be checked and was left out. Please send it again.",
+           "Some pictures you attached could not be checked and were left out. Please send them again."),
+    "fa": ("یکی از تصویرهایتان بررسی نشد و کنار گذاشته شد. لطفاً دوباره بفرستید.",
+           "چند تصویرتان بررسی نشد و کنار گذاشته شد. لطفاً دوباره بفرستید."),
+    "ar": ("تعذّر فحص إحدى صورك فاستُبعدت. أرسلها مرة أخرى من فضلك.",
+           "تعذّر فحص بعض صورك فاستُبعدت. أرسلها مرة أخرى من فضلك."),
+    "ru": ("Одну из ваших картинок не удалось проверить, она не использована. Пришлите её ещё раз.",
+           "Некоторые ваши картинки не удалось проверить, они не использованы. Пришлите их ещё раз."),
+    "uk": ("Одну з ваших картинок не вдалося перевірити, її не використано. Надішліть її ще раз.",
+           "Деякі ваші картинки не вдалося перевірити, їх не використано. Надішліть їх ще раз."),
+    "hy": ("Ձեր նկարներից մեկը հնարավոր չեղավ ստուգել, և այն չի օգտագործվել։ Խնդրում ենք նորից ուղարկել։",
+           "Ձեր որոշ նկարներ հնարավոր չեղավ ստուգել, և դրանք չեն օգտագործվել։ Խնդրում ենք նորից ուղարկել։"),
+    "es": ("No se pudo revisar una de tus imágenes y no la usamos. Envíala otra vez.",
+           "No se pudieron revisar algunas de tus imágenes y no las usamos. Envíalas otra vez."),
+    "fr": ("Une de vos images n’a pas pu être vérifiée et a été écartée. Renvoyez-la.",
+           "Certaines de vos images n’ont pas pu être vérifiées et ont été écartées. Renvoyez-les."),
+    "de": ("Eines Ihrer Bilder konnte nicht geprüft werden und wurde weggelassen. Bitte schicken Sie es noch einmal.",
+           "Einige Ihrer Bilder konnten nicht geprüft werden und wurden weggelassen. Bitte schicken Sie sie noch einmal."),
+    "pt": ("Não foi possível verificar uma das suas imagens e ela ficou de fora. Envie-a novamente.",
+           "Não foi possível verificar algumas das suas imagens e elas ficaram de fora. Envie-as novamente."),
+    "it": ("Non è stato possibile controllare una delle tue immagini, che è stata esclusa. Inviala di nuovo.",
+           "Non è stato possibile controllare alcune delle tue immagini, che sono state escluse. Inviale di nuovo."),
+    "tr": ("Resimlerinizden biri kontrol edilemedi ve kullanılmadı. Lütfen yeniden gönderin.",
+           "Bazı resimleriniz kontrol edilemedi ve kullanılmadı. Lütfen yeniden gönderin."),
+}
+
 # Photos cut from screenshots that did not fit the site's file count or size.
 _OVER_LIMIT = {
     "en": "Not every photo in your screenshots fit on the site.",
@@ -205,13 +233,15 @@ _OVER_LIMIT = {
 }
 
 
-def left_out_line(count: int, over_limit: int, language: str) -> str:
+def left_out_line(count: int, over_limit: int, language: str, unchecked: int = 0) -> str:
     """What the person hears about uploads the screenshot step did not use; "" when it used everything."""
     short = (language or "").strip().lower().replace("_", "-").split("-")[0]
     lines = []
     if count > 0:
         texts = _LEFT_OUT.get(short, _LEFT_OUT["en"])
         lines.append(texts[min(count, 2) - 1])
+    if unchecked > 0:
+        lines.append(_UNCHECKED.get(short, _UNCHECKED["en"])[min(unchecked, 2) - 1])
     if over_limit > 0:
         lines.append(_OVER_LIMIT.get(short, _OVER_LIMIT["en"]))
     return " ".join(lines)

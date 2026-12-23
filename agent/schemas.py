@@ -167,6 +167,17 @@ class PhotoFit(BaseModel):
     fits: bool = Field(description="true only if the photo plainly shows something this business and topic is about")
 
 
+class Reworded(BaseModel):
+    id: int
+    text: str
+
+
+class Rewordings(BaseModel):
+    """Sentences without a claim the person never made (agent/reword.py)."""
+
+    texts: list[Reworded] = Field(default_factory=list)
+
+
 class Review(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

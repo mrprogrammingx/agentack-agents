@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, checks, details, i18n, pages, quality, render, structure, usage
+from agent import autofix, checks, claims_fix, details, i18n, pages, quality, render, reword, structure, usage
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -121,7 +121,7 @@ def run_pipeline(
     on_usage: Callable[[str, str, str, dict], None] | None = None,
     changes_only: bool = False,
     screen: Callable[[], Screened] | None = None,
-    left_out_pictures: tuple[int, int] = (0, 0),
+    left_out_pictures: tuple[int, ...] = (0, 0, 0),
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -139,7 +139,7 @@ def run_pipeline(
     outcome is the last event's type, or "error" for a run that didn't get to one. With `changes_only`, a
     Builder call that has current files (a follow-up, a fix round) asks for its changes only (agent/patch.py).
     `screen` (agent/screenshots.py, when on) checks this request's uploads before any other model sees them and
-    returns the pictures to use; they join `images`. `left_out_pictures` (left out, over the limit) carries an
+    returns the pictures to use; they join `images`. `left_out_pictures` (left out, over the limit, not checked) carries an
     earlier run's counts over a round of questions.
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
@@ -208,20 +208,21 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
     ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None, changes_only=False,
-    screen=None, left_out_pictures=(0, 0),
+    screen=None, left_out_pictures=(0, 0, 0),
 ) -> Iterator[Event]:
     follow_up = site_id is not None
     # The style the site was built in ("" from before styles); None for a new site.
     current_style = styles.of_site(current_files or []) if follow_up else None
 
     yield Event("planning")
-    left_out_count, over_limit = left_out_pictures
+    left_out_count, over_limit, unchecked = (*left_out_pictures, 0, 0, 0)[:3]  # two from before the third
     if screen is not None:
         with _timed("screenshots"):
             screened = screen()
         new = {f.path for f, _ in screened.images}
         images = [i for i in images if i[0].path not in new] + screened.images
         left_out_count, over_limit = left_out_count + screened.left_out, over_limit + screened.over_limit
+        unchecked += screened.unchecked
     with _timed("planning"):
         if draft_plan is not None and answers is not None:
             plan = planner.revise(llms.planner, models.planner, request, draft_plan, answers)
@@ -235,7 +236,7 @@ def _run(
                 questions = with_kinds_question(questions, language, plan.interface_texts)
             if questions and not plan.refusal.strip():
                 yield Event("questions", {"questions": questions}, internal={
-                    "plan": plan, "images": images, "left_out_pictures": [left_out_count, over_limit],
+                    "plan": plan, "images": images, "left_out_pictures": [left_out_count, over_limit, unchecked],
                 })
                 return
         else:
@@ -251,6 +252,7 @@ def _run(
     if not follow_up:
         said = "\n".join([request, *(a["answer"] for a in _answers(answers))])
         plan = structure.scrub_plan(plan, said)
+        plan = claims_fix.soften_plan(plan, said)  # never tell the Builder to write what the checks refuse
         plan = planner.without_brand_name(plan, said)  # never "Telegram Trading", nor "Openss" from @openss
         if plan.style == "shop":
             skipped = kinds_skipped(_answers(answers))
@@ -410,7 +412,13 @@ def _run(
         doubts: list[str] = []
         lessons: list[Issue] = []
         if ours:
-            found += quality.unprovided_claims(files, given, before)
+            claims = quality.unprovided_claims(files, given, before)
+            if claims:  # a sentence or two: reworded by the small model, not by rewriting the site
+                with _timed("rewording"):
+                    files, n = reword.reword(llms.reviewer, models.reviewer, files, given, before)
+                log.info("pipeline.reworded round=%d texts=%d", rounds, n)
+                claims = quality.unprovided_claims(files, given, before) if n else claims
+            found += claims
             found += [i for i in structure.footer_pages_problems(files) if i not in found]
             style = styles.of_site(files)
             if style:
@@ -431,8 +439,11 @@ def _run(
                 unmentioned, doubts = structure.review_unmentioned(files, given)
                 found += [i for i in unmentioned if i not in found]
         attempt = _Attempt(files, found, built, rounds, doubts=doubts, lessons=lessons)
-        if not found:  # drawing is only worth it once the code checks pass
-            attempt.check_issues = drawn_issues(attempt)
+        if all(i.category == "quality" for i in found):
+            # Drawn with the other complaints still open too, so one fix round hears them all: a live build spent
+            # both rounds on code checks and only then learnt that a caption was cut off. A site with missing or
+            # cut-off files is not worth drawing yet.
+            attempt.check_issues = found + [i for i in drawn_issues(attempt) if i not in found]
         attempts.append(attempt)
         yield Event("checks", progress("problems", attempt.check_issues, talk_language))
         if not attempt.check_issues:
@@ -539,7 +550,7 @@ def _run(
             add = " ".join(filter(None, [structure.ask_for_work(talk), add]))
         unshown = sum(1 for f in chosen.files if f.path in off)  # never dropped: kept in the files, named here
         add = " ".join(filter(None, [details.picture_line(unshown, talk), add]))
-        add = " ".join(filter(None, [details.left_out_line(left_out_count, over_limit, talk), add]))
+        add = " ".join(filter(None, [details.left_out_line(left_out_count, over_limit, talk, unchecked), add]))
         built = chosen.built
         if removed_pages:
             titles = [p.title for p in plan.pages if p.path in removed_pages]

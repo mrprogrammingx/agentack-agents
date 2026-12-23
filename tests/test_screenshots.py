@@ -102,18 +102,25 @@ def pixels(file) -> Image.Image:
     "[]",
     '{"screenshot": "yes", "photos": []}',
     '{"screenshot": true}',
-    answer(True, ([0, 0, 1200, 500], "x")),
-    answer(True, ([0, 0, float("nan"), 500], "x")),
-    answer(True, ([0, 0, True, 500], "x")),
-    answer(True, ([0, 0, "300", 500], "x")),
-    answer(True, ([0, 0, 500], "x")),
-    answer(True, ([100, 100, 120, 500], "too thin")),
-    answer(True, ([500, 100, 100, 500], "backwards")),
-    answer(True, *[([0, 0, 500, 500], "x")] * (screenshots.MAX_BOXES + 1)),
+    '{"screenshot": true, "photos": {}}',
 ])
 def test_bad_replies_are_refused(text):
     with pytest.raises(screenshots.BadReply):
         screenshots.parse_reply(text)
+
+
+@pytest.mark.parametrize("box", [
+    [0, 0, 1200, 500], [0, 0, float("nan"), 500], [0, 0, True, 500], [0, 0, "300", 500], [0, 0, 500],
+    [100, 100, 120, 500], [500, 100, 100, 500], None,
+])
+def test_a_box_that_makes_no_sense_is_skipped_and_the_others_count(box):
+    verdict = screenshots.parse_reply(answer(True, (box, "bad"), ([0, 0, 500, 500], "good")))
+    assert verdict.boxes == [((0, 0, 500, 500), "good")]
+
+
+def test_a_long_list_of_boxes_is_cut_short():
+    verdict = screenshots.parse_reply(answer(True, *[([0, 0, 500, 500], "x")] * 40))
+    assert len(verdict.boxes) == screenshots.MAX_BOXES
 
 
 def test_the_description_is_cleaned():
@@ -172,10 +179,104 @@ def test_a_normal_photo_is_used_as_it_is():
     assert (note.width, note.height, note.role, note.small, done.left_out) == (640, 480, "photo", False, 0)
 
 
-@pytest.mark.parametrize("reply", ["not json", ReadTimeoutError(endpoint_url="https://bedrock.example")])
-def test_a_picture_that_could_not_be_checked_is_left_out(reply):
-    done, _ = screen(png_bytes(), reply)
-    assert done.images == [] and done.left_out == 1
+@pytest.mark.parametrize("replies", [
+    ["not json", "still not"], [ReadTimeoutError(endpoint_url="https://bedrock.example")],
+])
+def test_a_picture_that_could_not_be_checked_is_left_out(replies):
+    done, _ = screen(png_bytes(), *replies)
+    assert (done.images, done.left_out, done.unchecked) == ([], 0, 1)
+
+
+def test_an_unusable_reply_is_asked_for_once_more_and_both_calls_are_counted(monkeypatch):
+    counted = []
+    monkeypatch.setattr(screenshots.usage, "record", lambda model, **tokens: counted.append(tokens))
+    done, fake = screen(png_bytes(), "not json", answer(False))
+    assert len(done.images) == 1 and len(fake.requests) == 2
+    assert [(c["input"], c["output"]) for c in counted] == [(4000, 200)]
+
+
+def page_of(tiles, background, radius=0) -> bytes:
+    """A page with these pictures in the grid's places, their corners rounded."""
+    img = Image.new("RGB", SIZE, background)
+    for i, tile in enumerate(tiles):
+        mask = Image.new("L", tile.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, TILE - 1, TILE - 1), radius, fill=255)
+        img.paste(tile, tile_box(i % 3, i // 3)[:2], mask)
+    buffer = io.BytesIO()
+    img.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("background", ["white", "black"])
+def test_rounded_corners_leave_nothing_of_the_page_behind(background):
+    shot = page_of([Image.new("RGB", (TILE, TILE), (120, 90, 60))] * 3, background, radius=30)
+    rects = screenshots.snap_all(screenshots._open(shot), [rough(0, 0), rough(1, 0)])
+    for rect in rects:
+        cut = screenshots._open(shot).crop(rect)
+        assert cut.getcolors() == [(cut.width * cut.height, (120, 90, 60))]
+        assert cut.width > TILE * 0.9  # and no more than that is lost
+
+
+def test_a_circle_is_not_a_photo():
+    shot = page_of([noise((TILE, TILE), 1)], "white", radius=TILE // 2)
+    assert screenshots.snap(screenshots._open(shot), rough(0, 0)) is None
+
+
+def fading(seed) -> Image.Image:
+    """A photo whose top half is as black as the page around it."""
+    tile = noise((TILE, TILE), seed)
+    tile.paste((0, 0, 0), (0, 0, TILE, TILE // 2))
+    return tile
+
+
+def test_a_photo_that_fades_into_the_page_is_placed_by_its_neighbours():
+    shot = screenshots._open(page_of([noise((TILE, TILE), 1), fading(2)] + [noise((TILE, TILE), 3)] * 3, "black"))
+    found = screenshots.snap_all(shot, [rough(0, 0), rough(1, 0), rough(1, 1)])
+    left, top, right, bottom = tile_box(1, 0)
+    assert found[1] == (left + 3, top + 3, right - 3, bottom - 3)
+    assert screenshots.snap(shot, rough(1, 0)) is None  # alone, nothing says where it starts
+
+
+def test_neighbours_do_not_make_a_photo_of_a_wrong_box():
+    shot = screenshots._open(grid())
+    left, top, right, bottom = rough(1, 1)
+    half = round(TILE / 2 * 1000 / SIZE[0])
+    wrong = [left + half, top, right + half, bottom]
+    assert screenshots.snap_all(shot, [rough(0, 0), rough(2, 2), wrong])[2] is None
+
+
+def test_the_same_photo_in_two_screenshots_is_used_once():
+    reader = screenshots.ScreenshotReader(MODEL, FakeBedrock(
+        answer(True, (rough(0, 0), "a"), (rough(1, 0), "b")), answer(True, (rough(1, 1), "a again"))))
+    a, b = (Image.effect_mandelbrot((TILE, TILE), box, 60).convert("RGB")
+            for box in ((-2, -1.5, 1, 1.5), (-0.8, 0, -0.2, 0.6)))
+    uploads = [image_payload("one.png", "photo", page_of([a, b], "white")),
+               image_payload("two.png", "photo", page_of([b] * 4 + [a], "white"))]
+    done = reader.screen(uploads, ACCOUNT_LIMITS)
+    assert [note.role for _, note in done.images] == ["a", "b"] and done.left_out == 0
+
+
+def test_one_product_in_two_colours_is_two_photos():
+    def mug(colour):
+        tile = Image.new("RGB", (TILE, TILE), (225, 225, 225))
+        ImageDraw.Draw(tile).ellipse((120, 120, 180, 180), fill=colour)
+        return tile
+    assert not screenshots._same_photo(mug("red"), mug("blue"))
+    assert screenshots._same_photo(mug("red"), mug("red"))
+
+
+def test_only_one_full_size_picture_is_open_at_a_time(monkeypatch):
+    opened = []
+    real = screenshots._open
+
+    def watched(data):
+        assert screenshots._full_size.locked()
+        opened.append(1)
+        return real(data)
+
+    monkeypatch.setattr(screenshots, "_open", watched)
+    screen(grid(), answer(True, (rough(0, 0), "x")))
+    assert len(opened) == 2  # to ask, and again to cut: never kept while the model answers
 
 
 def test_a_logo_is_not_sent():
@@ -183,12 +284,14 @@ def test_a_logo_is_not_sent():
     assert fake.requests == [] and len(done.images) == 1
 
 
-def test_no_more_than_ten_pictures():
+def test_no_more_than_ten_pictures_shared_between_the_screenshots(monkeypatch):
     boxes = [(rough(c, r), "x") for r in range(3) for c in range(3)]
+    monkeypatch.setattr(screenshots, "_same_photo", lambda one, other: False)
     reader = screenshots.ScreenshotReader(MODEL, FakeBedrock(answer(True, *boxes), answer(True, *boxes)))
     uploads = [image_payload("a.png", "photo", grid()), image_payload("b.png", "photo", grid())]
     done = reader.screen(uploads, ACCOUNT_LIMITS)
     assert len(done.images) == 10 and done.over_limit == 8
+    assert [f.path for f, _ in done.images] == [f"images/{s}-{n}.webp" for s in "ab" for n in range(1, 6)]
 
 
 def test_the_model_gets_no_metadata():
@@ -268,17 +371,17 @@ def test_the_reviewer_only_ever_gets_the_cut_outs(tmp_path, caplog):
     assert f"model={MODEL}" in log  # its tokens are counted with the build's
 
 
-@pytest.mark.parametrize("reply", ["no", answer(True)])
-def test_a_screenshot_that_gives_nothing_reaches_no_model_and_is_named(tmp_path, reply):
-    env = Env(tmp_path, screenshot_client=FakeBedrock(reply), agent_ask_questions=False, **ON)
+@pytest.mark.parametrize("reply, said", [("no", "could not be checked"), (answer(True), "no clean photo")])
+def test_a_screenshot_that_gives_nothing_reaches_no_model_and_is_named(tmp_path, reply, said):
+    env = Env(tmp_path, screenshot_client=FakeBedrock(reply, reply), agent_ask_questions=False, **ON)
     script(env, fits=0)
     events = post(env, [image_payload("insta.png", "photo", grid())])
     assert sent_to_other_models(env) == [] and published(env) == []
-    assert "was left out" in dict(events)["summary"]["text"]
+    assert said in dict(events)["summary"]["text"]
 
 
 def test_questions_keep_only_the_cut_outs_and_the_notice(tmp_path):
-    fake = FakeBedrock(answer(True, (rough(0, 0), "a cake")), "bad")
+    fake = FakeBedrock(answer(True, (rough(0, 0), "a cake")), "bad", "bad")
     env = Env(tmp_path, screenshot_client=fake, **ON)
     options = [{"value": v, "label": v.title()} for v in ("bread", "cakes")]
     question = {"id": "goods", "text": "What do you sell?", "options": options, "recommended": "bread"}
@@ -291,7 +394,7 @@ def test_questions_keep_only_the_cut_outs_and_the_notice(tmp_path):
     script(env, fits=1)
     resp = env.client.post("/v1/build", json={"chat_id": chat_id, "answers": "skip"}, headers=AUTH)
     assert "was left out" in dict(parse_sse(resp.text))["summary"]["text"]
-    assert len(fake.requests) == 2  # not read again
+    assert len(fake.requests) == 3  # the bad one twice; none again after the questions
 
 
 def test_no_images_no_call(tmp_path):

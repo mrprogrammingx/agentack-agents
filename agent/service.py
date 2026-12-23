@@ -622,7 +622,7 @@ def create_app(
                 "answers": resolved,
                 "images": ready,
                 "uploads": uploads,
-                "left_out_pictures": tuple((pending or {}).get("left_out_pictures") or (0, 0)),
+                "left_out_pictures": tuple((pending or {}).get("left_out_pictures") or (0, 0, 0)),
                 "made_up": [MadeUp(**m) for m in chat["made_up"]] if chat and site_id else None,
                 "before_build": before_build if mode == "ask" else None,
                 "base_url": base_url(request),
