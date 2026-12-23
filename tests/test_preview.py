@@ -15,7 +15,7 @@ ORIGIN = "https://www.example.com"
 
 @pytest.fixture
 def env(tmp_path):
-    return Env(tmp_path, agent_allowed_origin=ORIGIN)
+    return Env(tmp_path, agent_allowed_origin=ORIGIN, llm_fix_mode="full")  # the scripted Builder writes whole sites
 
 
 def path_of(url: str) -> str:

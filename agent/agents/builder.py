@@ -40,6 +40,13 @@ CHANGES_ONLY = (
     "- Never change base.css.\n"
     "- A change that belongs on several pages (the menu, the footer) needs its edit on each of them."
 )
+FIX_ONLY = (
+    "\n- This is a repair of a finished site. Make the smallest edits that fix the issues listed, and nothing else: "
+    "never reword, restyle, reorder or swap a picture the issues don't name. An issue that names a class or a "
+    "wording may stand on several pages: fix each.\n"
+    "- Leave `summary` and `suggestions` empty: the ones already written are kept. Fill `made_up` (the whole list) "
+    "only if a fix changes it."
+)
 log = logging.getLogger(__name__)
 RESTYLE = (
     "## New design style\n"
@@ -64,9 +71,12 @@ def build(
     base_css: bool = True,
     restyle: bool = False,
     changes_only: bool = False,
+    previous: SiteFiles | None = None,
 ) -> SiteFiles:
     """With `changes_only` and a current site, the model is asked for its changes, which are applied here;
-    if they don't fit, it is asked once for the whole site as usual. A restyle is always written whole."""
+    if they don't fit, it is asked once for the whole site as usual. A restyle is always written whole.
+    `previous`: in a fix round with `changes_only`, the answer being repaired. Only the issues are then to change,
+    its summary, suggestions and made-up list stay, and base.css (ours, never the Builder's to change) isn't sent."""
     parts = [
         f"## User request\n{request}",
         f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts'})}",
@@ -81,6 +91,7 @@ def build(
         parts.append(NO_BASE_CSS)
     if images:
         parts.append("## The person's images\n" + "\n".join(note.line() for note in images))
+    where = len(parts)
     if current_files:
         parts.append("## Current files\n" + format_files(current_files))
     if made_up:
@@ -105,13 +116,22 @@ def build(
 
     if changes_only and current_files and not restyle:
         wanted = "Fix every issue above." if issues else "Apply the user's request to the current site."
+        repair = bool(issues) and previous is not None
+        whole = parts[where]
+        if repair and base_css:
+            parts[where] = "## Current files\n" + format_files([f for f in current_files if f.path != "base.css"]) + (
+                "\n\n=== base.css (the system's own, linked on every page; not shown, never to change) ===")
         try:
-            data = ask(f"{wanted} Return only your changes.", system + CHANGES_ONLY, SiteChanges,
-                       ("edits", "new_files"))
+            data = ask(f"{wanted} Return only your changes.", system + CHANGES_ONLY + (FIX_ONLY if repair else ""),
+                       SiteChanges, ("edits", "new_files"))
             changes = SiteChanges.model_validate(data)
             files = patch.apply(current_files, changes)
             log.info("builder.patch_applied edits=%d new_files=%d deleted=%d", len(changes.edits),
                      len(changes.new_files), len(changes.delete))
+            if repair:
+                return SiteFiles(files=files, made_up=changes.made_up or previous.made_up,
+                                 summary=previous.summary or changes.summary,
+                                 suggestions=previous.suggestions or changes.suggestions)
             return SiteFiles(files=files, made_up=changes.made_up, summary=changes.summary,
                              suggestions=changes.suggestions)
         except patch.PatchRejected as exc:
@@ -120,6 +140,7 @@ def build(
             if exc.code != "llm_invalid_output":
                 raise
             log.warning("builder.patch_rejected reason=%s", exc.code)
+        parts[where] = whole
     return SiteFiles.model_validate(ask(task, system, SiteFiles, ("files",)))
 
 

@@ -41,6 +41,7 @@
   it (structure.clean_steps); in the shop style the tiles are written in the classes shop.css draws
   (structure.normalise_tiles), and on a new site a tile naming a kind of goods the person never named goes, a section
   left with none becoming one "What we carry" block with a store photo and a button to ask (carry_block);
+- on a site we built, the first screen's picture loads first and those further down only when near (image_hints);
 - on a site we built, each picture is shown at most once per page, the hero included (one_picture_each), and a shop's
   About page with no picture gets a stock photo no page uses (about_photo).
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
@@ -51,7 +52,7 @@ import unicodedata
 from datetime import date
 from urllib.parse import quote_plus, urlparse
 
-from agent import action_bar, dead_css, i18n, jsonld, quality, rtl_fix, share, structure
+from agent import action_bar, claims_fix, dead_css, i18n, jsonld, quality, rtl_fix, share, structure
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design import styles
 from agent.design.fonts import covers, script_for
@@ -127,6 +128,19 @@ def autofix(
             continue
         html = f.content
         if style:
+            before = html
+            html = _JOINED_BREAK.sub(r"\1 \2", html)
+            if html != before:
+                notes.append("kept the words apart where a wide line break is hidden")
+            before = html
+            html = drop_empty_boxes(html)
+            if html != before:
+                notes.append("removed empty picture boxes")
+            if said is not None:
+                before = html
+                html = claims_fix.soften_page(html, f"{given}\n{said}")
+                if html != before:
+                    notes.append("left out handmade claims the person never made")
             listed = structure.use_style_lists(html, style)
             if listed != html:
                 notes.append("used the style's lists")
@@ -261,6 +275,10 @@ def autofix(
         out, moved = out_of_hero(out, heavy, off or set())
         if moved:
             notes.append("took pictures with text in them, or that don't fit the business, out of the hero")
+        if style == "portfolio" and said is not None:
+            out, opened = type_hero_photo(out, heavy | (off or set()))
+            if opened:
+                notes.append("gave the first screen a photo")
         if style == "shop":
             out, pictured = about_photo(out, heavy | (off or set()))
             if pictured:
@@ -271,6 +289,22 @@ def autofix(
         out, once = one_picture_each(out, heavy | (off or set()))
         if once:
             notes.append("showed each picture once per page")
+        if style == "shop":
+            out, filled = fill_tiles(out, heavy | (off or set()))
+            if filled:
+                notes.append("gave the shop's tiles their photos, those without one last")
+        if style:
+            site_css = "\n".join(f.content for f in out if f.encoding == "utf8" and extension(f.path) == "css" and f.path != BASE_CSS)
+            freed = [f.model_copy(update={"content": free_captions(f.content, site_css)})
+                     if f.encoding == "utf8" and extension(f.path) == "html" else f for f in out]
+            if freed != out:
+                notes.append("kept captions clear of their photo")
+                out = freed
+        hinted = [f.model_copy(update={"content": image_hints(f.content)})
+                  if f.encoding == "utf8" and extension(f.path) == "html" else f for f in out]
+        if hinted != out:
+            notes.append("told browsers which pictures to load first")
+            out = hinted
         out, whole = show_whole(out, heavy)
         if whole:
             notes.append("showed pictures with text in them whole")
@@ -292,6 +326,32 @@ _A_TAG = re.compile(r"""<a\b(?:[^>"']|"[^"]*"|'[^']*')*>""", re.I)
 _TARGET = re.compile(r"""\s+target\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
 _REL = re.compile(r"""(\brel\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
 _OTHER_SITE = re.compile(r"^(?:https?:)?//", re.I)
+
+
+def image_hints(html: str) -> str:
+    """The first screen's picture is asked for first, pictures further down only when they come near: a phone on a
+    slow line shows the first screen sooner. The first screen is section.hero; on a page without one, the first
+    <section>. The header's logo is left as it is, and so is a picture whose tag already says how to load it."""
+    main = re.search(r"<main\b", html, re.I)
+    if not main:
+        return html
+    ends = [m.end() for m in re.finditer(r"</section\s*>", html[main.end():], re.I)]
+    first_end = main.end() + ends[0] if ends else len(html)
+    seen = 0
+
+    def hint(m: re.Match) -> str:
+        nonlocal seen
+        tag, start = m.group(0), m.start()
+        if start < main.start():
+            return tag
+        first = start < first_end
+        seen += first
+        if re.search(r"\b(?:loading|fetchpriority)\s*=", tag, re.I) or (first and seen > 1):
+            return tag
+        extra = ' fetchpriority="high"' if first else ' loading="lazy" decoding="async"'
+        return re.sub(r"\s*(/?)>$", lambda e: extra + e.group(1) + ">", tag, count=1)
+
+    return _IMG.sub(hint, html)
 
 
 def new_tab(tag: str) -> str:
@@ -1104,6 +1164,176 @@ def carry_grid(files: list[SiteFile], unfit: set[str] = frozenset(), language: s
         changed = True
         out.append(f.model_copy(update={"content": html}))
     return out, changed
+
+
+# ---- tiles that name a kind have its photo -------------------------------------------------------------------------
+# A live shop's home page had one photo in four tiles, the blank one the largest, while its gift-box photo was only on
+# another page.
+
+
+def _stems(words: str) -> set[str]:
+    return {w[:5] for w in re.findall(r"[a-z]{4,}", words.lower())}
+
+
+def fill_tiles(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:
+    """A named tile shows the stock photo whose file name (its search) shares a word with the tile's name: a photo
+    the page doesn't show yet, or one another tile of the grid holds by mistake (a live shop had candles under
+    "Ceramics" and pottery under "Candles"). A photo that matches no tile stays where it is. The tiles left
+    without one go last, so the largest (the first) has a photo."""
+    stock = {s.path: s for s in _stock(files, set(unfit))}
+    names = {p: _stems(p.rsplit("/", 1)[-1].removeprefix("stock-")) for p in stock}
+    out, changed = [], False
+    for f in files:
+        if f.encoding != "utf8" or extension(f.path) != "html":
+            out.append(f)
+            continue
+        html = f.content
+        root = structure.tree(html)
+        shown = [resolve(f.path, structure._src(n)) for n in structure.page_pictures(html, root)]
+        edits = []
+        for lst in structure._tile_lists(root):
+            tiles = [c for c in lst.children if c.end > c.inner]
+            if len(tiles) != len(lst.children) or not any(t.find("h2", "h3", "h4") for t in tiles):
+                continue
+            now, words = [], []
+            for t in tiles:
+                img, head = t.find("img"), t.find("h2", "h3", "h4")
+                now.append(resolve(f.path, structure._src(img)) if img is not None else None)
+                words.append(_stems(structure.text_of(html, head)) if head is not None else set())
+            free = [p for p in stock if p not in shown or p in now]
+            want = [p if p is not None and w & names.get(p, set()) else None for p, w in zip(now, words)]
+            for i, w in enumerate(words):
+                if want[i] is None and (now[i] is None or now[i] in stock):
+                    want[i] = next((p for p in free if p not in want and w & names[p]), None)
+            for i, p in enumerate(now):
+                if want[i] is None and p is not None and p not in want:
+                    want[i] = p
+            pictured, plain_ones = [], []
+            for t, old, new in zip(tiles, now, want):
+                img, head, piece = t.find("img"), t.find("h2", "h3", "h4"), html[t.start:t.end]
+                if new != old and new is None:
+                    piece = html[t.start:img.start] + html[img.end:t.end]
+                elif new != old and img is not None:
+                    piece = html[t.start:img.start] + _show(html[img.start:img.inner], stock[new], f.path) + html[img.inner:t.end]
+                elif new != old:
+                    size = _image_size(stock[new])
+                    dims = f' width="{size[0]}" height="{size[1]}"' if size else ""
+                    tag = f'<img class="tile__media" src="{_relative(new, f.path)}" alt=""{dims} loading="lazy">'
+                    piece = html[t.start:head.start] + tag + html[head.start:t.end]
+                (pictured if new is not None else plain_ones).append(piece)
+            text = "".join(pictured + plain_ones)
+            if pictured and text != "".join(html[t.start:t.end] for t in tiles):
+                edits.append((tiles[0].start, tiles[-1].end, text))
+        if edits:
+            html = structure.splice(html, edits)
+            changed = True
+        out.append(f.model_copy(update={"content": html}) if html != f.content else f)
+    return out, changed
+
+
+# ---- a studio's first screen has its photo ------------------------------------------------------------------------
+# Three live photographer's sites in a row opened with words alone, each paying the Builder to add a photo.
+
+
+def type_hero_photo(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:
+    """The home page's .hero--type without a picture gets, below its words, the first stock photo the page doesn't
+    show (the first search is the first screen's), as portfolio.md lays it out."""
+    stock = [f for f in files if f.encoding == "base64" and f.path.startswith("images/stock-") and f.path not in unfit]
+    out, changed = [], False
+    for f in files:
+        if f.path == "index.html" and f.encoding == "utf8" and stock:
+            root = structure.tree(f.content)
+            hero = next((n for n in root.walk() if {"hero", "hero--type"} <= set(n.classes)), None)
+            box = next((c for c in hero.children if "container" in c.classes), None) if hero is not None else None
+            shown = {resolve(f.path, structure._src(n)) for n in structure.page_pictures(f.content, root)}
+            pick = next((s for s in stock if s.path not in shown), None)
+            if box is not None and pick is not None and "url(" not in f.content[hero.start:hero.end] \
+                    and hero.find("img", "picture", "video") is None:
+                size = _image_size(pick)
+                dims = f' width="{size[0]}" height="{size[1]}"' if size else ""
+                media = f'<div class="hero__media"><img src="{_relative(pick.path, f.path)}" alt=""{dims}></div>'
+                f = f.model_copy(update={"content": f.content[:box.close] + media + f.content[box.close:]})
+                changed = True
+        out.append(f)
+    return out, changed
+
+
+# ---- a caption under its photo ------------------------------------------------------------------------------------
+# A live build failed for good on one rule: ".item img { height: 100% }" in a box that also holds a caption and hides
+# what overflows, so the photo pushed the caption out of the box.
+
+_CSS_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_FULL_HEIGHT = re.compile(r"(?<![-\w])height\s*:\s*100%", re.I)
+_FIXED_BOX = re.compile(r"(?<![-\w])(?:height|aspect-ratio)\s*:|display\s*:\s*(?:inline-)?(?:flex|grid)", re.I)
+_LIFTED = re.compile(r"position\s*:\s*(?:absolute|fixed)", re.I)
+
+
+def free_captions(html: str, css: str) -> str:
+    """height:auto on a photo that the site's CSS makes as tall as a box it shares with a caption below it."""
+    rules = [(sel.strip(), body) for sels, body in _CSS_RULE.findall(re.sub(r"/\*.*?\*/", "", css, flags=re.S))
+             for sel in sels.split(",")]
+
+    def bodies(n, parent=None) -> list[str]:
+        """The rules whose last part is one of the element's classes, or its tag under one of the parent's classes."""
+        found = []
+        for sel, body in rules:
+            parts = re.split(r"[\s>+~]+", sel)
+            last = re.sub(r":[\w-]+(?:\([^)]*\))?", "", parts[-1])
+            named = any(last in (f".{c}", f"{n.tag}.{c}") for c in n.classes)
+            under = parent is not None and last == n.tag and len(parts) > 1 and any(
+                parts[-2].endswith(f".{c}") for c in parent.classes)
+            if named or under:
+                found.append(body)
+        return found
+
+    edits = []
+    for img in structure.tree(html).walk():
+        box = img.parent
+        if img.tag != "img" or box is None or box.tag not in ("a", "figure", "div", "li") or img.attrs.get("style"):
+            continue
+        rest = [c for c in box.children if c.start > img.start]
+        if box.children[0] is not img or not rest or not all(structure.text_of(html, c) for c in rest):
+            continue
+        own = " ".join(bodies(img, box))
+        if (_FULL_HEIGHT.search(own) and not _LIFTED.search(own) and not _FIXED_BOX.search(" ".join(bodies(box)))
+                and not any(_LIFTED.search(" ".join([*bodies(c, box), c.attrs.get("style") or ""])) for c in rest)):
+            edits.append((img.start, img.inner, _set_attr(html[img.start:img.inner], "style", "height:auto")))
+    return structure.splice(html, edits) if edits else html
+
+
+# ---- no empty picture boxes ----------------------------------------------------------------------------------------
+# A live photographer's site had one photo and five grey boxes with a camera icon on each page.
+
+_JOINED_BREAK = re.compile(r"""(\S)(<br\b[^>]*\bbr-wide\b[^>]*>)(?=\S)""", re.I)
+_EMPTY_BOX = re.compile(r"(?:^|[-_])placeholder$", re.I)
+_BOX_TAGS = ("div", "figure", "span", "li", "a", "picture")
+
+
+def drop_empty_boxes(html: str) -> str:
+    """The page without boxes whose class says "placeholder" and that hold no words, picture or drawing beyond an
+    icon, nor the boxes around them left with nothing. A gallery's only photo left takes the whole row."""
+    root = structure.tree(html)
+
+    def bare(n) -> bool:
+        return (n.tag in _BOX_TAGS and n.end > n.inner and not structure.text_of(html, n)
+                and not n.attrs.get("id")
+                and all(x.tag in (*_BOX_TAGS, "svg") or any(p.tag == "svg" for p in structure._ancestors(x)) for x in n.walk())
+                and all("icon" in p.classes for x in n.walk() if x.tag == "svg" for p in [x.parent])
+                and "url(" not in html[n.start:n.end])
+
+    edits, gone = [], []
+    for n in root.walk():
+        if any(_EMPTY_BOX.search(c) for c in n.classes) and bare(n):
+            while n.parent is not None and len(n.parent.children) == 1 and bare(n.parent):
+                n = n.parent
+            edits.append((n.start, n.end, ""))
+            gone.append(n)
+    for lst in {id(n.parent): n.parent for n in gone if n.parent is not None}.values():
+        left = [c for c in lst.children if c not in gone]
+        if len(left) == 1 and len(lst.children) > 2 and left[0].find("img") is not None and not left[0].attrs.get("style"):
+            only = left[0]  # one photo left of a gallery: the whole row, not its first cell
+            edits.append((only.start, only.inner, _set_attr(html[only.start:only.inner], "style", "grid-column:1/-1")))
+    return structure.splice(html, edits) if edits else html
 
 
 # ---- each picture once per page ----------------------------------------------------------------------------------

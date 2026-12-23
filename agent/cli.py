@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         limits=limits_for(account.get("kind")),
         stock=stock_from_settings(settings),
         changes_only=settings.llm_edit_mode == "patch",
+        fix_changes_only=settings.llm_fix_mode == "patch",
     ):
         if line := format_event(event):
             print(line, flush=True)

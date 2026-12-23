@@ -100,6 +100,12 @@ def off_kind(tags: str, categories: list[str] | tuple[str, ...], summary: str = 
     return None
 
 
+def _alike(one: str, other: str) -> bool:
+    """Two photos with mostly the same library tags."""
+    a, b = (set(re.findall(r"\w+", t.lower())) for t in (one, other))
+    return bool(a and b) and len(a & b) >= 0.6 * min(len(a), len(b))
+
+
 class Stock:
     """Base: `_find(query)` returns candidate (photo URL, alt text) pairs, best first; the rest is shared.
     A photo already used for another query is skipped, so a site never shows the same picture twice."""
@@ -131,6 +137,7 @@ class Stock:
         out: list[tuple[SiteFile, ImageNote]] = []
         taken: set[str] = {f.path for f in existing or []}
         used_urls: set[str] = set()
+        used_alts: list[str] = []
         used_data: set[str] = set()  # the same picture can sit at two addresses
         for i, query in enumerate(queries):
             share = min(limits.max_image_bytes, budget // (len(queries) - i)) if budget > 0 else 0
@@ -138,13 +145,14 @@ class Stock:
                 break
             try:
                 found = self._one(query, share, used_urls, used_data, fits, categories or [], summary,
-                                  hero=shop and i == 0)
+                                  hero=shop and i == 0, used_alts=used_alts)
             except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
                 log.info("stock.skip reason=%s", type(exc).__name__)
                 continue
             if found is None:
                 continue
             data, (width, height), alt = found
+            used_alts.append(alt)
             path, n = f"images/stock-{_safe_name(query) or i + 1}.webp", 2
             while path in taken:
                 path, n = f"images/stock-{_safe_name(query)}-{n}.webp", n + 1
@@ -160,8 +168,12 @@ class Stock:
         return out
 
     def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None,
-             categories: list[str] | None = None, summary: str = "", hero: bool = False):
-        for url, alt in self._find(query):
+             categories: list[str] | None = None, summary: str = "", hero: bool = False,
+             used_alts: list[str] | None = None):
+        # A photographer's series shares its tags: a photo tagged like one already used comes after the others, so
+        # two sections don't show the same scene. Only the order changes: with nothing else it is still used.
+        found = sorted(self._find(query), key=lambda c: any(_alike(c[1], used) for used in used_alts or ()))
+        for url, alt in found:
             if url in used_urls:
                 continue
             if _LETTERING.search(alt) or off_kind(alt, categories or [], summary) or (hero and DESK.search(alt)):
@@ -303,7 +315,7 @@ class Pixabay(Stock):
             "https://pixabay.com/api/",
             params={
                 "key": self._key, "q": query[:100], "image_type": "photo", "orientation": "horizontal",
-                "safesearch": "true", "per_page": 5,
+                "safesearch": "true", "per_page": 10,
             },
         )
         resp.raise_for_status()

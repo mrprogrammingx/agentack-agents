@@ -468,7 +468,7 @@ class _Scan(HTMLParser):
             src = a.get("src", "")
             if src:
                 self.img_srcs.append(src)
-            if not src or src == "#" or src.lower().startswith("data:,"):
+            if (not src or src == "#" or src.lower().startswith("data:,")) and not any(el["viewer"] for el in self._stack):
                 self.empty_imgs.append(src)
             if _LOGO_WORD.search(" ".join([src, a.get("alt", ""), marks])):
                 self.logo_imgs.append(src)
@@ -489,7 +489,9 @@ class _Scan(HTMLParser):
             label = f'<{tag} class="{a.get("class", "")}">' if _PICTURE_WORD.search(marks) else ""
             # A box whose picture is a CSS background (inline style) is not empty.
             filled = "url(" in a.get("style", "").lower()
-            self._stack.append({"tag": tag, "label": label, "filled": filled})
+            # A photo viewer (lightbox): hidden until a click, when the page's script puts the photo in.
+            viewer = tag == "dialog" or a.get("role", "").lower() == "dialog" or "lightbox" in marks.lower()
+            self._stack.append({"tag": tag, "label": "" if viewer else label, "filled": filled, "viewer": viewer})
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "style":
@@ -607,6 +609,7 @@ def _arabic(pattern: str) -> str:
 
 
 _CLAIMS = {kind: re.compile(_arabic("|".join(f"(?:{p})" for p in ps)), re.I) for kind, ps in _CLAIMS.items()}
+CLAIM_KINDS = tuple(_CLAIMS)
 _NOT_CLAIMS = re.compile(_arabic("|".join(_NOT_CLAIMS)), re.I)
 _MARKS = re.compile("[ً-ْٰ]")  # Arabic vowel marks: مرخّص, مجاناً
 _META = re.compile(r"""<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*>""", re.I)

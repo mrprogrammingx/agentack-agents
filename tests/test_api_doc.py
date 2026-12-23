@@ -83,7 +83,7 @@ def collect(resp) -> list[tuple[str, dict]]:
 
 def test_real_streams_send_every_documented_event_and_conform(tmp_path, caplog):
     caplog.set_level(logging.ERROR)
-    env = Env(tmp_path)
+    env = Env(tmp_path, llm_fix_mode="full")  # the scripted Builder answers with whole sites
     seen: list[tuple[str, dict]] = []
 
     # Questions, then answers, with a code-check fix round and a Reviewer fix round.

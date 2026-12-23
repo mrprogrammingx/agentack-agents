@@ -89,11 +89,12 @@ What happens to an image:
    limits. Image data is never logged and never sent in an event.
 
 **Screenshots** (only when the operator set `LLM_MODEL_SCREENSHOTS`). Before any other model sees them, each
-image except a `logo` is checked by a vision model, which gets a copy without metadata. A normal photo is
-used as described above. A screenshot is never used itself: the photos in it are cut out along the plain gaps
-around them and saved as `images/<safe-name>-1.webp`, `-2`, ... (at most 10 pictures in all, within the
-limits above). A picture that could not be checked, or a screenshot with no photo whose edges are certain, is
-left out; the build goes on and the `summary` event's text says so. The request format does not change.
+image except a `logo` is checked by a vision model, which gets a copy without metadata. A normal photo is used
+as described above. A screenshot is never used itself: the photos in it are cut out along the plain gaps
+around them (clear of rounded corners; the same photo in two screenshots once) and saved as
+`images/<safe-name>-1.webp`, `-2`, ... (at most 10 pictures in all, within the limits above). A picture that
+could not be checked (after a second try), or a screenshot with no photo whose edges are certain, is left out;
+the build goes on and the `summary` event's text says so. The request format does not change.
 
 The answer is `200` with a stream, or one of the errors below, sent before the stream starts.
 

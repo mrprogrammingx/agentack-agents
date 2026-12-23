@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     # How the Builder changes a site: full (it writes every file again) or patch (only its changes,
     # agent/patch.py; it writes the whole site if they don't fit).
     llm_edit_mode: Literal["full", "patch"] = "full"
+    # The same choice for fix rounds only (what the checks or the Reviewer sent back). Six measured rewrites really
+    # changed 0-23% of what they wrote again, and one broke what was right.
+    llm_fix_mode: Literal["full", "patch"] = "patch"
     llm_structured_output: Literal["json_schema", "json_object", "none"] = "json_schema"
     # Which client each agent uses: openai (any OpenAI-compatible URL, above) or bedrock (Amazon
     # Bedrock Converse; LLM_MODEL_* are then Bedrock model or inference-profile IDs). Empty per-agent
