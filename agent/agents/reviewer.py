@@ -1,5 +1,6 @@
 """Agent 3: request + MasterPlan + files -> Review {pass, issues[]}."""
 
+import re
 from pathlib import Path
 
 from agent.agents.builder import format_files, today_line
@@ -8,6 +9,9 @@ from agent.schemas import Issue, MadeUp, MasterPlan, Review, SafetyCheck, SiteFi
 
 PROMPT = (Path(__file__).parent / "prompts" / "reviewer.md").read_text(encoding="utf-8")
 SAFETY_PROMPT = (Path(__file__).parent / "prompts" / "safety.md").read_text(encoding="utf-8")
+_ABSENT = (r"(?:missing|absent|undefined|unused|unlinked|(?:not|never|\w+n['’]t|no longer) (?:\w+ )?(?:exist|there|found|linked|loaded|"
+           r"included|used|provided|present|defined|supplied|referenced)\w*|not in the)")
+_NO_BASE = re.compile(rf"base\.css\b[^.;]{{0,40}}\b{_ABSENT}|\b{_ABSENT}[^.;]{{0,40}}\bbase\.css|\bno `?base\.css", re.I)
 
 
 def review(
@@ -45,7 +49,9 @@ def review(
     result = Review.model_validate(data)
     if any(f.path == "base.css" for f in files):
         # The system adds and links base.css itself; a live review called it missing and paid for a rewrite.
-        kept = [i for i in result.issues if i.category.strip().lower() == "safety" or "base.css" not in i.detail]
+        # Only that complaint: "styles.css overrides base.css and hides the button" is a real fault.
+        kept = [i for i in result.issues if i.category.strip().lower() == "safety"
+                or not (i.path.strip() == "base.css" or _NO_BASE.search(i.detail))]
         if result.issues and not kept:
             result.passed = True
         result.issues = kept

@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from agent import claims_fix, stock
+from agent import claims_fix, quality, stock
 from agent.agents.reviewer import review
 from agent.autofix import autofix, drop_empty_boxes, fill_tiles, free_captions, image_hints, type_hero_photo
 from agent.checks import ACCOUNT_LIMITS
@@ -82,7 +82,10 @@ def test_blocks_only_move_into_place_never_fade_and_only_for_people_who_accept_m
     ("Handmade candles", "Candles"),
     ("Our handmade candles and hand-poured wax", "Our candles and wax"),
     ("a handmade object", "an object"),
-    ("Vine leaves wrapped by hand, then steamed", "Vine leaves wrapped, then steamed"),
+    ("Handmade soy wax candles", "Soy wax candles"),
+    *[(s, s) for s in ("Vine leaves wrapped by hand, then steamed", "Our mugs should be washed by hand", "Why handmade matters",
+                       "Handmade is better", "Every piece is handmade daily.", "100% handmade soap", "Truly handmade pieces",
+                       "Not handmade soap", "Bags, hand-sewn one at a time")],  # left for the check and the rewording
     ("Everything is handmade.", "Everything is handmade."),  # the sentence needs the word: left for the check
     ("Pieces handmade in Tbilisi", "Pieces handmade in Tbilisi"),
     ("Tbilisi has a tradition of making things by hand", "Tbilisi has a tradition of making things by hand"),
@@ -161,6 +164,8 @@ def test_a_false_complaint_about_base_css_costs_no_fix_round():
         return review(_Says(*issues), "m", "a clinic", plan(), files)
 
     assert reviewed(("links", "base.css does not exist")).passed
+    assert reviewed(("links", "The page links a stylesheet that isn't there: base.css")).passed
+    assert not reviewed(("accessibility", "styles.css overrides base.css: the button text can't be read")).passed
     both = reviewed(("links", "base.css does not exist"), ("links", "team.html does not exist"))
     assert not both.passed and [i.detail for i in both.issues] == ["team.html does not exist"]
     assert not reviewed(("safety", "a fake bank, see base.css")).passed
@@ -278,3 +283,40 @@ def test_a_studios_first_screen_gets_the_first_photo_the_page_does_not_show():
     assert type_hero_photo(out) == (out, False)
     for files in ([page('<img src="own.webp" alt="">'), *photos_], [page("<h1>Mara</h1>")]):
         assert type_hero_photo(files) == (files, False)
+
+
+@pytest.mark.parametrize("given, page, claims", [
+    ("hand wash only", "Our mugs should be washed by hand, never in a dishwasher.", 0),
+    ("I sew bags myself", "Bags, hand-sewn one at a time", 0),
+    ("I paint every one with my own hands", "Hand-painted signs", 0),
+    ("Мыло делаю сама", "Handmade soap", 0),
+    ("we sell candles", "Every candle is made by hand", 1),
+    ("I make candles", "Handmade candles", 1),
+])
+def test_care_advice_and_the_persons_own_words_are_no_invented_claim(given, page, claims):
+    html = f"<p>{page}</p>"
+    assert len(quality.unprovided_claims([SiteFile(path="index.html", content=html)], given)) == claims
+    if not claims:
+        assert claims_fix.soften_page(html, given) == html
+
+
+@pytest.mark.parametrize("old, new, fine", [
+    ("Free quote by phone: call 0113 496 0123, £45 call-out.", "Get a quote by phone.", False),
+    ("Free quote by phone: call 0113 496 0123, £45 call-out.", "Quotes by phone: call 0113 496 0123, £45 call-out.", True),
+    ("Over 15 years of experience in Leeds", "Working in Leeds", True),
+    ("مشاوره رایگان با دکتر رضایی", "Consultation with the doctor", False),
+    ("مشاوره رایگان با دکتر رضایی", "مشاوره با دکتر رضایی", True),
+])
+def test_a_reworded_sentence_keeps_its_numbers_and_its_language(old, new, fine):
+    from agent.reword import _usable
+
+    assert _usable(old, new, "") is fine
+
+
+def test_an_empty_box_that_leads_somewhere_stays():
+    from agent.autofix import drop_empty_boxes
+
+    for box in ('<a class="video-placeholder" href="https://youtu.be/abc"></a>', '<div class="map-placeholder" data-map="1"></div>',
+                '<div><a href="tel:+3741" class="photo-placeholder"><span class="icon"><svg></svg></span></a></div>'):
+        assert drop_empty_boxes(box) == box
+    assert drop_empty_boxes('<p>x</p><div class="photo-placeholder" aria-label="Photo"></div>') == "<p>x</p>"

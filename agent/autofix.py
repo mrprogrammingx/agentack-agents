@@ -1306,6 +1306,7 @@ def free_captions(html: str, css: str) -> str:
 
 _JOINED_BREAK = re.compile(r"""(\S)(<br\b[^>]*\bbr-wide\b[^>]*>)(?=\S)""", re.I)
 _EMPTY_BOX = re.compile(r"(?:^|[-_])placeholder$", re.I)
+_LEADS_OUT = re.compile(r"\s*(?:https?:|//|tel:|mailto:)", re.I)
 _BOX_TAGS = ("div", "figure", "span", "li", "a", "picture")
 
 
@@ -1319,6 +1320,8 @@ def drop_empty_boxes(html: str) -> str:
                 and not n.attrs.get("id")
                 and all(x.tag in (*_BOX_TAGS, "svg") or any(p.tag == "svg" for p in structure._ancestors(x)) for x in n.walk())
                 and all("icon" in p.classes for x in n.walk() if x.tag == "svg" for p in [x.parent])
+                and not any(_LEADS_OUT.match(x.attrs.get("href") or "") or any(a.startswith("data-") and a != "data-icon" for a in x.attrs)
+                            for x in (n, *n.walk()))  # a film, a phone number, a map a script fills
                 and "url(" not in html[n.start:n.end])
 
     edits, gone = [], []

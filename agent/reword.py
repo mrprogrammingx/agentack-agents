@@ -34,7 +34,7 @@ _LD = re.compile(r"""(<script\b[^>]*application/ld\+json[^>]*>)(.*?)(</script>)"
 
 def _claims(text: str, said: str) -> list[str]:
     words = quality.plain(html_lib.unescape(text))
-    return [k for k in quality.CLAIM_KINDS if quality.claim(k, words) and not quality.claim(k, said)]
+    return [k for k in quality.CLAIM_KINDS if quality.claim(k, words) and not quality.gave(k, said)]
 
 
 def _each_text(page: str, change) -> str:
@@ -51,7 +51,28 @@ def _each_text(page: str, change) -> str:
 
 def _usable(old: str, new: str, said: str) -> bool:
     return (bool(new) and not re.search(r"[<>]", new) and len(new) <= len(old) * 1.4 + 30
-            and set(re.findall(r"\d+", new)) <= set(re.findall(r"\d+", old)) and not _claims(new, said))
+            and _numbers(old, said) <= set(re.findall(r"\d+", new)) <= set(re.findall(r"\d+", old))
+            and _latin(new) == _latin(old) and not _claims(new, said))
+
+
+def _numbers(old: str, said: str) -> set[str]:
+    """The numbers that must still be there: all but those of the claim itself ("15 years of experience")."""
+    text = quality.plain(old)
+    for kind in _claims(old, said):
+        near = kind in ("years of experience", "certificates", "standards", "a guarantee", "speed", "awards")
+        while (words := quality.claim(kind, text)) and words in text:
+            i = text.index(words)
+            before, after = text[:i], text[i + len(words):]
+            if near:
+                before = re.sub(r"\S*\d\S*(?:\s+\S+)?\s*$", "", before)
+                after = re.sub(r"^\s*(?:\S+\s+)?\S*\d\S*", "", after)
+            text = f"{before} | {after}"
+    return set(re.findall(r"\d+", text))
+
+
+def _latin(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return sum(c < "\u0250" for c in letters) * 2 > len(letters)
 
 
 def reword(llm, model: str, files: list[SiteFile], given: str, before: dict[str, str] | None = None) -> tuple[list[SiteFile], int]:
