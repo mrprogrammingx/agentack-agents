@@ -59,6 +59,7 @@ from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
 from agent.quality import _LOGO_WORD, BASE_CSS, find_brand, home_href
 from agent.schemas import SiteFile
+from agent.stock import goods
 
 __all__ = ["BASE_CSS", "ROBOTS", "add_order_band", "autofix", "font_link", "link_base_css", "link_brand", "link_phones",
            "ltr_numbers", "menu_toggle", "new_tab_links"]
@@ -1172,14 +1173,17 @@ def carry_grid(files: list[SiteFile], unfit: set[str] = frozenset(), language: s
 
 
 def _stems(words: str) -> set[str]:
-    return {w[:5] for w in re.findall(r"[a-z]{4,}", words.lower())}
+    """The words' beginnings, and the kinds of goods they name ("pottery" and "Ceramics" are one)."""
+    words = words.replace("-", " ").replace("_", " ")
+    return {w[:5] for w in re.findall(r"[a-z]{4,}", words.lower())} | {f"goods:{k}" for k in goods(words)}
 
 
 def fill_tiles(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:
     """A named tile shows the stock photo whose file name (its search) shares a word with the tile's name: a photo
     the page doesn't show yet, or one another tile of the grid holds by mistake (a live shop had candles under
-    "Ceramics" and pottery under "Candles"). A photo that matches no tile stays where it is. The tiles left
-    without one go last, so the largest (the first) has a photo."""
+    "Ceramics" and pottery under "Candles"), or one the page shows elsewhere (the first screen), which then takes the
+    tile's own wrong photo or an unused one. A photo that matches no tile stays where it is; one of another tile's
+    goods goes. The tiles left without one go last, so the largest (the first) has a photo."""
     stock = {s.path: s for s in _stock(files, set(unfit))}
     names = {p: _stems(p.rsplit("/", 1)[-1].removeprefix("stock-")) for p in stock}
     out, changed = [], False
@@ -1205,8 +1209,23 @@ def fill_tiles(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[li
             for i, w in enumerate(words):
                 if want[i] is None and (now[i] is None or now[i] in stock):
                     want[i] = next((p for p in free if p not in want and w & names[p]), None)
+            gave = set()  # the tiles' photos now shown elsewhere on the page
+            elsewhere = {resolve(f.path, structure._src(n)): n for n in structure.page_pictures(html, root)
+                         if not lst.start <= n.start < lst.end and not any(e[0] <= n.start < e[1] for e in edits)}
+            for i, w in enumerate(words):
+                if want[i] is not None or not (now[i] is None or now[i] in stock):
+                    continue
+                p = next((p for p in elsewhere if p not in want and w & names.get(p, set())), None)
+                spare = now[i] if now[i] is not None and now[i] not in want else next(
+                    (q for q in stock if q not in want and q not in gave
+                     and (q not in shown or q in now and want[now.index(q)] is not None)), None)  # unused, or just freed
+                if p is not None and spare is not None:
+                    n, want[i] = elsewhere.pop(p), p
+                    edits.append((n.start, n.inner, _show(html[n.start:n.inner], stock[spare], f.path)))
+                    gave.add(spare)
             for i, p in enumerate(now):
-                if want[i] is None and p is not None and p not in want:
+                others = {x for k, w in enumerate(words) if k != i for x in w if x.startswith("goods:")}
+                if want[i] is None and p is not None and p not in want and p not in gave and not names.get(p, set()) & others:
                     want[i] = p
             pictured, plain_ones = [], []
             for t, old, new in zip(tiles, now, want):

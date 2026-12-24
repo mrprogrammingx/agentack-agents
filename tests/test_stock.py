@@ -202,14 +202,14 @@ def test_a_real_no_still_skips_to_the_next_candidate():
     assert [n.role for _, n in found] == ["stock photo of dentist 2"] and len(llm.calls) == 2
 
 
-def test_at_most_eight_checks_per_build_then_photos_count_as_fitting():
+def test_at_most_twelve_checks_per_build_then_photos_count_as_fitting():
     from agent.stock import MAX_FIT_CHECKS
 
-    assert MAX_FIT_CHECKS == 8  # a shop with no products: the store and up to five kinds, some skipped once
-    llm = FakeLLM([(PhotoFit, {"fits": False})] * 8)
+    assert MAX_FIT_CHECKS == 12  # a live shop with four kinds needed nine; the ninth photo went unlooked at
+    llm = FakeLLM([(PhotoFit, {"fits": False})] * 12)
     check = photo_checker(llm, "r", "a dentist")
-    assert [check(jpeg(), "q") for _ in range(10)] == [False] * 8 + [True] * 2
-    assert len(llm.calls) == 8
+    assert [check(jpeg(), "q") for _ in range(14)] == [False] * 12 + [True] * 2
+    assert len(llm.calls) == 12
 
 
 def test_pipeline_asks_the_reviewer_model_whether_each_photo_fits():
@@ -219,3 +219,20 @@ def test_pipeline_asks_the_reviewer_model_whether_each_photo_fits():
     list(run_pipeline("a bakery", llm=llm, agentack=agentack, models=Models("p", "b", "r"), stock=pexels()))
     assert [c.schema for c in llm.calls] == ["MasterPlan", "PhotoFit", "SiteFiles", "Review"]
     assert llm.calls[1].model == "r"
+
+
+def test_a_photo_of_other_goods_is_skipped_or_named_after_what_it_shows():
+    def handler(request):
+        if request.url.path == "/api/":
+            tags = {"candle making workshop": ["pottery, clay, wheel, hand"], "dried flowers": ["cheese, dairy", "flower, vase"],
+                    "candles": ["christmas, candle", "candle, flame"]}[request.url.params["q"]]
+            return httpx.Response(200, json={"hits": [
+                {"tags": t, "largeImageURL": f"https://pixabay.com/get/{t.replace(', ', '-')}.jpg"} for t in tags]})
+        return httpx.Response(200, content=jpeg(color=color_of(str(request.url))))
+
+    found = Pixabay("k", transport=httpx.MockTransport(handler)).photos(
+        ["candle making workshop", "dried flowers", "candles"], ACCOUNT_LIMITS, shop=True)
+    assert [(f.path, note.role) for f, note in found] == [
+        ("images/stock-pottery-clay-wheel.webp", "stock photo of pottery, clay, wheel, hand"),
+        ("images/stock-dried-flowers.webp", "stock photo of flower, vase"),
+        ("images/stock-candles.webp", "stock photo of candle, flame")]

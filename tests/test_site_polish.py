@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 
 import httpx
 import pytest
@@ -320,3 +321,99 @@ def test_an_empty_box_that_leads_somewhere_stays():
                 '<div><a href="tel:+3741" class="photo-placeholder"><span class="icon"><svg></svg></span></a></div>'):
         assert drop_empty_boxes(box) == box
     assert drop_empty_boxes('<p>x</p><div class="photo-placeholder" aria-label="Photo"></div>') == "<p>x</p>"
+
+
+def test_a_tile_takes_its_photo_from_the_first_screen_and_loses_another_tiles_goods():
+    names = ("dried-flowers", "pottery-ceramic-clay", "artisan-ceramic-bowls", "gift-box", "old-workshop")
+    files = [SiteFile(path=f"images/stock-{n}.webp", content=png(i), encoding="base64") for i, n in enumerate(names)]
+    tile = '<li class="tile">{}<h3>{}</h3></li>'
+    img = '<img class="tile__media" src="images/stock-{}.webp" alt="">'
+    page = ('<main><section class="hero"><img src="images/stock-dried-flowers.webp" alt="Flowers"></section><ul class="tiles">'
+            + tile.format(img.format("pottery-ceramic-clay"), "Candles") + tile.format(img.format("artisan-ceramic-bowls"), "Ceramics")
+            + tile.format(img.format("gift-box"), "Gift boxes") + tile.format("", "Dried flowers") + "</ul></main>")
+    out, changed = fill_tiles([SiteFile(path="index.html", content=page), *files])
+    html = out[0].content
+    assert changed and re.findall(r'(?:stock-([\w-]+)\.webp"[^>]*>)?<h3>([^<]+)', html) == [
+        ("artisan-ceramic-bowls", "Ceramics"), ("gift-box", "Gift boxes"), ("dried-flowers", "Dried flowers"), ("", "Candles")]
+    assert "stock-old-workshop.webp" in html.split("tiles")[0]  # the first screen keeps a photo, an unused one
+    assert fill_tiles([out[0], *files])[0][0].content == html
+
+
+def png(shade: int) -> str:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 30), (shade * 40, 90, 60)).save(buffer, "WEBP")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def test_every_kind_a_shop_sells_gets_a_search_of_its_own():
+    from agent.pipeline import shop_queries
+    from agent.schemas import MasterPlan
+
+    queries = ["handmade candle making workshop", "ceramic bowls", "dried flowers", "gift box with ribbon"]
+    made = MasterPlan.model_validate(plan(site_name="Wick & Clay", photo_queries=queries))
+    assert shop_queries(made, "Wick & Clay sells candles, ceramics, flowers and gift boxes", False) == [*queries, "candles"]
+    few = MasterPlan.model_validate(plan(photo_queries=queries[:2]))
+    assert shop_queries(few, "we sell candles", False) == queries[:2]
+    assert stock.goods("tea lights on a coffee table, book a table, gift cards") == ["candles"]
+
+
+@pytest.mark.parametrize("text, kinds", [
+    ("Every piece is made, not by machine.", ["handmade goods"]), ("No two are exactly alike.", ["handmade goods"]),
+    ("Made in small batches.", ["small batches"]), ("Foraged and locally sourced stems", ["where materials come from"]),
+    ("local and thoughtfully chosen materials", ["where materials come from"]), ("natural soy wax", ["where materials come from"]),
+    ("натуральный воск, местные продукты", ["where materials come from"]), ("مواد طبیعی", ["where materials come from"]),
+    ("Natural light in every room. A local shop in Tbilisi. A small run of steps. Pay by machine.", []),
+])
+def test_how_and_from_what_it_is_made_is_a_claim(text, kinds):
+    assert [k for k in quality.CLAIM_KINDS if quality.claim(k, quality.plain(text))] == kinds
+
+
+def test_a_card_that_is_only_a_claim_goes_and_a_hole_is_no_rewording():
+    from agent.reword import _usable, drop_claim_cards
+
+    card = "<li><h3>{}</h3><p>{}</p></li>".format
+    hand, two = card("Handmade", "Every piece is made by hand."), card("Gifts", "For any day.") + card("Order", "On Telegram.")
+    assert drop_claim_cards(f"<ul>{hand}{two}</ul>", "") == f"<ul>{two}</ul>"
+    for page, said in ((f"<ul>{hand}{two}</ul>", "handmade goods"), (f'<ul class="steps">{hand}{two}</ul>', ""),
+                       (f"<ul>{hand}{card('Order', 'On Telegram.')}</ul>", "")):
+        assert drop_claim_cards(page, said) == page
+    assert not _usable("Every piece is made by hand, and kept simple.", "Every piece is made, and kept simple.", "")
+    assert _usable("Every piece is made by hand.", "Every piece is made to be used.", "")
+
+
+def test_a_section_of_nothing_but_claims_goes_whole():
+    from agent.reword import drop_claim_cards
+
+    cards = "".join(f"<li><h3>{h}</h3><p>{p}</p></li>" for h, p in (
+        ("Handmade", "Made by hand."), ("Small-batch", "We work in small runs."), ("Local", "Locally sourced.")))
+    values = f'<section{{}}><h2>What we stand for</h2><ul class="products">{cards}</ul>{{}}</section>'
+    others = "<section><h2>A</h2></section><section><h2>B</h2></section>"
+    assert drop_claim_cards(others + values.format("", ""), "") == others
+    for kept in (values.format("", '<a href="x.html">Order</a>'), values.format(' id="why"', "") + '<a href="#why">Why</a>'):
+        assert "What we stand for" in drop_claim_cards(others + kept, "")
+    assert "What we stand for" in drop_claim_cards(values.format("", ""), "")
+
+
+def test_the_first_screen_takes_the_photo_a_tile_just_gave_up():
+    files = [SiteFile(path=f"images/stock-{n}.webp", content=png(i), encoding="base64")
+             for i, n in enumerate(("dried-flowers", "pottery-clay", "ceramic-bowls", "candles"))]
+    img = '<img class="tile__media" src="images/stock-{}.webp" alt="">'.format
+    page = ('<main><section class="hero"><img src="images/stock-dried-flowers.webp" alt=""></section><ul class="tiles">'
+            f'<li class="tile">{img("pottery-clay")}<h3>Candles</h3></li><li class="tile">{img("ceramic-bowls")}<h3>Ceramics</h3></li>'
+            '<li class="tile"><h3>Dried flowers</h3></li></ul></main>')
+    html = fill_tiles([SiteFile(path="index.html", content=page), *files])[0][0].content
+    assert re.findall(r"stock-([\w-]+)\.webp", html) == ["pottery-clay", "candles", "ceramic-bowls", "dried-flowers"]
+
+
+def test_words_after_a_bold_name_keep_their_full_stop():
+    class Says:
+        def chat(self, *args, **kwargs):
+            return {"texts": [{"id": 0, "text": "Write to us, we read every message."}]}
+
+    page = "<p>Search for <strong>@sol</strong>. Write to us, all is made by hand.</p>"
+    [f], n = reword(Says(), "m", [SiteFile(path="index.html", content=page)], "a shop")
+    assert n == 1 and f.content == "<p>Search for <strong>@sol</strong>. Write to us, we read every message.</p>"

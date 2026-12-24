@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 
 MAX_STOCK = 8  # a shop with no products named: the store, then the photo grid (one per kind, or general shop photos)
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
-MAX_FIT_CHECKS = 8  # photos shown to the vision model per build; after that, photos count as fitting
+MAX_FIT_CHECKS = 12  # photos shown to the vision model per build; after that, photos count as fitting
 CHECK_PX = 512  # the photo is shown to the vision model this large (longest side)
 Fits = Callable[[bytes, str], bool]  # (encoded photo, search) -> does it fit the site?
 # Never a stock logo, a brand or a person's likeness standing in for the business's own.
@@ -76,6 +76,41 @@ SHOP_HERO = "shop shelves with goods"
 # A shop whose person named no kinds of goods: its grid shows the shop itself, never invented kinds.
 GENERAL_SHOP = ("store shelves with goods", "wrapped gift packaging", "shop counter", "small shop interior",
                 "paper shopping bags", "goods on display table")
+
+
+# What a photo of a common kind of goods is tagged with, and the plain search that finds one. A live shop's search
+# "handmade candle making workshop" found only pottery, guitars and a forge; the pottery fitted the shop, was saved as
+# "candle-making" and stood on the Candles tile.
+_GOODS = {
+    "candles": r"candles?|candlelight|tea ?lights?|tealights?|candle[- ]making",
+    "ceramics": r"ceramics?|pottery|potters?|clay|earthenware|stoneware|porcelain|mugs?",
+    "flowers": r"flowers?|floral|bouquets?|blossoms?|florist",
+    "gift boxes": r"gifts?(?![- ]?cards?)|gift[- ]?box(?:es)?|presents?|gift[- ]wrap\w*",
+    "soap": r"soaps?", "jewellery": r"jewel(?:le)?ry|necklaces?|earrings?|bracelets?|rings?",
+    "bread": r"bread|loaf|loaves|baguettes?|sourdough", "cakes": r"cakes?|cupcakes?", "cheese": r"cheeses?",
+    "coffee": r"coffee(?! ?tables?)|espresso", "tea": r"tea(?![- ]?(?:lights?|candles?|towels?))|teapot", "honey": r"honey|honeycomb|beekeep\w*",
+    "leather bags": r"leather|handbags?|bags?|purses?|wallets?", "rugs": r"rugs?|carpets?|kilims?",
+    "toys": r"toys?|teddy|dolls?", "books": r"books|bookshop|bookstore", "plants": r"houseplants?|potted plants?|succulents?",
+}
+# A photo for one occasion: after the others, unless the search is for it.
+_OCCASION = re.compile(r"\b(?:christmas|xmas|advent|easter|halloween|valentines?|birthday|wedding|church|memorial|vigil|funeral)\b", re.I)
+_GOODS_RE = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _GOODS.items()}
+
+
+def goods(words: str) -> list[str]:
+    """The common kinds of goods these words (a search, a tile's name, a photo's tags) name."""
+    return [k for k, pattern in _GOODS_RE.items() if pattern.search(words)]
+
+
+def missing_goods(queries: list[str], words: str) -> list[str]:
+    """A plain search for each kind of goods in the shop's `words` that no search but the first screen's is for."""
+    return [k for k in goods(words) if not any(k in goods(q) for q in queries[1:])]
+
+
+def _other_goods(query: str, tags: str) -> bool:
+    """The search is for a kind of goods and the photo's tags don't name it."""
+    named = goods(query)
+    return bool(named) and not set(named) & set(goods(tags))
 
 
 def shop_hero_query(query: str) -> str:
@@ -127,7 +162,9 @@ class Stock:
         With `fits`, a photo it turns down is skipped for the query's next candidate. Before that, in code: a
         candidate that is mostly text, tagged as lettering or a brand, or (with `categories`, a shop's kinds of
         goods) tagged as goods it doesn't sell is skipped too (off_kind). `shop`: the first query is a shop's first
-        screen, so a photo tagged as a computer, a desk or online shopping (DESK) is skipped for it. `roles`: the role a query's photo is given
+        screen, so a photo tagged as a computer, a desk or online shopping (DESK) is skipped for it. A photo whose
+        tags don't name the goods searched for is skipped; only a shop's first screen may show it, and then its file is
+        named after its tags, since the Builder and autofix.fill_tiles go by that name. `roles`: the role a query's photo is given
         instead of "stock photo of …" (the About page's extra search), by position; empty keeps the default."""
         roles = roles or []
         kept = [(q.strip()[:60], roles[n] if n < len(roles) else "") for n, q in enumerate(queries)
@@ -153,9 +190,10 @@ class Stock:
                 continue
             data, (width, height), alt = found
             used_alts.append(alt)
-            path, n = f"images/stock-{_safe_name(query) or i + 1}.webp", 2
+            name = " ".join(re.split(r"\s*,\s*", alt)[:3]) if _other_goods(query, alt) else query
+            path, n = f"images/stock-{_safe_name(name) or i + 1}.webp", 2
             while path in taken:
-                path, n = f"images/stock-{_safe_name(query)}-{n}.webp", n + 1
+                path, n = f"images/stock-{_safe_name(name)}-{n}.webp", n + 1
             taken.add(path)
             budget -= len(data)
             role = (f"{kept[i][1]}: {alt or query}" if kept[i][1] else f"stock photo of {alt or query}")[:80]
@@ -172,12 +210,16 @@ class Stock:
              used_alts: list[str] | None = None):
         # A photographer's series shares its tags: a photo tagged like one already used comes after the others, so
         # two sections don't show the same scene. Only the order changes: with nothing else it is still used.
-        found = sorted(self._find(query), key=lambda c: any(_alike(c[1], used) for used in used_alts or ()))
+        found = sorted(self._find(query), key=lambda c: (
+            _other_goods(query, c[1]), bool(_OCCASION.search(c[1])) and not _OCCASION.search(query), any(_alike(c[1], used) for used in used_alts or ())))
         for url, alt in found:
             if url in used_urls:
                 continue
             if _LETTERING.search(alt) or off_kind(alt, categories or [], summary) or (hero and DESK.search(alt)):
                 log.info("stock.off_tags")
+                continue
+            if not hero and _other_goods(query, alt):
+                log.info("stock.other_goods")
                 continue
             if urlparse(url).scheme != "https" or urlparse(url).hostname not in self.PHOTO_HOSTS:
                 continue
