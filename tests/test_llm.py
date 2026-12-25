@@ -8,7 +8,7 @@ from agent.llm import LLMClient, LLMError, QuotaExhausted, json_schema_for
 from agent.schemas import MasterPlan, Review
 
 SECRET = "sk-test-secret"
-GOOD = {"pass": True, "summary": "fine", "issues": []}
+GOOD = {"not_given": [], "pass": True, "summary": "fine", "issues": []}
 
 
 def completion(content: str) -> httpx.Response:

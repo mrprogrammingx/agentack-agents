@@ -21,7 +21,7 @@ from agent.llm import FallbackLLM, LLMError, QuotaExhausted, bedrock_schema, fit
 from agent.schemas import MasterPlan, PlanWithQuestions, Review, SiteFiles
 
 MODEL = "eu.anthropic.claude-test"
-GOOD = {"pass": True, "summary": "fine", "issues": []}
+GOOD = {"not_given": [], "pass": True, "summary": "fine", "issues": []}
 SITE = {"files": [{"path": "index.html", "content": "<h1>Hi</h1>", "encoding": "utf8"}], "made_up": [],
         "summary": "", "suggestions": []}
 PLAN = MasterPlan(site_name="Bakery").model_dump()

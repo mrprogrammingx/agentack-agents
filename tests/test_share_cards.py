@@ -4,6 +4,7 @@
 import re
 
 from agent import checks, quality
+from tests.fakes import TRIAL_LIMITS
 from agent.autofix import autofix
 from agent.share import FAVICON, locale
 from tests.site_helpers import TODAY, get, png, run, site
@@ -110,7 +111,7 @@ def test_guest_sites_get_no_svg_and_still_pass_their_stricter_checks():
     out, _ = run(site(f"<main>{HERO}</main>", extra=[BIG]), allow_svg=False, allow_scripts=False)
     assert get(out, FAVICON) is None and 'data-auto="icon"' not in get(out, "index.html").content
     assert 'property="og:title"' in get(out, "index.html").content  # meta tags need no svg and no script
-    assert checks.check_site(out, checks.TRIAL_LIMITS) == []
+    assert checks.check_site(out, TRIAL_LIMITS) == []
 
 
 def test_a_second_run_changes_nothing_and_a_follow_up_rewrites_from_the_new_page():
@@ -145,10 +146,11 @@ def test_a_site_without_base_css_is_not_touched():
 
 # ---- the pipeline passes the account's rules to autofix ------------------------------------------------------
 
-def test_the_pipeline_draws_the_icon_for_accounts_that_may_upload_svg_and_not_for_guests():
+def test_the_pipeline_draws_the_icon_wherever_svg_may_be_uploaded():
+    from agent.checks import limits_from
     from agent.pipeline import Models, run_pipeline
     from agent.schemas import MasterPlan, Review, SiteFiles
-    from tests.fakes import FakeAgenTack, FakeLLM, guest_site, plan, review, site as fake_site
+    from tests.fakes import FakeAgenTack, FakeLLM, account_json, guest_site, plan, review, site as fake_site
 
     models = Models(planner="p", builder="b", reviewer="r")
 
@@ -160,5 +162,7 @@ def test_the_pipeline_draws_the_icon_for_accounts_that_may_upload_svg_and_not_fo
 
     account = published(checks.ACCOUNT_LIMITS, fake_site())
     assert FAVICON in account and 'property="og:title"' in account["index.html"] and 'rel="icon"' in account["index.html"]
-    guest = published(checks.TRIAL_LIMITS, guest_site())
-    assert FAVICON not in guest and 'property="og:title"' in guest["index.html"] and "ld+json" not in guest["index.html"]
+    guest = published(TRIAL_LIMITS, guest_site())
+    assert FAVICON in guest and 'property="og:title"' in guest["index.html"] and "ld+json" not in guest["index.html"]
+    no_svg = published(limits_from(account_json("trial", svg=False)), guest_site())  # AgenTack can turn SVG off again
+    assert FAVICON not in no_svg and 'rel="icon"' not in no_svg["index.html"]

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import httpx
 from pydantic import BaseModel
 
+from agent.checks import limits_from
 from agent.publisher import AgenTackClient
 from agent.schemas import MasterPlan, Review, SiteFiles
 
@@ -71,20 +72,41 @@ class FakeLLM:
         return [c.schema for c in self.calls]
 
 
+def account_json(kind: str, *, plan: str | None = None, used: int = 0, svg: bool = True, updates: int = 0) -> dict:
+    """GET /v1/account as AgenTack answers it for a guest ("trial"), Free ("kept"), Pro or Scale ("standard")."""
+    plan = plan or {"trial": "guest", "kept": "free"}.get(kind, "pro")
+    if kind in ("trial", "kept"):
+        types = ["avif", "css", "gif", "html", "ico", "jpeg", "jpg", "json", "otf", "png", "svg", "ttf", "txt", "webp", "woff", "woff2"]
+        uploads = {"max_files": 20, "max_file_bytes": 512 * 1024, "max_site_bytes": 2 * 1024 * 1024,
+                   "file_types": [t for t in types if svg or t != "svg"], "rules": "https://www.example.com/#trial-rules"}
+    else:
+        scale = plan == "scale"
+        uploads = {"max_files": 250 if scale else 100, "max_file_bytes": 1024 * 1024, "max_body_bytes": (25 if scale else 5) * 1024 * 1024}
+    return {
+        "kind": kind, "plan": plan, "sites": {"used": used, "limit": {"pro": 10, "scale": 30}.get(plan, 3)},
+        "updates": {"used": updates, "limit": 10 if kind == "trial" else None}, "uploads": uploads,
+    }
+
+
+TRIAL_LIMITS = limits_from(account_json("trial"))
+FREE_LIMITS = limits_from(account_json("kept"))
+
+
 class FakeAgenTack:
     def __init__(self, keys: dict[str, str] | None = None, accounts: dict[str, str | None] | None = None):
         self.keys = keys or {TEST_KEY: "standard", OTHER_KEY: "standard"}  # key or token -> kind
         # key or token -> account id; default: one account per key ("acct-<key>"). None: AgenTack
         # sends no account_id (an AgenTack from before the /build page).
         self.accounts: dict[str, str | None] = dict(accounts or {})
+        self.account: dict = {}  # what GET /v1/account says instead of account_json's
         self.taken_names: set[str] = set()
         self.sites: dict[str, dict] = {}
         self.requests: list[tuple[str, str, dict | None]] = []
-        self._errors: list[tuple[int, str, str]] = []
+        self._errors: list[tuple[int, str, str, str]] = []
         self._lock = threading.Lock()
 
-    def fail_next(self, status: int, code: str, message: str = "") -> None:
-        self._errors.append((status, code, message))
+    def fail_next(self, status: int, code: str, message: str = "", reason: str = "") -> None:
+        self._errors.append((status, code, message, reason))
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handler)
@@ -117,7 +139,7 @@ class FakeAgenTack:
 
         path = request.url.path
         if request.method == "GET" and path == "/v1/account":
-            account = {"kind": kind, "sites": {"used": 0, "limit": 10}}
+            account = {**account_json(kind), **self.account}
             account_id = self.accounts.get(key, f"acct-{key}")
             if account_id is not None:
                 account["account_id"] = account_id
@@ -166,8 +188,8 @@ def url_for(slug: str) -> str:
     return f"https://{slug}.sites.example.com/"
 
 
-def _error(status: int, code: str, message: str = "") -> httpx.Response:
-    return httpx.Response(status, json={"error": {"code": code, "message": message}})
+def _error(status: int, code: str, message: str = "", reason: str = "") -> httpx.Response:
+    return httpx.Response(status, json={"error": {"code": code, "message": message, **({"reason": reason} if reason else {})}})
 
 
 def _validate(body, allow_name: bool = False) -> str | None:

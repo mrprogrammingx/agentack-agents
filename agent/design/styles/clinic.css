@@ -18,13 +18,15 @@
 .hero__panel { background: var(--surface); color: var(--ink); border-radius: var(--radius); border-inline-start: 4px solid var(--accent); padding: var(--space-3); box-shadow: var(--shadow); }
 .hero__panel h2 { font-size: 1.15rem; }
 .rows { list-style: none; margin: 0; padding: 0; background: var(--surface); color: var(--ink); border-radius: var(--radius); box-shadow: var(--shadow); }
-.rows > li { display: grid; gap: var(--space-1) var(--space-3); padding: var(--space-3); }
+.rows > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); padding: var(--space-3); }
+/* Side by side where the row itself has room for both, one under the other in half a page. */
+.rows > li > :first-child, .rows > li > div:only-child > :first-child { flex: 2 1 12rem; min-width: 0; }
+.rows > li > :last-child, .rows > li > div:only-child > :last-child { flex: 3 1 20rem; min-width: 0; }
 .rows > li + li { border-top: 1px solid var(--line); }
 .rows h3, .rows p { margin: 0; }
-.rows p { color: var(--muted); }
+.rows p { color: var(--copy); }
 /* The name and its words are two columns, also when a page wrapped the pair in a <div>. */
 .rows > li > div:only-child:has(> h3 + p:last-child) { display: contents; }
-@media (min-width: 700px) { .rows > li { grid-template-columns: minmax(0, .4fr) minmax(0, .6fr); align-items: baseline; } }
 /* Wide screens: the section's heading beside its rows, staying in view while they scroll past. */
 @media (min-width: 960px) {
   .section > .container:has(> .section__head + .rows:last-child) { display: grid; align-items: start;

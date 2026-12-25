@@ -254,3 +254,97 @@ def picture_line(count: int, language: str) -> str:
         return ""
     texts = _PICTURE.get((language or "").strip().lower().replace("_", "-").split("-")[0], _PICTURE["en"])
     return texts[min(count, len(texts)) - 1]
+
+
+# What the site needs so people can reply or come, when the person left it out (questions.needed). language -> (no
+# contact, its button, the message the button sends once completed, no address, its button, its message)
+_NEEDED = {
+    "en": ('Visitors have no way to contact you on the site yet. Send a phone number, WhatsApp, Telegram or email and it goes on.',
+           'Add a contact', 'Please add this contact to the site: ',
+           "The site doesn't say where to come yet.", 'Add the address', 'Please add this address to the site: '),
+    "fa": ('هنوز در سایت راهی برای پاسخ دادن به شما نیست. شمارهٔ تلفن، واتساپ، تلگرام یا ایمیل بفرستید تا اضافه شود.',
+           'افزودن راه تماس', 'لطفاً این راه تماس را به سایت اضافه کن: ',
+           'نشانی هنوز در سایت نیست.', 'افزودن نشانی', 'لطفاً این نشانی را به سایت اضافه کن: '),
+    "ar": ('لا توجد بعد طريقة للرد عليك في الموقع. أرسل رقم هاتف أو واتساب أو تيليجرام أو بريدًا وسنضيفه.',
+           'أضف وسيلة للرد', 'أضف وسيلة التواصل هذه إلى الموقع من فضلك: ',
+           'لا يذكر الموقع العنوان بعد.', 'أضف العنوان', 'أضف هذا العنوان إلى الموقع من فضلك: '),
+    "ru": ('На сайте пока нельзя вам ответить. Пришлите телефон, WhatsApp, Telegram или почту, и мы их добавим.',
+           'Добавить контакт', 'Добавьте, пожалуйста, на сайт этот контакт: ',
+           'На сайте пока нет адреса.', 'Добавить адрес', 'Добавьте, пожалуйста, на сайт этот адрес: '),
+    "uk": ('На сайті поки немає способу вам відповісти. Надішліть телефон, WhatsApp, Telegram або пошту, і ми додамо.',
+           'Додати контакт', 'Додайте, будь ласка, на сайт цей контакт: ',
+           'На сайті поки немає адреси.', 'Додати адресу', 'Додайте, будь ласка, на сайт цю адресу: '),
+    "hy": ('Կայքում դեռ ձեզ պատասխանելու միջոց չկա։ Ուղարկեք հեռախոս, WhatsApp, Telegram կամ էլ. փոստ, և այն կավելացվի։',
+           'Ավելացնել կապի միջոց', 'Խնդրում եմ կայքում ավելացնել այս կապի միջոցը՝ ',
+           'Կայքում հասցեն դեռ նշված չէ։', 'Ավելացնել հասցեն', 'Խնդրում եմ կայքում ավելացնել այս հասցեն՝ '),
+    "es": ('En el sitio aún no hay forma de responderte. Envía un teléfono, WhatsApp, Telegram o correo y lo añadimos.',
+           'Añadir un contacto', 'Añade este contacto al sitio, por favor: ',
+           'El sitio aún no dice la dirección.', 'Añadir la dirección', 'Añade esta dirección al sitio, por favor: '),
+    "fr": ('Le site ne permet pas encore de vous répondre. Envoyez un téléphone, WhatsApp, Telegram ou e-mail et il sera ajouté.',
+           'Ajouter un contact', 'Merci d’ajouter ce contact au site : ',
+           'L’adresse n’est pas encore sur le site.', 'Ajouter l’adresse', 'Merci d’ajouter cette adresse au site : '),
+    "de": ('Auf der Website kann man Ihnen noch nicht antworten. Schicken Sie Telefon, WhatsApp, Telegram oder E-Mail, dann kommt es dazu.',
+           'Kontakt hinzufügen', 'Bitte diesen Kontakt auf die Website setzen: ',
+           'Die Adresse steht noch nicht auf der Website.', 'Adresse hinzufügen', 'Bitte diese Adresse auf die Website setzen: '),
+    "pt": ('O site ainda não tem como responder a você. Envie telefone, WhatsApp, Telegram ou e-mail e nós adicionamos.',
+           'Adicionar um contato', 'Adicione este contato ao site, por favor: ',
+           'O site ainda não mostra o endereço.', 'Adicionar o endereço', 'Adicione este endereço ao site, por favor: '),
+    "it": ('Sul sito non c’è ancora un modo per risponderti. Invia telefono, WhatsApp, Telegram o email e lo aggiungiamo.',
+           'Aggiungi un contatto', 'Aggiungi questo contatto al sito, per favore: ',
+           'Il sito non indica ancora l’indirizzo.', 'Aggiungi l’indirizzo', 'Aggiungi questo indirizzo al sito, per favore: '),
+    "tr": ('Sitede size yanıt vermenin bir yolu henüz yok. Telefon, WhatsApp, Telegram veya e-posta gönderin, ekleyelim.',
+           'İletişim ekle', 'Lütfen siteye şu iletişim bilgisini ekleyin: ',
+           'Sitede adres henüz yok.', 'Adresi ekle', 'Lütfen siteye şu adresi ekleyin: '),
+}
+_REACHABLE = re.compile(
+    r"""href=["'](?:tel:|mailto:|sms:|https?://(?:www\.)?(?:wa\.me|t\.me|telegram\.me|api\.whatsapp\.com|m\.me|instagram\.com|facebook\.com|vk\.com))""", re.I)
+
+
+def still_needed(needed: list[str], files: list[SiteFile]) -> list[str]:
+    """The `needed` kinds ("contact", "address") no published page has."""
+    html = quality.plain(" ".join(f.content for f in files if f.encoding == "utf8" and extension(f.path) == "html"))
+    found = {"contact": _REACHABLE.search(html), "address": re.search(_PRESENT["address"], html, re.I) or _MAP_LINK.search(html)}
+    return [k for k in needed if not found.get(k)]
+
+
+def needed_line(needed: list[str], language: str) -> tuple[str, list[dict]]:
+    """What the person is told about them, and one ready message for each to complete and send."""
+    short = (language or "").strip().lower().replace("_", "-").split("-")[0]
+    t = _NEEDED.get(short, _NEEDED["en"])
+    at = {"contact": 0, "address": 3}
+    kinds = [k for k in needed if k in at]
+    return " ".join(t[at[k]] for k in kinds), [{"label": t[at[k] + 1], "message": t[at[k] + 2]} for k in kinds]
+
+
+# A fact of the owner's that could not be put on the site: named in full, with a message that adds it in one click; and a
+# form left out where the account may have none. language -> (the line, the button, the message, the form line)
+_NOT_SHOWN = {
+    "en": ("Not on the site yet: {}.", "Add what's missing", "Please add this to the site: ", "Forms are not allowed on this account, so the form was left out."),
+    "hy": ("Կայքում դեռ չկա՝ {}։", "Ավելացնել պակասողը", "Խնդրում եմ կայքում ավելացնել՝ ", "Այս հաշվում ձևեր չեն թույլատրվում, ուստի ձևը բաց է թողնվել։"),
+    "ar": ("لم يظهر بعد على الموقع: {}.", "أضف ما ينقص", "أضف هذا إلى الموقع من فضلك: ", "النماذج غير مسموحة في هذا الحساب، لذلك لم يُضَف النموذج."),
+    "fa": ("هنوز در سایت نیست: {}.", "افزودن موارد جاافتاده", "لطفاً این را به سایت اضافه کن: ", "فرم در این حساب مجاز نیست، برای همین فرم گذاشته نشد."),
+    "ru": ("Пока нет на сайте: {}.", "Добавить недостающее", "Добавьте, пожалуйста, на сайт: ", "Формы для этого аккаунта недоступны, поэтому форма не добавлена."),
+}
+
+
+def _short(language: str) -> str:
+    return (language or "").strip().lower().replace("_", "-").split("-")[0]
+
+
+def not_shown(said: list[str], language: str) -> tuple[str, list[dict]]:
+    """The line that names every missing fact in the owner's own words, and the ready messages that add them."""
+    said = list(dict.fromkeys(" ".join(s.split()).strip(" .") for s in said))
+    if not said:
+        return "", []
+    line, label, ask, _ = _NOT_SHOWN.get(_short(language), _NOT_SHOWN["en"])
+    messages = [ask]
+    for fact in said:
+        fact = fact[:200 - len(ask)]
+        joined = messages[-1] + ("" if messages[-1] == ask else "; ") + fact
+        messages = [*messages[:-1], joined] if len(joined) <= 200 else [*messages, ask + fact]
+    return line.format("; ".join(said)), [{"label": label if len(messages) == 1 else f"{label} ({i})", "message": m}
+                                          for i, m in enumerate(messages[:3], 1)]
+
+
+def no_form_line(language: str) -> str:
+    return _NOT_SHOWN.get(_short(language), _NOT_SHOWN["en"])[3]

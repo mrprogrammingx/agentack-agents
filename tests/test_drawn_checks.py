@@ -201,7 +201,8 @@ def test_base_css_gives_text_in_the_footer_and_dark_sections_the_light_colours()
     for place in (".site-footer", ".section--dark"):
         assert re.search(re.escape(place) + r" \.brand[^{]*\{[^}]*color: var\(--on-dark\)", css), place
         for cls in (".muted", ".lead", ".eyebrow"):
-            assert re.search(re.escape(place) + " " + re.escape(cls) + r"[^{]*\{[^}]*color: var\(--on-dark-muted\)", css), (place, cls)
+            assert re.search(re.escape(place) + " " + re.escape(cls) + r"[^{]*\{[^}]*color: var\(--on-dark-muted\)", css) or (
+                cls == ".lead" and ".section--dark .lead { color: var(--on-dark-copy)" in css), (place, cls)
 
 
 def test_real_a_plain_brand_and_muted_text_in_the_footer_are_readable(real_browser):

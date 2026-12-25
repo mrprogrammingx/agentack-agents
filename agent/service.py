@@ -488,7 +488,11 @@ def create_app(
         kind = limits.normalize_kind(account.get("kind"))
         limits.refuse_guests_if_off(settings, kind)  # before anything else, even a rename
         owner = owner_hash(account)
-        site_limits = checks.limits_for(kind)
+        try:
+            site_limits = checks.limits_from({**account, "kind": kind})
+        except checks.AccountRulesMissing:
+            log.warning("agentack.account_check_failed code=upload_rules_missing")
+            raise ApiError(502, "agentack_unavailable", "AgenTack did not say what this account may upload; try again") from None
         ip_hash = limits.hmac_hex(ip_salt, _client_ip(request, settings))
 
         chat = await asyncio.to_thread(owned_chat, body.chat_id, owner) if body.chat_id else None
@@ -510,6 +514,14 @@ def create_app(
             mode = "ask"  # the first message of a new chat: the Planner may ask questions
         else:
             mode = "build"
+
+        if mode != "rename":  # nothing AgenTack is sure to refuse at the end is started, or paid for
+            if not site_id and not checks.site_room(account):
+                log.info("build.not_started code=site_limit")
+                raise ApiError(403, "site_limit", "This account has as many sites as it may have. Delete one to build another.")
+            if site_id and not checks.updates_left(account):
+                log.info("build.not_started code=update_limit")
+                raise ApiError(403, "update_limit", "This account has used all of its site updates.")
 
         images, uploads = [], []
         if body.images:
@@ -625,6 +637,8 @@ def create_app(
                 "left_out_pictures": tuple((pending or {}).get("left_out_pictures") or (0, 0, 0)),
                 "made_up": [MadeUp(**m) for m in chat["made_up"]] if chat and site_id else None,
                 "before_build": before_build if mode == "ask" else None,
+                # What they told us earlier in this chat: a change may not lose it unasked.
+                "history": "\n".join(m["text"] for m in chat["messages"] if m["role"] == "user") if chat and site_id else "",
                 "base_url": base_url(request),
                 "reservation": reservation,
                 "seen": set(),  # the types of the events the run sent, for its settlement
@@ -869,6 +883,7 @@ def create_app(
                 left_out_pictures=job["left_out_pictures"],
                 made_up=job["made_up"],
                 before_build=job["before_build"],
+                history=job["history"],
                 stock=stock,
                 draw=draw,
                 changes_only=settings.llm_edit_mode == "patch",

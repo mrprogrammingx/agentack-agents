@@ -13,6 +13,7 @@ PALETTES = {
     "shop": "--bg:#f6f6f4;--surface:#ffffff;--tint:#eceef8;--ink:#17181f;--muted:#565866;--accent:#3040b0;--dark:#171a33;",
     "local": "--bg:#fbf6ec;--surface:#fffdf8;--tint:#f2e6d2;--ink:#33201a;--muted:#6d544a;--accent:#9c3b1e;--dark:#2f1c16;",
     "portfolio": "--bg:#f4f3ef;--surface:#ffffff;--tint:#eae8e1;--ink:#121212;--muted:#55534e;--accent:#b3261e;--dark:#121212;",
+    "event": "--bg:#f7f1e6;--surface:#fffaf0;--tint:#ecdfc8;--ink:#1d2a22;--muted:#5d665c;--accent:#a8231f;--dark:#12331f;--on-dark:#fbf3e2;",
 }
 
 TEXT = {
@@ -34,6 +35,11 @@ TEXT = {
                           "cta": "Write to us", "more": "Selected work", "head": "Services", "items": [("Identity", "Names, marks and type."),
                                                                                   ("Websites", "Small, fast, clear sites."), ("Print", "Menus, cards and posters.")],
                           "head3": "About", "text": "We work closely with a few clients at a time.", "pages": "Pages", "home": "Home", "contact": "Contact"},
+        "event": {"name": "Winter Supper", "h1": "Winter supper by the fire", "lead": "Dinner for friends and neighbours.", "cta": "Reply", "more": "The evening",
+                      "facts": [("When", "Friday 18 December, 19:00"), ("Where", "The old mill")], "head": "The evening",
+                      "items": [("Mulled wine", "Poured at the door."), ("Dinner", "One long table."), ("Carols", "By the piano, for anyone who sings.")],
+                      "bring": ["Warm shoes", "A song", "A small gift", "An empty stomach"],
+                      "head3": "Reply", "text": "Tell us how many are coming.", "pages": "Pages", "home": "Home", "contact": "Contact"},
     },
     "fa": {
         "clinic": {"name": "کلینیک آرمان", "eyebrow": "دندان‌پزشکی · ایروان", "h1": "لبخندی سالم، ملاقاتی آرام",
@@ -53,6 +59,11 @@ TEXT = {
                           "cta": "پیام بدهید", "more": "کارها", "head": "خدمات", "items": [("هویت بصری", "نام، نشان و حروف."),
                                                                        ("وب‌سایت", "سایت‌های کوچک، سریع و روشن."), ("چاپ", "منو، کارت و پوستر.")],
                           "head3": "درباره‌ی ما", "text": "هم‌زمان با چند مشتری از نزدیک کار می‌کنیم.", "pages": "صفحه‌ها", "home": "خانه", "contact": "تماس"},
+        "event": {"name": "شام زمستانی", "h1": "شام زمستانی کنار آتش", "lead": "شام برای دوستان و همسایه‌ها.", "cta": "پاسخ", "more": "برنامه",
+                      "facts": [("زمان", "جمعه ۱۸ دسامبر، ساعت ۱۹"), ("مکان", "آسیاب قدیمی")], "head": "برنامه",
+                      "items": [("نوشیدنی گرم", "جلوی در."), ("شام", "سر یک میز بلند."), ("آواز", "کنار پیانو، برای هر که می‌خواند.")],
+                      "bring": ["کفش گرم", "یک آواز", "هدیه‌ای کوچک", "اشتها"],
+                      "head3": "پاسخ", "text": "بگویید چند نفر می‌آیید.", "pages": "صفحه‌ها", "home": "خانه", "contact": "تماس"},
     },
 }
 
@@ -73,6 +84,12 @@ def _hero(style: str, t: dict, photo: str | None) -> str:
             return f'<section class="hero hero--photo"><img class="hero__bg" src="{photo}" width="1200" height="800" alt=""><div class="container">{words}</div></section>'
         return f'<section class="hero hero--band"><div class="container">{words}</div></section>'
     words = words.replace(f'<p class="eyebrow">{t.get("eyebrow", "")}</p>', "")
+    if style == "event":
+        facts = "".join(f"<div><dt>{a}</dt><dd>{b}</dd></div>" for a, b in t["facts"])
+        words += f'<dl class="fact-row">{facts}</dl>'
+        if photo:
+            return f'<section class="hero hero--photo"><img class="hero__bg" src="{photo}" width="1200" height="800" alt=""><div class="container">{words}</div></section>'
+        return f'<section class="hero hero--poster" data-motif="snow"><div class="container">{words}</div></section>'
     media = f'<div class="hero__media">{img}</div>' if photo else ""
     return f'<section class="hero hero--type"><div class="container">{words}{media}</div></section>'
 
@@ -92,6 +109,13 @@ def _body(style: str, t: dict, photos: list[str]) -> str:
             cards.append(f'<li class="product">{pic}<h3>{a}</h3><p>{b}</p>{cost}<a class="button" href="{WA}">'
                          f'<span class="icon" data-icon="chat"></span>{t["cta"]}</a></li>')
         main = f'<ul class="products">{"".join(cards)}</ul>'
+    elif style == "event":
+        rows = "".join(f"<li><h3>{a}</h3><p>{b}</p></li>" for a, b in items)
+        times = "".join(f"<li><time>{19 + n}:00</time><div><h3>{a}</h3><p>{b}</p></div></li>" for n, (a, b) in enumerate(items))
+        bring = "".join(f"<li>{x}</li>" for x in t["bring"])
+        main = (f'<ul class="rows">{rows}</ul></div></section><section class="section section--dark"><div class="container">'
+                f'<div class="section__head"><h2>{t["head"]}</h2></div><ol class="run-order">{times}</ol></div></section>'
+                f'<section class="section"><div class="container"><p class="big-words">{t["lead"]}</p><ul class="tick-list">{bring}</ul>')
     elif style == "local":
         lines = []
         for a, b, price in items:
@@ -133,7 +157,7 @@ def files(style: str, lang: str, images: list[SiteFile] | None = None) -> list[S
             f'{_body(style, t, photos)}</main>{footer}</body></html>')
     fa = '--font-heading:"Vazirmatn";--font-body:"Vazirmatn";'
     en = {"clinic": ("Source Serif 4", "Inter"), "shop": ("Manrope", "Manrope"),
-          "local": ("Fraunces", "Karla"), "portfolio": ("Space Grotesk", "Inter")}[style]
+          "local": ("Fraunces", "Karla"), "event": ("Fraunces", "Karla"), "portfolio": ("Space Grotesk", "Inter")}[style]
     fonts = fa if lang == "fa" else f'--font-heading:"{en[0]}", Georgia, serif;--font-body:"{en[1]}", system-ui, sans-serif;'
     built = [SiteFile(path="index.html", content=html), SiteFile(path="styles.css", content=f":root{{{PALETTES[style]}{fonts}}}"),
              base_css(style), *(images or [])]

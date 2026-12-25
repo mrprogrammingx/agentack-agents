@@ -28,6 +28,16 @@ class InterfaceTexts(BaseModel):
     kinds_question: str = ""
     kinds_skip: str = ""
     kinds_skip_note: str = ""
+    contact_question: str = ""
+
+
+class OwnerFact(BaseModel):
+    """One thing the person told us that visitors must be able to read (agent/facts.py)."""
+
+    kind: str = Field(description="price, hours, date, service, address, contact or feature")
+    said: str = Field(description="The person's exact words for it, copied from the request")
+    label: str = Field(description='As a visitor reads it on the site, in the site\'s language: the service or item ("Haircut"), the days ("Monday to Friday"), or the whole fact ("By appointment", never "Customers book a time")')
+    value: str = Field(default="", description='Its price ("from €60"), times ("9:00-18:00"), date, address or number; empty when the label says it all')
 
 
 class MasterPlan(BaseModel):
@@ -38,9 +48,11 @@ class MasterPlan(BaseModel):
     site_name: str = ""
     style: str = Field(
         default="",
-        description="The design style: clinic, shop, local or portfolio (see \"Design styles\")",
+        description="The design style: clinic, shop, local, event or portfolio (see \"Design styles\")",
     )
     summary: str = ""
+    headline: str = Field(default="", description="The first screen's headline, 3 to 9 words, about this business or event (see \"headline\")")
+    first_screen: str = Field(default="", description="How the page opens: beside, wide, photo or words (see \"first_screen\")")
     audience: str = ""
     language: str = Field(default="en", description="Language of the site content, e.g. en, pt")
     tone: str = ""
@@ -55,6 +67,10 @@ class MasterPlan(BaseModel):
     must_include: list[str] = Field(
         default_factory=list, description="Concrete things the user asked for that the site must contain"
     )
+    owner_facts: list[OwnerFact] = Field(default_factory=list, description="Every fact the person gave, one entry each; none may be left out")
+    asked_to_go: list[str] = Field(
+        default_factory=list,
+        description="Only on a change to an existing site: every page, section or fact of the current site the request asks to remove or replace, copied as it stands there")
     content_notes: str = Field(default="", description="Facts the person gave; what is missing, never invented")
     photo_queries: list[str] = Field(
         default_factory=list,
@@ -63,6 +79,11 @@ class MasterPlan(BaseModel):
     useful_details: list[str] = Field(
         default_factory=list,
         description="Which of person, address, hours, prices, reviews, experience a page like this would gain from",
+    )
+    needed_details: list[str] = Field(
+        default_factory=list,
+        description='What a visitor needs to do what the site asks and the request does not give: "contact" (to reply, '
+        'book, order or ask), "address" (to come). Empty when nothing is missing',
     )
     request_language: str = Field(
         default="",
@@ -165,15 +186,22 @@ class SiteRepair(SiteChanges):
 
 class Issue(BaseModel):
     category: str = Field(
-        description="One of: request, links, mobile, placeholder, accessibility, safety, other"
+        description="One of: request, links, mobile, placeholder, accessibility, consistency, made_up, quality, safety, other"
     )
     path: str = Field(default="", description="File the issue is in, if any")
     detail: str = Field(description="What is wrong and what the fix should be")
+    words: str = Field(default="", description="When only words are wrong: the exact words as they stand on the page, one whole sentence or heading, copied without tags. Else empty")
+    instead: str = Field(default="", description="What those words should be, in the page's language, ready to publish; empty to leave them out")
 
 
 class PhotoFit(BaseModel):
     """The answer to: does this stock photo fit the business? (agent/stock.py)"""
 
+    shows: str = Field(default="", description="What the photo shows, with its season, light and mood, in at most 15 words")
+    subject: bool = Field(default=True, description="true only if its main subject is what the search and the site are about")
+    season: bool = Field(default=True, description="false if its season, occasion or time of day contradicts the site's")
+    mood: bool = Field(default=True, description="false if its mood or colours work against the site's")
+    others_work: bool = Field(default=False, description="true if someone else's recognisable work or brand is plainly in it: a book cover or magazine with its title, a painting or illustration, a named product, a cup or bottle with a brand")
     fits: bool = Field(description="true only if the photo plainly shows something this business and topic is about")
 
 
@@ -188,9 +216,17 @@ class Rewordings(BaseModel):
     texts: list[Reworded] = Field(default_factory=list)
 
 
+class NotGiven(BaseModel):
+    kind: str = Field(default="", description="What is stated: name, time, number, rule, service, food_or_drink, promise, history; or description for words that only describe")
+    words: str = Field(description="The exact sentence as it stands on the page, without tags")
+    instead: str = Field(default="", description="The same sentence without the invented part, in the page's language; empty to take it out")
+
+
 class Review(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
+    not_given: list[NotGiven] = Field(
+        default_factory=list, description="Every sentence that states a fact, rule, service, name or time the person did not give; look before you decide the rest")
     passed: bool = Field(alias="pass")
     summary: str = ""
     issues: list[Issue] = Field(default_factory=list)

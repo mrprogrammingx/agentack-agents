@@ -13,14 +13,15 @@ from agent.schemas import SiteFile
 _DESIGN = Path(__file__).parent.parent
 _HERE = Path(__file__).parent
 
-STYLES = ("clinic", "shop", "local", "portfolio")
+STYLES = ("clinic", "shop", "local", "portfolio", "event")
 DEFAULT = "clinic"
 # What the Reviewer is told, so it doesn't ask one style for another's pieces.
 REVIEWER_NOTES = {
     "clinic": "Calm and light: text with the photo beside it, numbered steps and plain service rows rather than icon cards.",
     "shop": "Image-led: with products, a short coloured intro and then the product grid; a card without a price, button or picture is right when the person gave none, and no product grid at all is right when the person named no products (fail a grid of products they never named). With none: a large photo first screen, a grid of stock photos (.tiles, captioned with kinds the person named, or with no captions at all when they named none: that is right, not missing words), number cards for the steps and a strong order band; they are not products.",
-    "local": "Menu-style lists, not cards; dotted price lines only where there are prices; a plain colour first screen is right without a photo.",
+    "local": "Menu-style lists, not cards; dotted price lines only where there are prices; the photo beside or under the words is right; a plain colour first screen is right without a photo.",
     "portfolio": "Editorial: very large type, numbered work entries with thin rules, few boxes and much space on purpose; no icons needed.",
+    "event": "A poster: a very large headline, then the date and place; few, short sections in different shapes; no cards or icons; a drawn pattern (data-motif) instead of a photo is right.",
 }
 _CORE = (_DESIGN / "base.css").read_text(encoding="utf-8")
 _SHARED = (_HERE / "shared.css").read_text(encoding="utf-8")

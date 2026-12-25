@@ -123,7 +123,7 @@ def add_containers(html: str) -> str:
 
 # ---- the style's own lists -------------------------------------------------------------------------------
 
-_LIST = {"clinic": "rows", "local": "menu", "portfolio": "work", "shop": "products"}
+_LIST = {"clinic": "rows", "local": "menu", "portfolio": "work", "shop": "products", "event": "rows"}
 _PRICE = re.compile(r"[$€£֏₽﷼]\s*[\d۰-۹]|[\d۰-۹][\d۰-۹.,٬]*\s*(?:[$€£֏₽﷼]|AMD|USD|EUR|درام|تومان|دلار|руб|драм|դրամ)", re.IGNORECASE)
 _ICONS = re.compile(r"""\s*<span\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:icon|badge)\b[^"']*["'][^>]*>(?:\s*<svg\b.*?</svg>)?[^<]*</span>""", re.IGNORECASE | re.DOTALL)
 _ICON_ONLY = re.compile(r"""\s*<span\b[^>]*\bclass\s*=\s*["']icon["'][^>]*>(?:\s*<svg\b.*?</svg>)?\s*</span>""", re.IGNORECASE | re.DOTALL)
@@ -773,7 +773,9 @@ def _is_contact_list(html: str, n: Node) -> bool:
 def one_contact_each(html: str) -> str:
     """In a section with contact buttons and a contact list beside them, the buttons stay: a list entry whose link a
     button already has goes, one with a link no button has becomes a button beside the others, and one without a
-    link (an address, the hours) stays. A list left empty goes."""
+    link (an address, the hours) stays. A list left empty goes. The panel beside a headline (.hero__panel) is there
+    to show the contact: its entries stay in it, except those a button already has, and a panel left with only its
+    heading goes too."""
     edits = []
     for s in top_sections(tree(html)):
         lists = [n for n in s.walk() if _is_contact_list(html, n) and not _in_item(n, s)]
@@ -785,9 +787,10 @@ def one_contact_each(html: str) -> str:
         for lst in lists:
             entries = [c for c in lst.children if c.tag in ("li", "div", "dt", "dd")]
             gone = []
+            panel = next((p for p in _ancestors(lst) if "hero__panel" in p.classes), None)
             for c in entries:
                 links = [x for x in c.walk() if x.tag == "a" and contact_key(x.attrs.get("href"))]
-                if not links:
+                if not links or panel is not None and any(contact_key(a.attrs.get("href")) not in keys for a in links):
                     continue
                 for a in links:
                     key = contact_key(a.attrs.get("href"))
@@ -797,7 +800,8 @@ def one_contact_each(html: str) -> str:
                         added.append(f'<a class="button button--ghost" href="{a.attrs["href"]}">{label}</a>')
                 gone.append(c)
             if len(gone) == len(entries):
-                edits.append((lst.start, lst.end, ""))
+                n = panel if panel is not None and all(c is lst or c.tag in ("h2", "h3") for c in panel.children) else lst
+                edits.append((n.start, n.end, ""))
             else:
                 edits += [(c.start, c.end, "") for c in gone]
         if added:

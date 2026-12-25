@@ -4,6 +4,7 @@ Tests named test_real_* use the real browser (skipped where Chromium can't take 
 import re
 
 from agent import checks, quality, render
+from tests.fakes import TRIAL_LIMITS
 from agent.pipeline import base_css
 from tests.site_helpers import TODAY, get, run, site
 from tests.test_drawn_page import details, measured, real_site
@@ -89,7 +90,7 @@ def test_the_written_site_passes_the_code_checks_and_the_bars_own_text_is_not_a_
     out, _ = run(site(f"<main><h1>Padaria</h1>{WA}{TEL}{MAP}</main>"))
     assert checks.check_site(out, checks.ACCOUNT_LIMITS) == []
     guest, _ = run(site(f"<main><h1>Padaria</h1>{WA}{TEL}{MAP}</main>"), allow_svg=False, allow_scripts=False)
-    assert bar_of(guest) is not None and checks.check_site(guest, checks.TRIAL_LIMITS) == []
+    assert bar_of(guest) is not None and checks.check_site(guest, TRIAL_LIMITS) == []
     request = "Padaria, WhatsApp +98 912 123 4567, map: Valiasr Street"
     assert quality.check_quality(out, today=TODAY, request=request) == []
 

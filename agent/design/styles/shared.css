@@ -44,3 +44,13 @@ main:has(> .section--dark:last-child) + .site-footer { background: color-mix(in 
 .grid:has(> .card img) > .card:not(:has(img)) { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
 .grid:has(> .card img) > .card:not(:has(img)) h3 { margin-top: auto; font-size: clamp(1.4rem, 2.2vw, 1.8rem); }
 .grid:has(> .card img) > .card:not(:has(img)) .button { margin-top: 0; }
+
+/* A photo that fills the screen keeps its own light: the shade stands only behind the words, low at the side, in the
+   site's own dark colour, and fades out above them. */
+html .hero.hero--photo { align-items: end; text-align: start; justify-items: stretch; padding-block-end: 0 !important; }
+html .hero.hero--photo::after, html[dir] .hero.hero--photo::after { background: rgba(0, 0, 0, .08) !important; }
+html .hero.hero--photo > .container { text-align: start; padding-block: 14rem var(--space-4) !important; }
+.hero.hero--photo > .container::before { content: ""; position: absolute; z-index: -1; inset: 6rem -100vw 0; pointer-events: none;
+  background: linear-gradient(0deg, color-mix(in srgb, var(--dark) 55%, rgba(0, 0, 0, .74)) calc(100% - 9rem), transparent); }
+html .hero.hero--photo :is(h1, .lead) { margin-inline: 0; }
+html .hero.hero--photo :is(.actions, .fact-row) { justify-content: flex-start; }

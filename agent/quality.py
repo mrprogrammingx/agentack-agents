@@ -33,12 +33,21 @@ FONT_FILE_EXTENSIONS = {"woff2", "woff", "ttf", "otf"}
 _PICTURE_WORD = re.compile(r"(?:^|[-_\s])(img|image|photo|picture|pic|thumb|thumbnail|placeholder|media)(?:$|[-_\s])", re.I)
 _LOGO_WORD = re.compile(r"logo", re.I)
 _PLACEHOLDER_TEXT = re.compile(r"\b(?:image|photo|picture)\s+(?:placeholder|coming soon|here)\b", re.I)
+
+
+def is_placeholder(text: str) -> bool:
+    """A note where a picture should be ("Photo here"), not a sentence that happens to say it ("Send your photo here")."""
+    return len(text.split()) <= 6 and bool(_PLACEHOLDER_TEXT.search(text)) and not re.match(
+        r"\s*(?:send|share|upload|add|post|leave|see|find)\b", text, re.I)
+
+
 _COPYRIGHT_YEAR = re.compile(r"(?:©|&copy;|\(c\)|copyright)\s*(?:\d{4}\s*[-–]\s*)?(\d{4})", re.I)
 # A phone number: digits with single separators between them. A space, dot or dash only counts when a
 # digit follows, so "+374 77114223. 03:00" stops at the full stop instead of swallowing the hours.
 _PHONE = re.compile(r"(?<![\w.])\+?\(?\d(?:\d|[()]|[ .\-/](?=[\d(]))+\d(?![\w])")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_PRICE = re.compile(r"(?:[$€£¥]\s?\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s?(?:€|EUR|USD|GBP)\b)")
+_SUM = r"(?:\d{1,3}(?:[.,]\d{3})+(?!\d)|\d+(?:[.,]\d{1,2})?)"
+_PRICE = re.compile(rf"(?:[$€£¥]\s?{_SUM}|{_SUM}\s?(?:€|(?:EUR|USD|GBP)\b))")
 # Messaging links that open the app with nobody to write to.
 _DEAD_MESSAGING = re.compile(
     r"^https?://(?:wa\.me/?(?:\?.*)?$|(?:api|web)\.whatsapp\.com/?(?:send/?)?(?:\?(?!.*phone=\d).*)?$"
@@ -169,7 +178,7 @@ def check_quality(
             add(f.path, f'an <img> has no picture ({src or "no src"}); use a real picture or remove the slot')
         for what in scan.empty_boxes:
             add(f.path, f"{what} is an empty box where a picture should be; put a real picture or icon in it, or remove it")
-        if _PLACEHOLDER_TEXT.search(scan.text):
+        if any(map(is_placeholder, scan.texts)):
             add(f.path, 'says "image placeholder" or similar; use a real picture or remove the slot')
         for ref in scan.logo_imgs:
             target = resolve(f.path, ref)
@@ -191,6 +200,9 @@ def check_quality(
             if found != year:
                 add(f.path, f"the copyright line says {found}; use {year} or leave the year out")
         if request is not None:
+            for word in relative_dates(scan.text):
+                add(f.path, f'says "{word}", which is wrong the day after; write the real date ("Friday 26 December") '
+                    "from the person's words, or leave the time out")
             for kind, found in _made_up_facts(scan.text + " " + " ".join(scan.hrefs), request):
                 add(f.path, f'shows the {kind} "{found}", which the person did not give; remove it (do not invent it)')
         linked_css = [css.get(resolve(f.path, ref) or "", "") for ref in scan.stylesheets]
@@ -209,6 +221,19 @@ def check_quality(
                 "one for text) and use them in the CSS",
             )
     return issues
+
+
+# Words that are only true on the day they are written. Not "today" ("Visit us today", "today's bread"), nor a figure of
+# speech ("a better tomorrow").
+_RELATIVE_DATE = re.compile(
+    r"\btonight\b|(?<!better )(?<!brighter )(?<!for )(?<!of )\btomorrow\b|\bthis (?:evening|afternoon|morning)\b|"
+    r"այս երեկո|(?<!\w)վաղը(?!\w)|هذه الليلة|هذا المساء|(?<!\w)غد[اًا]{1,2}(?!\w)|(?<!\w)امشب(?!\w)|فردا ?شب|"
+    r"сегодня (?:вечером|ночью)|(?<!\w)завтра(?!\w)|сьогодні ввечері", re.I)
+
+
+def relative_dates(text: str) -> list[str]:
+    """The words of a page that name a day by when they were written."""
+    return sorted({m.group(0).lower() for m in _RELATIVE_DATE.finditer(text or "")})
 
 
 def home_href(page: str) -> str:
@@ -436,6 +461,7 @@ class _Scan(HTMLParser):
         self.unsized_svgs = 0  # outermost <svg>s with neither width nor height
         self.styles: list[str] = []
         self.text = ""
+        self.texts: list[str] = []  # each piece on its own: "…a photo" and "Here…" side by side are no placeholder
         self._stack: list[dict] = []  # open elements: {"tag", "label", "filled"}
         self._in_style = False
         self._skip = 0  # inside <script>/<style>/<svg>: no text counted
@@ -520,6 +546,7 @@ class _Scan(HTMLParser):
         if self._skip:
             return
         self.text += data + " "
+        self.texts.append(data)
         if data.strip():
             for el in self._stack:
                 el["filled"] = True
@@ -604,6 +631,34 @@ _CLAIMS = {
         _L + r"مواد (?:اولیه )?(?:طبیعی|محلی|ارگانیک)", _AR + r"(?:مواد|مكونات) (?:طبيعية|محلية|عضوية)" + _E,
         _L + r"(?:натуральн|местн|экологичн)\w+ (?:материал|ингредиент|воск|продукт)\w*",
         _L + r"(?:բնական|տեղական) (?:նյութ|մոմ|բաղադրիչ|մթերք)\w*"),
+    # How the business runs, which only its owner can say. Live pages promised "Walk-ins welcome when space allows" and
+    # "Everything made here, daily" for owners who had said neither.
+    "a visiting or booking policy": (
+        r"\bwalk[- ]?ins?\b|\bjust walk in\b|\bno (?:need to (?:book|reserve)|(?:reservations?|bookings?|appointments?)(?: (?:needed|necessary|required))?)\b",
+        r"\b(?:by appointment only|appointments? (?:only|required)|limited (?:availability|places|spaces|seats)|availability is limited|spaces are limited)\b",
+        r"\b(?:cancellation (?:policy|fee)|cancel (?:any ?time|free|up to)|money[- ]back|refunds?|loyalty (?:card|scheme|program\w*)|gift (?:cards?|vouchers?) available)\b",
+        _L + r"без (?:предварительной )?записи", _L + r"առանց (?:նախնական )?(?:ամրագրման|գրանցման)",
+        _L + r"(?:بدون|دون) (?:رزرو|نوبت|حجز|موعد)(?: مسبق| قبلی)?"),
+    "how or when it is made": (
+        r"\b(?:made|baked|roasted|brewed|cooked|prepared|ground|produced)\b(?: \w+){0,2},? (?:here|in[- ]house|on site|on the premises|daily|every (?:day|morning)|each (?:day|morning)|"
+        r"this morning|to order|from scratch|fresh)\b",
+        r"\bfresh(?:ly)?[- ](?:made|baked|roasted|brewed|ground|prepared|cooked)\b|\b(?:baked|made|roasted) fresh\b|\bhome[- ]?made\b|\bhouse[- ]made\b|\bfrom scratch\b",
+        r"\bfresh (?:every|each) (?:day|morning)\b|\bfresh daily\b",
+        _L + r"домашн\w+ (?:выпечк|хлеб|торт|кухн)\w*", _L + r"свежеиспеч\w+", _L + r"տնական", _L + r"թարմ թխված",
+        _L + r"(?:تازه پخت|پخت روز|خانگی)", _AR + r"(?:طازج يوميا|مصنوع هنا|خبز اليوم)"),
+    "a rule for visitors": (
+        r"\b(?:book(?:ed|ings?)?|appointments?|reservations?)(?: \w+){0,3} in advance\b|\b(?:booking|bookings|appointments?|reservations?) (?:is |are )?(?:required|essential|recommended|a must|necessary)\b",
+        r"\bconsultation (?:is )?(?:the )?(?:first|required|always welcome|before)\b|\bwithout a consultation\b|\bpatch test\b|\barrive \d+ minutes\b|\bshoes (?:off|will come off)\b",
+        _L + r"обязательна запись", _L + r"только по записи"),
+    "how long it takes": (
+        r"\b(?:around|about|approximately|roughly|allow|takes?|up to) (?:an? |\d+ ?(?:[-–] ?\d+ ?)?)(?:min(?:ute)?s?|hours?)\b|\bno rush between\b",
+        _L + r"(?:около|примерно) \d+ (?:минут|час)\w*", _L + r"մոտ \d+ (?:րոպե|ժամ)\w*"),
+    "a service or drink": (
+        r"\bbalayage\b|\blowlights\b|\bhighlights,? (?:and|or|balayage|toner)\b|\b(?:colou?r|cuts?),? (?:and )?highlights\b|\btoner\b|\btonal change\b|"
+        r"\bmulled wine\b|\bgood wine\b|\bprosecco\b|\bchampagne\b|\bcanap[eé]s\b|\bfestive drinks\b|\bwelcome drinks?\b|\bdrinks (?:&|and) (?:arriv\w+|welcome)\b",),
+    "its history": (
+        r"\bfamily[- ](?:run|owned)\b|\bfor generations\b|\bsince (?:19|20)\d\d\b|\bestablished in\b|\bour regulars have\b",
+        _L + r"семейн\w+ (?:бизнес|дел|кафе|салон)\w*", _L + r"ընտանեկան (?:բիզնես|գործ)\w*"),
     "awards": (
         r"\bawards\b|\baward[- ]winning\b|\ban award\b",
         _L + r"برنده (?:ی )?جایزه", _L + r"جایزه", _AR + r"جائزة" + _E,
@@ -617,6 +672,7 @@ _NOT_CLAIMS = (
     r"\bprivacy (?:policy|notice)\b", r"\bsecure (?:your|a|my) (?:spot|place|seat|table|booking|appointment)\b",
     r"\bsecurity (?:guards?|services?|systems?|cameras?|company)\b",
     r"\b(?:wash|wip|rins|clean|dry|dri|deliver)\w*(?: \w+){0,2} by hand\b",  # care or delivery, not how it was made
+    r"\bmade (?:here|every day) (?:better|brighter|easier)\b",
 )
 # The person saying they make it themselves, in other words than "handmade".
 _MAKES_IT = (
@@ -627,6 +683,11 @@ _MAKES_IT = (
     r"با دست ?(?:های)? خود", r"خودم (?:\w+ ){0,3}(?:می ?سازم|می ?دوزم|می ?بافم|درست می ?کنم)",
     r"(?:أصنع|اصنع|أخيط|اخيط)\w*(?: \w+){0,3} بنفسي",
 )
+
+# The person saying so in other words: "we bake our bread every morning", "my family has run it for 30 years".
+_BAKES = re.compile(r"\b(?:make|bake|roast|brew|cook|prepare|grind)\w*\b[^.!?\n]{0,40}\b(?:here|ourselves|myself|daily|every|each|fresh|own)\b|"
+                    r"\b(?:own|fresh) (?:bread|pastries|cakes|coffee|roast\w*)\b", re.I)
+_FAMILY = re.compile(r"\bfamily\b|\bsince\b|\byears\b|\bgeneration", re.I)
 
 
 def _arabic(pattern: str) -> str:
@@ -664,7 +725,12 @@ def claim(kind: str, text: str) -> str | None:
 
 def gave(kind: str, said: str) -> bool:
     """Whether the person's words (plain()) make this claim, also as "I sew them all myself"."""
-    return bool(claim(kind, said) or (kind == "handmade goods" and _MAKES_IT.search(said)))
+    return bool(claim(kind, said) or (kind == "handmade goods" and _MAKES_IT.search(said))
+                or (kind == "how or when it is made" and (_MAKES_IT.search(said) or _BAKES.search(said)))
+                or (kind == "its history" and _FAMILY.search(said))
+                or (kind == "a rule for visitors" and re.search(r"in advance|appointment|required|consultation|must book", said, re.I))
+                or (kind == "how long it takes" and re.search(r"\d ?min|\d ?hours?|recipe|blog|course|article|guide|рецепт|блог", said, re.I))
+                or (kind == "a service or drink" and re.search(r"\bdrinks?\b|wine|champagne|prosecco|highlights|balayage|toner", said, re.I)))
 
 
 def unprovided_claims(files: list[SiteFile], given: str, before: dict[str, str] | None = None) -> list[Issue]:
@@ -684,8 +750,26 @@ def unprovided_claims(files: list[SiteFile], given: str, before: dict[str, str] 
     return out
 
 
+def said_by(words: str, known: str) -> bool:
+    """The person's own sentence, whatever the Reviewer thinks of it."""
+    def bare(s: str) -> str:
+        return " ".join(re.findall(r"\w+", s.casefold()))
+
+    return bool(bare(words)) and bare(words) in bare(known)
+
+
 def _digits(text: str) -> str:
     return re.sub(r"\D", "", text)
+
+
+_AMOUNT = re.compile(r"\d+(?:[.,\u00a0 ]\d{3})+(?!\d)|\d+(?:[.,]\d{1,2})?")
+
+
+def _amount(number: str) -> float:
+    """"2.5", "2,50" and "2.50" are one amount, and so are "1,200" and "1200"."""
+    if re.fullmatch(r"\d+(?:[.,\u00a0 ]\d{3})+", number):
+        return float(re.sub(r"\D", "", number))
+    return float(number.replace(",", "."))
 
 
 def _made_up_facts(text: str, request: str) -> list[tuple[str, str]]:
@@ -701,8 +785,10 @@ def _made_up_facts(text: str, request: str) -> list[tuple[str, str]]:
         # leave out the country code (the last 10 digits are compared).
         if len(digits) >= 7 and not re.fullmatch(r"(19|20)\d{2}(19|20)\d{2}", digits) and digits[-10:] not in request_digits:
             out.append(("phone number", m.group(0).strip()))
+    amounts = {_amount(m.group(0)) for m in _AMOUNT.finditer(request)}
     for m in _PRICE.finditer(text):
-        if _digits(m.group(0)) not in request_digits:
+        # As amounts, not digits: "2.5 euro" is "€2.50". (Digits alone sent three live cafes back twice each.)
+        if not {_amount(n.group(0)) for n in _AMOUNT.finditer(m.group(0))} <= amounts:
             out.append(("price", m.group(0).strip()))
     return list(dict.fromkeys(out))
 

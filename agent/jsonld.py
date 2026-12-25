@@ -15,7 +15,8 @@ A site is a local business when it has an address or opening hours, or is a dent
 nothing is written. The JSON is checked (parsed back, equal to what was meant, `<`, `>` and `&` escaped so no text
 can close the script) and any failure means no JSON-LD: the page is never changed for the worse.
 Our block is taken out and written again on each run (a follow-up that changes the phone number changes it); a page
-that has JSON-LD of its own is left alone. Not for guest sites, whose upload rules forbid every <script>.
+that has JSON-LD of its own is left alone. Not for guest and Free sites, whose upload
+rules forbid every <script>.
 """
 
 import json
@@ -269,7 +270,7 @@ def facts(files: list[SiteFile], site_name: str) -> dict | None:
     everything = " ".join(line["text"] for line in lines)
     if not name or name.lower() not in everything.lower():
         return None
-    address = addresses[0] if addresses else next((x["text"] for x in lines if "pin" in x["flags"]), "")
+    address = addresses[0] if addresses else next((x["text"] for x in lines if "pin" in x["flags"] and len(x["text"].split()) > 1), "")  # not a bare "Where"
     hours = opening_hours(lines)
     kind = "Dentist" if _DENTIST.search(" ".join([name, description])) else "LocalBusiness"
     if not (address or hours or (kind == "Dentist" and tel)):
@@ -297,6 +298,12 @@ def serialise(data: dict) -> str:
     if json.loads(safe) != data or "</" in safe or "<!--" in safe:
         raise ValueError("the JSON-LD does not round-trip")
     return safe
+
+
+def remove(files: list[SiteFile]) -> list[SiteFile]:
+    """The files without our block: an account that may not have scripts (Pro before, Free now) can't keep it."""
+    return [f.model_copy(update={"content": _OURS.sub("", f.content)})
+            if f.encoding == "utf8" and extension(f.path) == "html" and _OURS.search(f.content) else f for f in files]
 
 
 def apply(files: list[SiteFile], *, site_name: str) -> tuple[list[SiteFile], list[str]]:

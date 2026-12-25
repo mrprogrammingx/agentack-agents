@@ -71,6 +71,17 @@ def text_heavy(data: bytes) -> bool:
     return flat >= 0.65 and edges >= 0.015
 
 
+def too_dark(data: bytes) -> bool:
+    """Too dark for a first photo: at a glance nobody can tell what it shows (a live invitation opened on a candle)."""
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            grey = img.convert("L").resize((64, 64)).tobytes()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    mean, dark = sum(grey) / len(grey), sum(v < 50 for v in grey) / len(grey)
+    return mean < 75 or dark > 0.5
+
+
 def sniff(data: bytes) -> str | None:
     """The real type from the first bytes: png, jpeg, webp, or None."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):

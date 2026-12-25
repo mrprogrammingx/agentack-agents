@@ -12,28 +12,32 @@
   .site-header .nav-toggle:checked ~ .site-nav { top: calc(100% + 3px); }
 }
 :root { --button-radius: 4px; }
-.hero { text-align: center; justify-items: center; }
-.hero > .container { text-align: center; }
-.hero h1, .hero .lead { margin-inline: auto; }
-.hero .actions { justify-content: center; }
+/* Only a first screen of plain colour is centred; beside or over a photo the words start at the side. */
+.hero:not(.hero--split, .hero--wide, .hero--photo) { text-align: center; justify-items: center; }
+.hero:not(.hero--split, .hero--wide, .hero--photo) > .container { text-align: center; }
+.hero:not(.hero--split, .hero--wide, .hero--photo) :is(h1, .lead) { margin-inline: auto; }
+.hero:not(.hero--split, .hero--wide, .hero--photo) .actions { justify-content: center; }
+.hero:is(.hero--split, .hero--wide) { background: var(--bg); min-height: 0; }
+.hero:is(.hero--split, .hero--wide) h1 { font-size: clamp(2.6rem, 5.4vw, 4.6rem); line-height: 1.08; }
+@media (min-width: 860px) { .hero--split .hero__media img { aspect-ratio: 5 / 5.4; max-height: 40rem; } }
 .hero.hero--photo { min-height: min(82vh, 46rem); }
-/* Centred words reach the middle and beyond: one even shade, in both directions. */
-html[dir] .hero.hero--photo::after, html .hero.hero--photo::after { background: rgba(0, 0, 0, .6) !important; }
 .hero.hero--band { min-height: 0; background: var(--accent); color: var(--on-accent); }
 .hero--band h1 { font-size: clamp(2.8rem, 8vw, 5.5rem); }
 .hero--band :is(.lead, .eyebrow, p), .hero--band a:not(.button) { color: var(--on-accent); }
+.hero--band[data-motif] { --m2: color-mix(in srgb, var(--on-accent) 60%, transparent) !important; }
 .hero--band .button { background: var(--surface); border-color: var(--surface); color: var(--ink); }
 .hero--band .button--ghost { background: transparent; border-color: var(--on-accent); color: var(--on-accent); }
 .section__head { margin-inline: auto; text-align: center; }
 .section__head .lead { margin-inline: auto; }
+.menu ~ .actions { justify-content: center; }
 .menu { list-style: none; margin: 0 auto; padding: 0; max-width: 44rem; text-align: start; }
 .menu > li { padding-block: var(--space-2); border-bottom: 1px dashed var(--line); }
 .menu__line { display: flex; align-items: baseline; gap: .6rem; }
 .menu__name { font-family: var(--font-heading); font-size: 1.2rem; font-weight: 700; min-width: 0; }
 .menu__dots { flex: 1 1 1rem; min-width: 1rem; border-bottom: 2px dotted var(--muted); }
 .menu__price { font-weight: 700; white-space: nowrap; }
-.menu__note { margin: .25rem 0 0; color: var(--muted); }
-.section--dark .menu__note { color: var(--on-dark-muted); }
+.menu__note { margin: .25rem 0 0; color: var(--copy); }
+.section--dark .menu__note { color: var(--on-dark-copy); }
 .visit { max-width: 36rem; margin-inline: auto; text-align: center; }
 .visit .contact-list { justify-items: center; }
 /* A centred footer. */
@@ -42,7 +46,7 @@ html[dir] .hero.hero--photo::after, html .hero.hero--photo::after { background: 
 .site-footer .container > * { flex: 0 0 auto; }
 .site-footer ul { justify-items: center; }
 .site-footer nav ul { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem 1.25rem; }
-/* A long menu is two columns on a wide screen, like the printed one. */
-@media (min-width: 900px) {
-  .menu:has(> :nth-child(6)) { max-width: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(3rem, 7vw, 6rem); }
-}
+/* A long menu is two columns like the printed one, only where its own box holds two and no item is left alone. */
+.menu:has(> :nth-child(6)):has(> :nth-child(even):last-child) { max-width: none; display: grid; column-gap: clamp(2rem, 6vw, 5rem);
+  grid-template-columns: repeat(auto-fit, minmax(max(min(100%, 22rem), (100% - clamp(2rem, 6vw, 5rem)) / 2 - 1px), 1fr)); }
+

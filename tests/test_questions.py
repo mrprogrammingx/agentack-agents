@@ -549,8 +549,8 @@ def test_persian_request_gets_persian_questions_with_the_same_option_values(env)
     asked = events[-1][1]["questions"]
     name_q, details_q = asked
     assert name_q["text"] == i18n.text("name", "fa")
-    assert details_q["text"] == i18n.text("details", "fa")
-    assert [o["value"] for o in details_q["options"]] == ["none", "later"]
+    assert details_q["text"] == i18n.text("contact", "fa")  # patients book, and the request gives no number
+    assert [o["value"] for o in details_q["options"]] == ["none", "later"] and details_q["recommended"] == "later"
     assert [o["label"] for o in details_q["options"]] == [i18n.text("details.none", "fa"), i18n.text("details.later", "fa")]
     assert not any(c.isascii() and c.isalpha() for c in details_q["text"].replace("WhatsApp", ""))
 

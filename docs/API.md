@@ -111,7 +111,9 @@ The answer is `200` with a stream, or one of the errors below, sent before the s
 ### Questions
 
 Only the **first message of a new chat** can get questions, and only when it is vague ("a website for
-my bakery"); a detailed request gets none. Follow-ups never ask.
+my bakery"); a detailed request gets none, except when the site needs a detail the request leaves out: a way for
+visitors to reply, book or order. Then the `details` question below comes, alone if there is nothing else to ask.
+Follow-ups never ask.
 
 The service operator can turn questions off (`AGENT_ASK_QUESTIONS=false`). Then no stream ever sends
 `questions`: every new chat goes straight from `planning` to `plan` and the build, the build allowance
@@ -123,7 +125,8 @@ or secret data (no phone numbers, emails, addresses, passwords, payment or ident
 When there are questions, the last one is always the service's own, with `id` `details`: the business
 details the person wants **shown publicly on the site** (WhatsApp or phone, address, opening hours), with
 the options `none` ("Nothing to add", recommended) and `later`, and `allow_custom: true` for their own
-text (up to 200 characters). What they write there is used on the site as given. The Planner asks at
+text (up to 200 characters). When the site asks visitors to reply, book or order and no contact was given, this
+question asks for that contact instead and recommends `later`. What they write there is used on the site as given. The Planner asks at
 most 2 questions of its own, so a stream still sends at most 3.
 
 If the request names no business, project or person (the plan's site name does not appear in it), the
@@ -191,6 +194,9 @@ All are checked before any LLM call and answered as errors before the stream sta
   use it. A new chat checks it before planning (so nobody answers questions only to be refused) and
   counts it when building starts. If it ran out in between (another tab), the stream ends with
   `failed` `rate_limited`.
+- **Room for a site**: `GET /v1/account` says how many sites the account has and may have. A new site (also the
+  answers to its questions, which stay unanswered) when it is full: `403 site_limit`, and nothing is counted or
+  reserved. Changes and renames of existing sites still work. A guest who has used all updates: `403 update_limit`.
 - **Plans** (`AGENT_PLANS_PER_DAY`, default 20 per account; `AGENT_PLANS_PER_IP_PER_DAY`, default 30
   per IP; per UTC day): every first message of a new chat counts one plan, whether or not it asks
   questions. Over the limit: `429 rate_limited`. With questions turned off, plans aren't counted: the
@@ -382,9 +388,9 @@ message of the chat.
 
 | Field | Type | Max length | Max items | Required | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `text` | string | 400 | | yes | What the site has, in plain words. On a site we built it may end with a sentence, in the page's language, naming up to five details still missing that the person can send next. |
+| `text` | string | 400 | | yes | What the site has, in plain words. On a site we built it may end with a sentence, in the page's language, naming up to five details still missing that the person can send next. When visitors should reply, book or order but no contact was given, it says that the site has no way to do so yet. A fact the person gave that could not be put on the site is named first ("Not on the site yet: …"). |
 | `made_up` | MadeUp[] | | 30 | yes | Everything the Builder invented (name, address, hours, prices, people, quotes, ...). Empty only when nothing was. |
-| `suggestions` | Suggestion[] | | 3 | yes | Ready follow-up messages, e.g. "Add real shop details". |
+| `suggestions` | Suggestion[] | | 3 | yes | Ready follow-up messages, e.g. "Add real shop details". For a missing contact or address the first ones are the service's own ("Add a contact"): their `message` ends with a colon, for the person to finish before sending. For a fact that is not on the site yet the first one is "Add what's missing", with the whole message ready to send. |
 
 ### `published`
 
@@ -408,8 +414,10 @@ A rename-only message changed the site's address. The stream ends.
 
 ### `refused`
 
-The request can't be built (impersonation, collecting credentials, a scam). Nothing is published and
-any draft of this chat is deleted at once. The stream ends.
+The request can't be built (impersonation, collecting credentials, a scam), or a change would have harmed the live
+site: it lost a fact, page or section the person didn't ask to lose, or had a serious fault the live site doesn't have.
+`reason` says which in the person's language; the live site stays as it is, and no AI credits are charged. Nothing is
+published and any draft of this chat is deleted at once. The stream ends.
 
 | Field | Type | Max length | Max items | Required | Meaning |
 | --- | --- | --- | --- | --- | --- |
@@ -423,7 +431,8 @@ The build stopped. The stream ends.
 | --- | --- | --- | --- | --- | --- |
 | `code` | string | 64 | | yes | See "Failure codes". |
 | `status` | integer | | | no | AgenTack's HTTP status, when AgenTack refused the upload. |
-| `problems` | string[] | 160 | 5 | no | With `broken_layout`: what was still drawn broken on the best attempt, one line each, like `checks.problems`. |
+| `problems` | string[] | 160 | 5 | no | Not sent any more: a new site is published with what is left (only safety and AgenTack's own rules stop it); a change that would harm a live site ends with `refused`. |
+| `reason` | string | 500 | | no | Why the upload was refused, in AgenTack's own words (English, may name a file and end with an upgrade link), or, with `trial_limit` and `upload_rules` without a `status`, in this service's. Plain text: escape it. |
 
 ### Objects
 
@@ -463,16 +472,13 @@ The build stopped. The stream ends.
 
 `failed.code` is one of: `quota_exhausted` (the LLM provider's quota), `llm_timeout`,
 `llm_unreachable`, `llm_invalid_output`, `llm_http_<status>`, `rate_limited` (the build allowance ran
-out between planning and building), `broken_layout` (every attempt was still drawn broken after the last
-fix round, for example icons covering the screen, text on a photo with no shade behind it, or an icon not
-centred in its box, so nothing was published; `problems` lists what was left). Text too faint to read
-against a plain background never causes it on its own: before each check the service recolours that text in
-code (a generated block at the end of the site's styles.css), so a site whose only problems were colours is
-published, `render_unavailable` (the
-browser that checks the drawn page could not run; nothing was published), `internal_error`, `shutdown`
+out between planning and building), `internal_error`, `shutdown`
 (the service restarted mid-build),
-or AgenTack's own code when it refused the upload (for example `site_limit_reached`, `trial_limit`,
-`validation_error`, `agentack_timeout`, `agentack_unreachable`; then `status` is set).
+`site_limit` (the account got its last site while this one was being built), `update_limit` (the same for a guest's
+updates), `trial_limit` without a `status` (a guest or Free site still broke AgenTack's upload rules after the last fix
+round, so it was not sent; `upload_rules` for a paid account), or AgenTack's own code when it refused the upload (for
+example `trial_limit`, `validation_error`, `agentack_timeout`, `agentack_unreachable`; then `status` is set).
+Whenever AgenTack says why, `reason` holds its sentence.
 
 ## Usage totals
 
@@ -707,6 +713,8 @@ Before the stream starts (and for the lead search routes):
 | 401 | `unauthorized` | No credential, one over 512 characters, or AgenTack says it is invalid or expired (`WWW-Authenticate: Bearer`). |
 | 402 | `no_credits` | AI credits are on and AgenTack says the account has none (see "AI credits"). |
 | 403 | `guest_builds_off` | A guest (trial) credential while guest builds are off. |
+| 403 | `site_limit` | A new site for an account that has as many as it may have. Nothing was started. |
+| 403 | `update_limit` | A change by a guest who has used all site updates. Nothing was started. |
 | 403 | `forbidden` | `GET /preview/...` outside a frame. |
 | 404 | `not_found` | Unknown chat, another account's chat, or a preview token that is invalid, expired, for another round, or deleted. Every lead search route for anyone but an operator, or while the lead finder is off; another operator's lead search. |
 | 409 | `build_running` | This chat already has a build running. |
@@ -718,7 +726,7 @@ Before the stream starts (and for the lead search routes):
 | 422 | `image_too_large` | The images can't be made small enough for the account's limits. |
 | 429 | `rate_limited` | The account's or IP's build allowance or plan limit, or the daily lead searches; `Retry-After` (seconds) for daily limits. |
 | 429 | `too_many_failures` | AI credits are on and AgenTack refuses the account for now because of too many failed runs. |
-| 502 | `agentack_unavailable` | AgenTack couldn't be reached to check the credential, or returned no account id. |
+| 502 | `agentack_unavailable` | AgenTack couldn't be reached to check the credential, or returned no account id, or no upload limits for a guest or Free account. |
 | 503 | `daily_cap` | AI credits are on and AgenTack's daily cap for credits is reached. |
 | 503 | `credits_unavailable` | AI credits are on and AgenTack's credits app gave no usable answer; nothing was built (`Retry-After`). |
 | 503 | `busy` | The service runs its maximum number of builds (or lead searches), is restarting, or spent its daily LLM budget (or the lead finder's) (`Retry-After`). |

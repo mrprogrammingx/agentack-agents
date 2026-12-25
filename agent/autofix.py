@@ -29,8 +29,8 @@
   (agent/action_bar.py), every page gets Open Graph and Twitter share tags and the site an SVG icon drawn from its
   accent colour and the first letter of its name (agent/share.py), and the home page gets schema.org JSON-LD for a local
   business from the facts the text states (agent/jsonld.py). Each is rewritten on every run and left alone where the
-  page has its own. `allow_svg` and `allow_scripts` are False for guest sites, whose upload rules forbid .svg files and
-  every <script>; `site_url` (not known before publishing) makes the share image absolute;
+  page has its own. `allow_scripts` is False for guest and Free sites, whose upload rules forbid every
+  <script>, and `allow_svg` when AgenTack's account answer has no svg among the file types; `site_url` (not known before publishing) makes the share image absolute;
 - on a site we built, every link to another site (t.me, wa.me, Instagram, a map) opens in a new tab
   (target="_blank" rel="noopener"); tel:, mailto: and the site's own links stay as they are (new_tab_links);
 - on a styled site, a list of steps written as products becomes .steps, a card list of contact links (Telegram,
@@ -47,16 +47,18 @@
 Anything not fixed here is still caught by quality.check_quality and goes back to the Builder.
 """
 
+import base64
 import re
 import unicodedata
 from datetime import date
 from urllib.parse import quote_plus, urlparse
 
-from agent import action_bar, claims_fix, dead_css, i18n, jsonld, quality, rtl_fix, share, structure
+from agent import action_bar, claims_fix, dead_css, dead_ends, finish, i18n, jsonld, quality, rtl_fix, share, structure, wording
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design import styles
 from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
+from agent.images import too_dark
 from agent.quality import _LOGO_WORD, BASE_CSS, find_brand, home_href
 from agent.schemas import SiteFile
 from agent.stock import goods
@@ -88,14 +90,16 @@ def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
     whatsapp_green: bool = False, heavy: set[str] | None = None, given: str = "", off: set[str] | None = None,
-    said: str | None = None,
+    said: str | None = None, not_first: set[str] = frozenset(), no_contact: bool = False, headline: str = "",
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log). `heavy`: the pictures that are mostly
     text (quality.heavy_images; found here when not given). `given`: the person's own words, for the number a
     Telegram or WhatsApp button needs (contact_number). `off`: the person's pictures that don't fit the business
     (agent/stock.picture_checker): kept in the site, never in the hero (out_of_hero). `said`: on a new site, the
     request and every answer, which a shop's tiles must name their kinds from (carry_block); None (a follow-up)
-    leaves the tiles alone."""
+    leaves the tiles alone. `not_first`: stock photos that never open a page (stock.NOT_FIRST). `no_contact`:
+    a new site that needs a contact the person didn't give (dead_ends.close). `headline`: the plan's, for a new
+    site's first screen that opens with nothing but the name (wording.set_headline)."""
     year = (today or date.today()).year
     notes: list[str] = []
     removed = {
@@ -105,6 +109,21 @@ def autofix(
     if removed:
         notes.append("removed logo files the person did not upload")
     kept = [f for f in files if f.path not in removed]
+    if not allow_scripts and said is not None:  # a new guest or Free site; an existing one's own scripts go to the checks
+        plain = no_scripts(kept)
+        if plain != kept:
+            notes.append("left out scripts the account's sites may not have")
+            kept = plain
+    if no_contact and said is not None:
+        closed = dead_ends.close(kept, said)
+        if closed != kept:
+            notes.append("took out requests visitors have no way to answer")
+            kept = closed
+    if headline and said is not None:
+        opened = wording.set_headline(kept, headline, site_name, said)
+        if opened != kept:
+            notes.append("gave the first screen the plan's headline")
+            kept = opened
     css_text = "\n".join(f.content for f in kept if f.encoding == "utf8" and extension(f.path) == "css")
     script = script_for(language)
     fonts = _named_fonts(css_text)
@@ -277,9 +296,13 @@ def autofix(
         if moved:
             notes.append("took pictures with text in them, or that don't fit the business, out of the hero")
         if style == "portfolio" and said is not None:
-            out, opened = type_hero_photo(out, heavy | (off or set()))
+            out, opened = type_hero_photo(out, heavy | (off or set()) | not_first)
             if opened:
                 notes.append("gave the first screen a photo")
+        if said is not None:
+            out, lit = light_hero(out, heavy | (off or set()))
+            if lit:
+                notes.append("gave the first screen a photo bright enough to see")
         if style == "shop":
             out, pictured = about_photo(out, heavy | (off or set()))
             if pictured:
@@ -306,6 +329,9 @@ def autofix(
         if hinted != out:
             notes.append("told browsers which pictures to load first")
             out = hinted
+        if style and said is not None:  # a new site
+            out, finished = finish.finish(out, style, said)
+            notes += finished
         out, whole = show_whole(out, heavy)
         if whole:
             notes.append("showed pictures with text in them whole")
@@ -317,6 +343,8 @@ def autofix(
         if allow_scripts:
             out, ld_notes = jsonld.apply(out, site_name=site_name)
             notes += ld_notes
+        else:
+            out = jsonld.remove(out)
     if has_base and not any(f.path == ROBOTS for f in out):
         out.append(SiteFile(path=ROBOTS, content=ROBOTS_TEXT, encoding="utf8"))
         notes.append("added robots.txt")
@@ -778,6 +806,18 @@ def link_base_css(html: str, page: str) -> str:
     if head_end:
         return html[: head_end.start()] + tag + html[head_end.start():]
     return html
+
+
+_SCRIPT = re.compile(r"\s*<script\b[^>]*>.*?</script\s*>", re.I | re.S)
+_REFRESH = re.compile(r"""\s*<meta\b(?=[^>]*\bhttp-equiv\s*=\s*["']?refresh)[^>]*>""", re.I)
+
+
+def no_scripts(files: list[SiteFile]) -> list[SiteFile]:
+    """A new site without its scripts and page refreshes: every site works without them (the Builder's rule 5), so this
+    costs nothing, where a refusal costs a fix round."""
+    return [f.model_copy(update={"content": _REFRESH.sub("", _SCRIPT.sub("", f.content))})
+            if f.encoding == "utf8" and extension(f.path) == "html" else f
+            for f in files if extension(f.path) != "js"]
 
 
 def font_link(families: list[str]) -> str:
@@ -1252,6 +1292,43 @@ def fill_tiles(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[li
 
 # ---- a studio's first screen has its photo ------------------------------------------------------------------------
 # Three live photographer's sites in a row opened with words alone, each paying the Builder to add a photo.
+
+
+def light_hero(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:
+    """The home page's first photo is one a visitor can make out: a dark one changes places with a bright stock photo;
+    with none, words over it move above it (.hero--wide), so that no shade darkens it further."""
+    pictures = {f.path: f for f in files if f.encoding == "base64"}
+    out, changed = [], False
+    for f in files:
+        if f.path == "index.html" and f.encoding == "utf8":
+            html = f.content
+            root = structure.tree(html)
+            hero = next((n for n in root.walk() if "hero" in n.classes), None)
+            shown = [n for n in hero.walk() if n.tag == "img"] if hero is not None else []
+            path = resolve(f.path, structure._src(shown[0])) if len(shown) == 1 else ""
+            if path in pictures and too_dark(base64.b64decode(pictures[path].content)):
+                img = shown[0]
+                tag = html[img.start:img.inner]
+                bright = [s for s in _stock(files, unfit) if s.path != path and not too_dark(base64.b64decode(s.content))] \
+                    if path.startswith("images/stock-") else []
+                box = next((c for c in hero.children if "container" in c.classes), None)
+                if bright:
+                    pick = bright[0]
+                    edits = [(img.start, img.inner, _show(tag, pick, f.path))]
+                    edits += [(n.start, n.inner, _show(html[n.start:n.inner], pictures[path], f.path)) for n in root.walk()
+                              if n.tag == "img" and n is not img and resolve(f.path, structure._src(n)) == pick.path]
+                    html = structure.splice(html, edits)
+                elif "hero--photo" in hero.classes and box is not None and img.parent is hero:
+                    start = html[hero.start:hero.inner].replace("hero--photo", "hero--wide")
+                    ready = any("hero__content" in c.classes for c in box.children)
+                    media = re.sub(r"""\sclass=(["']).*?\1""", "", tag, count=1)
+                    html = structure.splice(html, [
+                        (hero.start, hero.inner, start), (img.start, img.end, ""), (box.inner, box.inner, "" if ready else '<div class="hero__content">'),
+                        (box.close, box.close, f'{"" if ready else "</div>"}<div class="hero__media">{media}</div>')])
+                changed = changed or html != f.content
+                f = f.model_copy(update={"content": html})
+        out.append(f)
+    return out, changed
 
 
 def type_hero_photo(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:

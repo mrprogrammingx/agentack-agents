@@ -196,7 +196,7 @@ def test_agentack_rate_limit_fails_without_fix_round():
     events = run(llm, agentack)
 
     assert events[-1].type == "failed"
-    assert events[-1].data == {"code": "rate_limited", "status": 429}
+    assert events[-1].data == {"code": "rate_limited", "status": 429, "reason": "slow down"}
 
 
 def test_quota_exhausted():
@@ -286,7 +286,7 @@ def test_site_limit_is_not_sent_to_a_fix_round():
 
     events = run(llm, agentack)
 
-    assert events[-1].data == {"code": "site_limit_reached", "status": 422}
+    assert events[-1].data == {"code": "site_limit", "status": 422, "reason": "this key already owns 10 sites"}
     assert len(agentack.writes) == 1
 
 
@@ -311,7 +311,7 @@ def test_rename_refused_fails_cleanly():
 
     events = run(FakeLLM([]), agentack, request="rename it to sweet-lisbon", site_id="site_1")
 
-    assert events[-1].data == {"code": "name_unavailable", "status": 409}
+    assert events[-1].data == {"code": "name_unavailable", "status": 409, "reason": "That site name is not available."}
 
 
 def test_rename_request_detection():

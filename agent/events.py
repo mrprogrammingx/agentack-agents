@@ -69,7 +69,7 @@ EVENTS: dict[str, list[tuple]] = {
     ],
     "refused": [("reason", "string", 300, None, True)],
     "failed": [("code", "string", 64, None, True), ("status", "integer", None, None, False),
-               ("problems", "string[]", 160, 5, False)],
+               ("problems", "string[]", 160, 5, False), ("reason", "string", 500, None, False)],
 }
 
 # Events after which the stream ends.

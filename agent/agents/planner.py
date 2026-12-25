@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from agent.agents.builder import today_line
+from agent.checks import Limits
 from agent.design import fonts, styles
 from agent import i18n
 from agent.questions import (
@@ -26,8 +27,9 @@ log = logging.getLogger(__name__)
 
 def plan(
     llm, model: str, request: str, current_files: list[SiteFile] | None = None, *, style: str | None = None,
+    limits: Limits | None = None,
 ) -> MasterPlan:
-    content = _request_parts(request, current_files)
+    content = _request_parts(request, current_files, limits)
     if current_files and style is not None:
         content += (f"\n\n## Existing site: design style\n{style or 'classic (from before styles)'}\n"
                     "Return `style` empty unless the person clearly asks for a different look.")
@@ -35,9 +37,9 @@ def plan(
     return _ask(llm, model, content, MasterPlan, request, keep_site=bool(current_files))
 
 
-def plan_or_ask(llm, model: str, request: str) -> tuple[MasterPlan, list[dict]]:
+def plan_or_ask(llm, model: str, request: str, *, limits: Limits | None = None) -> tuple[MasterPlan, list[dict]]:
     """First message of a new chat: one call that returns the plan and 0 to 3 cleaned questions."""
-    content = _request_parts(request, None) + (
+    content = _request_parts(request, None, limits) + (
         "\n\n## Task\nWrite the complete plan. You may ask questions (see \"Questions\"): only if the "
         "request is vague; a detailed request gets an empty `questions` list."
     )
@@ -62,7 +64,7 @@ def plan_or_ask(llm, model: str, request: str) -> tuple[MasterPlan, list[dict]]:
     return MasterPlan.model_validate(result.model_dump(exclude={"questions", "name_suggestions"})), questions
 
 
-def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]) -> MasterPlan:
+def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict], *, limits: Limits | None = None) -> MasterPlan:
     """The plan after the person answered (or skipped) the questions: one more Planner call."""
     before = draft.request_language or i18n.resolve_language(request, "", draft.language)
     asked = answered_language(answers, before)
@@ -79,6 +81,7 @@ def revise(llm, model: str, request: str, draft: MasterPlan, answers: list[dict]
     parts = [
         f"## User request\n{request}",
         today_line(),
+        *_rules_part(limits),
         f"## Your draft plan\n{draft.model_dump_json(indent=2, exclude=_KEPT)}",
         "## The person's answers to your questions\n" + "\n".join(lines),
     ]
@@ -125,6 +128,37 @@ def without_brand_name(plan: MasterPlan, given: str, others: list[str] = ()) -> 
         spare = rest if len(rest) >= 3 and not re.fullmatch(r"(?i)(?:the|my|our|shop|store|trading|market)", rest) else ""
     log.info("planner.brand_name_dropped replaced=%s", bool(spare))
     return plan.model_copy(update={"site_name": spare})
+
+
+# "Mikha & Alikhan", "Anna and Leo": two names, as on an invitation.
+_COUPLE = re.compile(r"\b([^\W\d_][\w'’-]+) (?:&|\+|and|և|و|и|y|et|und) ([^\W\d_][\w'’-]+)\b")
+_OCCASION = re.compile(
+    r"\b(?:(?:christmas|xmas|birthday|wedding|new year(?:['’]?s)?|halloween|easter|garden|summer|winter|spring|autumn|house ?warming|graduation|anniversary|"
+    r"retirement|engagement|dinner|baby|farewell|family) )?(?:party|dinner|wedding|reception|shower|celebration|gathering|reunion|picnic|concert|supper)\b", re.I)
+
+
+def without_invented_people(plan: MasterPlan, said: str) -> MasterPlan:
+    """An event's plan without hosts nobody named. A live invitation opened with "Mikha & Alikhan" for a person who had
+    given no name; the event is called by its occasion instead, in the person's own words."""
+    if plan.style != "event" or not (m := _COUPLE.search(plan.site_name)) or not {m[1], m[2]} <= {w for w in m.groups() if w[0].isupper()}:
+        return plan
+    if any(w.casefold() in said.casefold() for w in m.groups()):
+        return plan
+    couple = m[0]
+    occasion = _OCCASION.search(said)
+    name = occasion[0][0].upper() + occasion[0][1:] if occasion else ""
+
+    def walk(value):
+        if isinstance(value, str):
+            text = re.sub(rf"\s*[·|–—,-]?\s*(?:names?|hosts?|with|by|for)?\s*['\"“]?{re.escape(couple)}['\"”]?", "", value) if couple in value else value
+            return text.strip(" ·|–—,-") if text != value else value
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        return {k: walk(v) for k, v in value.items()} if isinstance(value, dict) else value
+
+    log.info("planner.invented_people_dropped")
+    data = walk(plan.model_dump())
+    return type(plan).model_validate({**data, "site_name": name})
 
 
 def answered_language(answers: list[dict], current: str) -> str:
@@ -193,8 +227,13 @@ def _sentences(text: str) -> list[str]:
     return [s for s in re.split(r"(?<=[.!?؟\n])\s+", text or "") if s.strip()]
 
 
-def _request_parts(request: str, current_files: list[SiteFile] | None) -> str:
-    parts = [f"## User request\n{request}", today_line()]
+def _rules_part(limits: Limits | None) -> list[str]:
+    """What this account's sites may hold, so nothing is planned that can't be published."""
+    return [f"## Account limits\nPlan only what these allow.\n{limits.describe()}"] if limits is not None else []
+
+
+def _request_parts(request: str, current_files: list[SiteFile] | None, limits: Limits | None = None) -> str:
+    parts = [f"## User request\n{request}", today_line(), *_rules_part(limits)]
     if current_files:
         listing = "\n".join(f"- {f.path}" for f in current_files)
         parts.append(f"## Existing site: current files\n{listing}")

@@ -1,5 +1,6 @@
 """Client for AgenTack's public HTTP API. The only way this service talks to AgenTack."""
 
+import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -9,11 +10,26 @@ from agent.schemas import SiteFile
 
 
 class AgenTackError(Exception):
-    def __init__(self, status: int, code: str, message: str = ""):
+    """`message` is AgenTack's own sentence; `reason` its short word for the broken rule, when it sends one."""
+
+    def __init__(self, status: int, code: str, message: str = "", reason: str = ""):
         super().__init__(f"{status} {code}: {message}" if message else f"{status} {code}")
         self.status = status
         self.code = code
         self.message = message
+        self.reason = reason
+
+    @property
+    def about_the_account(self) -> str:
+        """"site_limit" or "update_limit" when the account is full, which no change to the files can fix, else "".
+        A guest's refusal has no `reason`, so its sentence is read too."""
+        if self.code == "site_limit_reached" or self.reason == "site_limit" or _FULL.search(self.message):
+            return "site_limit"
+        return "update_limit" if self.reason == "update_limit" or _NO_UPDATES.search(self.message) else ""
+
+
+_FULL = re.compile(r"^this key can have at most \d+ sites\b")
+_NO_UPDATES = re.compile(r"^this key can update its sites at most \d+ times\b")
 
 
 @dataclass
@@ -67,14 +83,15 @@ class AgenTackClient:
         except httpx.TransportError:
             raise AgenTackError(0, "agentack_unreachable") from None
         if resp.status_code >= 400:
-            code, message = f"http_{resp.status_code}", ""
+            code, message, reason = f"http_{resp.status_code}", "", ""
             try:
                 err = resp.json()["error"]
-                code = err.get("code") or code
-                message = err.get("message") or ""
+                code = str(err.get("code") or code)
+                message = str(err.get("message") or "")
+                reason = str(err.get("reason") or "")
             except (ValueError, KeyError, TypeError, AttributeError):
                 pass
-            raise AgenTackError(resp.status_code, code, message)
+            raise AgenTackError(resp.status_code, code, message, reason)
         try:
             return resp.json()
         except ValueError:

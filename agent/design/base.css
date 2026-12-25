@@ -15,6 +15,8 @@
   --on-dark: #fbf8f3;     /* text on dark */
   --on-dark-muted: #d9cfc6;
   --whatsapp: #167f3d;    /* WhatsApp's green, for .button--whatsapp-green only: when the person asks for it (white text 4.5:1+) */
+  --copy: color-mix(in srgb, var(--ink) 70%, var(--muted));  /* running text: close to the text colour, never a dull grey */
+  --on-dark-copy: color-mix(in srgb, var(--on-dark) 70%, var(--on-dark-muted));
   --line: rgba(0, 0, 0, .1);
   --font-heading: Georgia, "Times New Roman", serif;
   --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -59,7 +61,7 @@ a:hover { text-decoration-thickness: 2px; }
 .skip-link:focus { inset-inline-start: var(--space-1); }
 .container { width: min(100% - 2.5rem, var(--max)); margin-inline: auto; }
 .eyebrow { font-size: .8rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin-bottom: var(--space-1); }
-.lead { font-size: clamp(1.1rem, 2vw, 1.3rem); color: var(--muted); max-width: 38rem; }
+.lead { font-size: clamp(1.1rem, 2vw, 1.3rem); color: var(--copy); max-width: 38rem; }
 .center { text-align: center; } .center .lead { margin-inline: auto; }
 
 /* Header: the name in type (or the person's uploaded logo), and a nav that opens from a menu button on phones. */
@@ -87,9 +89,9 @@ a:hover { text-decoration-thickness: 2px; }
     white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .site-header .brand img { height: 32px; }
   .site-header .container > :not(.brand):not(.site-nav):not(.nav-toggle__button) { order: 2; flex: none; margin: 0 !important; }
-  /* The one header button: compact, about 40px high; a long label is cut, an icon-only one keeps its aria-label. */
+  /* The one header button: compact, about 40px high; a long label takes two lines, an icon-only one keeps its aria-label. */
   .site-header .button { min-height: 40px !important; padding: .4rem .9rem !important; font-size: .9rem; gap: .35rem;
-    max-width: 11rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: none; }
+    max-width: 11rem; white-space: normal; line-height: 1.15; text-wrap: balance; box-shadow: none; }
   .site-header .button svg { width: 1.15em; height: 1.15em; }
   /* At most one button in the header: any after the first is hidden on phones. */
   .site-header .button ~ .button, .site-header .container > :is(.button, :not(.site-nav):has(.button)) ~ * .button,
@@ -146,10 +148,10 @@ a:hover { text-decoration-thickness: 2px; }
 .button:hover { transform: translateY(-2px); filter: brightness(.93); box-shadow: 0 2px 4px rgba(0, 0, 0, .08), 0 12px 24px -10px rgba(0, 0, 0, .4); }
 .button:active { transform: translateY(0); filter: brightness(.86); box-shadow: 0 1px 2px rgba(0, 0, 0, .14); }
 .button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: var(--button-radius, 999px); }
-:is(.section--dark, .hero--photo, .site-footer) .button:focus-visible { outline-color: var(--on-dark); }
+:is(.section--dark, .hero--photo, .hero--poster, .site-footer) .button:focus-visible { outline-color: var(--on-dark); }
 @media (prefers-reduced-motion: reduce) { .button, .button:hover, .button:active { transition: none; transform: none; } }
 .button--ghost { background: color-mix(in srgb, var(--accent) 13%, var(--surface)); color: var(--ink); border-color: transparent; }
-:is(.section--dark, .hero--photo, .site-footer) .button--ghost { background: color-mix(in srgb, var(--on-dark) 14%, transparent); color: var(--on-dark); border-color: color-mix(in srgb, var(--on-dark) 30%, transparent); }
+:is(.section--dark, .hero--photo, .hero--poster, .site-footer) .button--ghost { background: color-mix(in srgb, var(--on-dark) 14%, transparent); color: var(--on-dark); border-color: color-mix(in srgb, var(--on-dark) 30%, transparent); }
 /* A WhatsApp button is a normal accent .button with the chat icon (the icon says WhatsApp). The brand green is
    only for a person who asks for it: add .button--whatsapp-green; no page writes a green of its own. */
 .button--whatsapp-green { background: var(--whatsapp); border-color: var(--whatsapp); color: #fff; }
@@ -175,6 +177,16 @@ a:hover { text-decoration-thickness: 2px; }
 .hero--photo .lead { color: var(--on-dark-muted); }
 .hero--split .container { display: grid; gap: var(--space-4); align-items: center; }
 @media (min-width: 860px) { .hero--split .container { grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); } }
+/* One large headline, and under it one wide photo in its true colours: <section class="hero hero--wide">. */
+.hero--wide { min-height: 0; align-items: start; }
+.hero--wide > .container { display: grid; gap: var(--space-4); }
+.hero--wide .hero__media img { aspect-ratio: 21 / 9; max-height: 32rem; }
+@media (min-width: 860px) {
+  .hero--wide .hero__content { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); column-gap: clamp(2rem, 5vw, 5rem); align-items: end; }
+  .hero--wide .hero__content > * { grid-column: 2; }
+  .hero--wide .hero__content > h1 { grid-column: 1; grid-row: 1 / span 6; margin-bottom: 0; }
+  .hero--wide .hero__content > .fact-row { grid-column: 1 / -1; }
+}
 .hero__media img { border-radius: var(--radius); box-shadow: var(--shadow); aspect-ratio: 4 / 5; object-fit: cover; width: 100%; }
 /* Phones: the first screen shows the text, the main button and the top of the picture, not text alone. The hero
    is as tall as its content (a photo hero keeps a little more), its padding and headline are smaller, the
@@ -218,16 +230,16 @@ a:hover { text-decoration-thickness: 2px; }
    column at least as wide as the widest allowed count needs, so a count that would strand one card is skipped.
    3: three across or one. 4 and 8: four, two or one. 6: at most three. 5 and 7 are flex rows that fill (3+2,
    4+3; where only two fit, the odd card takes the whole last row). */
-.grid:has(> :nth-child(3)) { --g: var(--space-3); --min: min(100%, var(--grid-min, 16rem)); gap: var(--g) !important; }
-.grid:has(> :nth-child(3):last-child) {
+:is(.grid, .feature-list):has(> :nth-child(3)) { --g: var(--space-3); --min: min(100%, var(--grid-min, 16rem)); gap: var(--g) !important; }
+:is(.grid, .feature-list):has(> :nth-child(3):last-child) {
   grid-template-columns: repeat(auto-fit, minmax(max(var(--min), clamp((100% - 2 * var(--g)) / 3 - 1px, (3 * var(--grid-min, 16rem) + 2 * var(--g) - 100%) * 999, 100%)), 1fr)) !important; }
-.grid:has(> :nth-child(4):last-child), .grid:has(> :nth-child(8):last-child) {
+:is(.grid, .feature-list):has(> :nth-child(4):last-child), :is(.grid, .feature-list):has(> :nth-child(8):last-child) {
   grid-template-columns: repeat(auto-fit, minmax(max(var(--min), clamp((100% - 3 * var(--g)) / 4 - 1px, (4 * var(--grid-min, 16rem) + 3 * var(--g) - 100%) * 999, (100% - var(--g)) / 2 - 1px)), 1fr)) !important; }
-.grid:has(> :nth-child(6):last-child) {
+:is(.grid, .feature-list):has(> :nth-child(6):last-child) {
   grid-template-columns: repeat(auto-fit, minmax(max(var(--min), (100% - 2 * var(--g)) / 3 - 1px), 1fr)) !important; }
-.grid:has(> :nth-child(5):last-child), .grid:has(> :nth-child(7):last-child) { display: flex; flex-wrap: wrap; }
-.grid:has(> :nth-child(5):last-child) > * { flex: 1 1 max(var(--min), (100% - 2 * var(--g)) / 3 - 1px); }
-.grid:has(> :nth-child(7):last-child) > * { flex: 1 1 max(var(--min), (100% - 3 * var(--g)) / 4 - 1px); }
+:is(.grid, .feature-list):has(> :nth-child(5):last-child), :is(.grid, .feature-list):has(> :nth-child(7):last-child) { display: flex; flex-wrap: wrap; }
+:is(.grid, .feature-list):has(> :nth-child(5):last-child) > * { flex: 1 1 max(var(--min), (100% - 2 * var(--g)) / 3 - 1px); }
+:is(.grid, .feature-list):has(> :nth-child(7):last-child) > * { flex: 1 1 max(var(--min), (100% - 3 * var(--g)) / 4 - 1px); }
 /* A split is two columns side by side, each in its own space: neither is lifted out of the grid
    (position) or forced wider than its column (min-width: 0), so text wraps instead of running under the picture. */
 .split { display: grid !important; gap: var(--space-4); align-items: center; }
@@ -264,11 +276,80 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 :is(.hero-phone, .hero__phone, .hero p, .hero a:not(.button)) > .icon { display: inline-flex; width: 1.15em; height: 1.15em; margin: 0 .35em; padding: 0; border-radius: 0; background: none; color: currentColor; box-shadow: none; vertical-align: -.2em; }
 :is(.hero-phone, .hero__phone, .hero p, .hero a:not(.button)) > .icon svg { width: 100%; height: 100%; }
 .button .icon svg, .button > svg { width: 1.25em; height: 1.25em; margin: 0; flex: none; }
-.feature-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+.feature-list { --grid-min: 15rem; list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
 .feature-list li { display: flex; gap: var(--space-2); align-items: flex-start; }
 .feature-list h3 { font-size: 1.1rem; margin: .2rem 0 .25rem; }
-.feature-list p { margin: 0; color: var(--muted); }
-.section--dark .feature-list p { color: var(--on-dark-muted); }
+.feature-list p { margin: 0; color: var(--copy); }
+.section--dark .feature-list p { color: var(--on-dark-copy); }
+
+/* Pieces that give sections different shapes. Each sizes itself by its own width (never the screen's) and by its
+   number of items, so it also works in half a page. */
+/* The heading beside its content on a wide screen, instead of above it. */
+@media (min-width: 960px) {
+  .section--aside > .container:has(> :nth-child(2):last-child) { display: grid; align-items: start;
+    grid-template-columns: minmax(0, .8fr) minmax(0, 1.4fr); gap: clamp(2.5rem, 6vw, 5.5rem); }
+  .section--aside > .container > .section__head:first-child { margin: 0; text-align: start; max-width: none; }
+  .section--aside > .container > .section__head:first-child .lead { margin-inline: 0; }
+  .section--aside > .container > :nth-child(2):last-child { margin: 0; max-width: none; text-align: start; }
+}
+/* One sentence said large, in place of a heading and a paragraph. */
+.big-words { font-family: var(--font-heading); font-size: clamp(1.6rem, 3.6vw, 2.9rem); line-height: 1.3; max-width: 24ch; margin: 0; text-wrap: balance; }
+.center > .big-words, .center > .big-words + p { margin-inline: auto; }
+.big-words + p { margin-top: var(--space-3); max-width: 38rem; }
+.big-words.big-words + :is(ul, ol, dl) { margin-top: var(--space-4); }
+/* When, where, what to bring: a <dl> of <div><dt>When</dt><dd>…</dd></div>. */
+.fact-row { display: flex; flex-direction: row !important; flex-wrap: wrap; gap: var(--space-3) var(--space-4); margin-block: 0; margin-inline: 0; }
+* + .fact-row { margin-top: var(--space-3); }
+.fact-row > div { flex: 1 1 11rem; min-width: 0; border-top: 2px solid currentColor; padding-top: var(--space-1); }
+.fact-row > :only-child { flex-grow: 0; min-width: min(100%, 16rem); }
+:is(.center, .section__head.center ~ *).fact-row, .center .fact-row { justify-content: center; }
+.fact-row .icon { display: none; }
+/* A fact put back in code (agent/facts.py), under the hours or the price list. */
+.lead.kept { margin: var(--space-3) auto 0; text-align: center; }
+/* A date never breaks in the middle: "Friday 24 December 2027," / "19:00" (the spans are added in code). */
+.fact-row .keep { display: inline-block; white-space: nowrap; }
+.fact-row > div:has(.keep) { flex-basis: max(11rem, max-content); flex-basis: max-content; max-width: 100%; }
+.fact-row dt { font-size: .95rem; opacity: .85; }
+.fact-row dd { margin: 0; font-family: var(--font-heading); font-size: clamp(1.25rem, 2.2vw, 1.7rem); line-height: 1.3; }
+/* The order of an evening or a day: <ol class="run-order"><li><time>19:00</time><div><h3>…</h3><p>…</p></div></li>. */
+.run-order { list-style: none; margin: 0; padding: 0; }
+.run-order > li { display: grid; grid-template-columns: minmax(4.5rem, max-content) minmax(0, 1fr); gap: var(--space-1) var(--space-3); padding-block: var(--space-2); border-top: 1px solid var(--line); }
+.section--dark .run-order > li { border-top-color: color-mix(in srgb, var(--on-dark) 25%, transparent); }
+.run-order > li > :only-child { grid-column: 1 / -1; }
+.run-order time { font-family: var(--font-heading); font-size: 1.25rem; font-weight: 700; color: var(--accent); }
+.section--dark .run-order time { color: inherit; }
+.run-order :is(h3, p) { margin: 0; }
+.run-order p { color: var(--copy); }
+.section--dark .run-order p { color: var(--on-dark-copy); }
+/* Short items: two columns only for an even number and where both have room, else one. */
+.tick-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1) var(--space-4); }
+.tick-list > li { position: relative; padding-block: .35rem; padding-inline-start: 1.75rem; }
+.tick-list > li::before { content: ""; position: absolute; inset-inline-start: .2rem; top: .85em; width: .55rem; height: .55rem; border-radius: 2px; rotate: 45deg; background: var(--accent); }
+.section--dark .tick-list > li::before { background: currentColor; }
+.tick-list:has(> :nth-child(4)):has(> :nth-child(even):last-child) { grid-template-columns: repeat(auto-fit, minmax(max(min(100%, 17rem), (100% - var(--space-4)) / 2 - 1px), 1fr)); }
+
+/* A first screen with no photo is a design, not a gap: <section class="hero …" data-motif="snow">. Drawn in the
+   site's own colours; beside the words on a wide screen, under them on a phone or when they are centred. */
+.hero[data-motif]:not(.hero--photo, :has(.hero__media img, .hero__panel)) { isolation: isolate; --m: color-mix(in srgb, currentColor 34%, transparent); --m2: color-mix(in srgb, var(--accent) 80%, transparent); }
+.hero[data-motif]:not(.hero--photo, :has(.hero__media img, .hero__panel))::before { content: ""; position: absolute; z-index: -1; inset-inline: 0; bottom: 0; height: 5.5rem; pointer-events: none; }
+.hero.hero[data-motif]:not(.hero--photo, :has(.hero__media img, .hero__panel)) { padding-bottom: 7rem !important; }
+@media (min-width: 860px) {
+  .hero[data-motif]:not(.hero--photo, .hero--band, .center, :has(.hero__media img, .hero__panel))::before { inset-block: 0; inset-inline: 62% 0; height: auto; }
+  .hero.hero[data-motif]:not(.hero--photo, .hero--band, .center, :has(.hero__media img, .hero__panel)) { padding-bottom: var(--space-5) !important; }
+  .hero[data-motif]:not(.hero--photo, .hero--band, .center, :has(.hero__media img, .hero__panel)) > .container > * { max-width: min(100%, 43rem); }
+}
+@media (max-width: 640px) {
+  .hero.hero[data-motif]:not(.hero--photo, :has(.hero__media img, .hero__panel)) { padding-bottom: 5rem !important; }
+  .hero.hero[data-motif]:not(.hero--photo, :has(.hero__media img, .hero__panel))::before { height: 4rem; }
+}
+[data-motif="snow"]:is(.hero--light)::before { --m: color-mix(in srgb, var(--accent) 45%, transparent); }
+[data-motif="snow"]::before { background: radial-gradient(circle, var(--m) 0 2px, transparent 3px) 39px 32px / 53px 67px, radial-gradient(circle, var(--m) 0 2px, transparent 3px) 45px 50px / 71px 59px, radial-gradient(circle, var(--m) 0 3px, transparent 4px) 88px 107px / 97px 113px, radial-gradient(circle, var(--m) 0 3px, transparent 4px) 94px 83px / 109px 89px, radial-gradient(circle, var(--m) 0 4px, transparent 5px) 135px 7px / 139px 151px, radial-gradient(circle, var(--m) 0 6px, transparent 7px) 119px 198px / 193px 227px, radial-gradient(circle, var(--m) 0 9px, transparent 10px) 127px 26px / 331px 283px; }
+[data-motif="confetti"]::before { background: radial-gradient(circle, var(--m2) 0 6px, transparent 7px) 20px 14px / 97px 113px, radial-gradient(circle, var(--m) 0 4px, transparent 5px) 47px 60px / 71px 83px, radial-gradient(circle, var(--m2) 0 10px, transparent 11px) 63px 97px / 173px 149px, radial-gradient(circle, var(--m) 0 8px, transparent 9px) 26px 146px / 139px 191px, radial-gradient(circle, transparent 0 11px, var(--m2) 12px 15px, transparent 16px) 63px 3px / 211px 239px, radial-gradient(circle, transparent 0 7px, var(--m) 8px 11px, transparent 12px) 55px 104px / 167px 179px; }
+[data-motif="rays"]::before { background: repeating-conic-gradient(from 0deg at 50% 100%, var(--m2) 0 6deg, transparent 0 12deg); }
+[data-motif="arcs"]::before { background: repeating-radial-gradient(circle at 100% 100%, var(--m2) 0 16px, transparent 17px 44px); }
+[dir="rtl"] [data-motif="arcs"]::before { background: repeating-radial-gradient(circle at 0% 100%, var(--m2) 0 16px, transparent 17px 44px); }
+[data-motif="tiles"]::before { background: conic-gradient(var(--m2) 90deg, transparent 0 180deg, var(--m2) 0 270deg, transparent 0) 0 0 / 56px 56px; }
+[data-motif="stripes"]::before { background: repeating-linear-gradient(90deg, var(--m2) 0 14px, transparent 0 40px); }
 
 /* Quote, contact, gallery */
 .quote { font-family: var(--font-heading); font-size: clamp(1.4rem, 3vw, 2rem); line-height: 1.35; max-width: 40rem; margin: 0 auto; }
@@ -289,7 +370,7 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
 .faq summary::after { content: "+"; flex: none; margin-inline-start: auto; font-size: 1.5rem; font-weight: 400; line-height: 1; color: var(--accent); }
 .faq details[open] > summary::after { content: "\2212"; }
 .faq summary:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
-.faq details > :not(summary) { padding: 0 var(--space-3) var(--space-3); margin: 0; color: var(--muted); }
+.faq details > :not(summary) { padding: 0 var(--space-3) var(--space-3); margin: 0; color: var(--copy); }
 .faq details > :not(summary) > :last-child { margin-bottom: 0; }
 
 /* Footer: columns side by side that start at the same height (brand and a short line, a nav list, a
@@ -313,10 +394,12 @@ img.card__media { width: calc(100% + 2 * var(--space-3)); max-width: none; heigh
    or a .muted line never stays dark on dark. */
 .site-footer .brand, .section--dark .brand { color: var(--on-dark); }
 .site-footer .muted, .site-footer .lead, .site-footer .eyebrow,
-.section--dark .muted, .section--dark .lead, .section--dark .eyebrow { color: var(--on-dark-muted); }
+.section--dark .muted, .section--dark .eyebrow { color: var(--on-dark-muted); }
+.section--dark .lead { color: var(--on-dark-copy); }
 /* ...but a card inside a dark section is light: its text keeps the card's colours. */
 .section--dark .card .brand { color: var(--ink); }
-.section--dark .card :is(.muted, .lead) { color: var(--muted); }
+.section--dark .card .muted { color: var(--muted); }
+.section--dark .card .lead { color: var(--copy); }
 .section--dark .card .eyebrow { color: var(--accent); }
 /* Whatever a page writes: in a dark section, the footer and a photo hero, links and contact lines (a phone
    number, an address) are light, and a <bdi> (a phone number on a right-to-left page) always takes the
@@ -372,5 +455,8 @@ bdi { color: inherit !important; }
 }
 :is(:lang(fa), :lang(ar), :lang(ur)) body { line-height: 1.85; }
 :is(:lang(fa), :lang(ar), :lang(ur)) :is(h1, h2, h3, h4) { line-height: 1.4; }
+/* A style sets its largest headline tight for Latin letters; taller scripts need more or their lines touch. */
+:is(:lang(fa), :lang(ar), :lang(ur)) .hero.hero h1 { line-height: 1.3; }
+:is(:lang(hy), :lang(ka), :lang(hi)) .hero.hero h1 { line-height: 1.15; }
 /* Armenian and Cyrillic: no capital-letter tracking on long words. */
 :is(:lang(hy), :lang(ru), :lang(uk)) .eyebrow { letter-spacing: .06em; }

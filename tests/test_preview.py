@@ -34,7 +34,7 @@ def failing_publish(env):
 def build_unpublished(env):
     env.llm.add((MasterPlan, plan()), (SiteFiles, site("DRAFT-MARKER")), (Review, failing_publish(env)))
     _, events = env.build()
-    assert events[-1] == ("failed", {"code": "site_limit_reached", "status": 422})
+    assert events[-1] == ("failed", {"code": "site_limit", "status": 422, "reason": "no more sites"})
     chat_id = events[0][1]["chat_id"]
     url = next(d["url"] for t, d in events if t == "preview")
     return chat_id, url
