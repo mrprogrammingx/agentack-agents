@@ -41,6 +41,7 @@ class ImageNote:
     bytes: int
     role: str
     small: bool = False  # cut out of a screenshot (agent/screenshots.py) and too small to be shown large
+    alt: str = ""  # a stock photo's alt text: what the vision model saw in it, or ""
 
     def line(self) -> str:
         kind = "the logo" if self.role.strip().lower() == "logo" else (

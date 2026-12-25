@@ -182,10 +182,11 @@ a:hover { text-decoration-thickness: 2px; }
 .hero--wide > .container { display: grid; gap: var(--space-4); }
 .hero--wide .hero__media img { aspect-ratio: 21 / 9; max-height: 32rem; }
 @media (min-width: 860px) {
-  .hero--wide .hero__content { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); column-gap: clamp(2rem, 5vw, 5rem); align-items: end; }
+  .hero--wide .hero__content { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); grid-template-rows: repeat(5, auto) 1fr auto; column-gap: clamp(2rem, 5vw, 5rem); align-items: start; }
+  /* The line and the buttons stay together at the top: what a tall headline needs more goes to the last, empty row. */
   .hero--wide .hero__content > * { grid-column: 2; }
   .hero--wide .hero__content > h1 { grid-column: 1; grid-row: 1 / span 6; margin-bottom: 0; }
-  .hero--wide .hero__content > .fact-row { grid-column: 1 / -1; }
+  .hero--wide .hero__content > .fact-row { grid-column: 1 / -1; grid-row: 7; }
 }
 .hero__media img { border-radius: var(--radius); box-shadow: var(--shadow); aspect-ratio: 4 / 5; object-fit: cover; width: 100%; }
 /* Phones: the first screen shows the text, the main button and the top of the picture, not text alone. The hero

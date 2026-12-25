@@ -129,6 +129,55 @@ _ICONS = re.compile(r"""\s*<span\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:icon|badge)\
 _ICON_ONLY = re.compile(r"""\s*<span\b[^>]*\bclass\s*=\s*["']icon["'][^>]*>(?:\s*<svg\b.*?</svg>)?\s*</span>""", re.IGNORECASE | re.DOTALL)
 
 
+# A price in full, with the words that belong to it ("from 8,000 AMD per person"), and nothing else.
+_AMOUNT = (r"(?:[$€£֏₽﷼]\s?\d[\d.,٬]*(?:\s?[-–—]\s?[$€£֏₽﷼]?\s?\d[\d.,٬]*)?|"
+           r"\d[\d.,٬]*(?:\s?[-–—]\s?\d[\d.,٬]*)?\s*(?:[$€£֏₽﷼]|AMD|USD|EUR|درام|درهم|تومان|دلار|руб(?:\.|лей)?|драм(?:ов)?|դրամ)(?:ից)?)(?!\w)")
+_PRICE_ONLY = re.compile(
+    r"(?:(?:prices? )?(?:from|starting (?:at|from)|starts at|only)\s+|(?:սկսած|от|ابتداءً? من|من|يبدأ من|از|شروع از)\s+)?" + _AMOUNT +
+    r"(?:\s*(?:/|per|a|an|each)\s*[a-z]*(?: (?:person|night|hour|piece))?|\s+(?:մեկ )?(?:անձի|մարդու|հատի)(?: համար)?|\s+(?:للشخص|لكل شخص|للفرد|للقطعة)(?: الواحد[ة]?)?|"
+    r"\s+(?:برای )?(?:هر نفر|هر عدد)|\s+(?:за|с) (?:человека|штуку|чел\.?))?", re.I)
+_SENTENCES = re.compile(r"[^.!?։؟…]+(?:[.!?։؟…]+(?=\d)[^.!?։؟…]+)*(?:[.!?։؟…]+|$)\s*")
+_PART = re.compile(r"\s*[,،;:|·]\s+|\s+[–—-]\s+")
+# "If you order two, 8,000 AMD": without the price, these words are no sentence.
+HALF = re.compile(r"\s*(?:if|when|whenever|once|while|for|to|with|because|since|as|after|before|until|unless|in|on|at|by|եթե|երբ|إذا|عند|عندما|لـ?|اگر|وقتی|برای|если|когда|для|при)(?!\w)", re.I)
+
+
+def _price_apart(body: str, longest: int = 60) -> tuple[str, str]:
+    """An item's text without its price, and the price to show on its own. Only a price that already stands alone moves:
+    a line, a sentence or a last part ("cut to order, from 8,000 AMD") that is nothing but the price. One inside a
+    sentence stays there, whole ("" for the price): a live page read "Fresh, cut to order, from ."."""
+    def alone(text: str) -> bool:
+        return len(text) <= longest and bool(_PRICE_ONLY.fullmatch(text))
+
+    root = tree(body)
+    bare_text = re.sub(r"\s+", "", splice(body, [(c.start, c.end, "") for c in root.children]))
+    for c in root.children:
+        text = _text(body, c)
+        if (c.tag == "p" or not bare_text) and c.find("a", "img") is None and alone(text.rstrip(" .")):
+            return (body[:c.start] + body[c.end:]).strip(), _first_upper(text.rstrip(" ."))
+    if len(re.findall(_AMOUNT, re.sub(r"<[^>]+>", " ", body), re.I)) != 1:
+        return body, ""
+    spots = [(c.inner, c.close) for c in root.children if (c.tag == "p" or not bare_text) and not c.children] or ([(0, len(body))] if not root.children else [])
+    for start, end in spots:
+        sentences = _SENTENCES.findall(body[start:end])
+        for i, sentence in enumerate(sentences):
+            words = sentence.strip()
+            whole = words.rstrip(" .։")
+            # The whole sentence, or its last part after a comma or a dash.
+            cuts = [(0, 0), *(m.span() for m in _PART.finditer(whole))]
+            cut = next((c for c in cuts if alone(whole[c[1]:]) and not (c[0] and HALF.match(whole))), None)
+            if cut is None:
+                continue
+            left, price = whole[:cut[0]] + words[len(whole):] if cut[0] else "", whole[cut[1]:]
+            text = " ".join(filter(None, [*(x.strip() for x in sentences[:i]), left, *(x.strip() for x in sentences[i + 1:])]))
+            return re.sub(r"<(p|span)\b[^>]*>\s*</\1>", "", body[:start] + text + body[end:]).strip(), _first_upper(price)
+    return body, ""
+
+
+def _first_upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
 def _is_item(n: Node) -> bool:
     """A card or list item of text: a heading, and no picture of its own."""
     return n.find("h3", "h4") is not None and n.find("img", "picture", "video") is None
@@ -143,16 +192,15 @@ def _item(html: str, n: Node, kind: str) -> str:
     body = re.sub(r"</?div\b[^>]*>", "", body).strip()
     title = html[head.inner:head.close].strip()
     if kind == "menu" and not badge:
-        price = _PRICE.search(body)
-        cost = (f'<span class="menu__dots" aria-hidden="true"></span><span class="menu__price">{price.group(0)}</span>') if price else ""
-        body = re.sub(r"<p\b[^>]*>\s*</p>", "", body.replace(price.group(0), "") if price else body)
+        body, price = _price_apart(body, 28)  # its column never breaks a line
+        cost = f'<span class="menu__dots" aria-hidden="true"></span><span class="menu__price">{price}</span>' if price else ""
+        body = re.sub(r"<p\b[^>]*>\s*</p>", "", body)
         body = body.replace("<p", '<p class="menu__note"', 1)
         return f'<li><div class="menu__line"><span class="menu__name">{title}</span>{cost}</div>{body}</li>'
     if kind == "products":
-        price = _PRICE.search(body)
+        body, price = _price_apart(body)
         if price:
-            body = re.sub(r"<p\b[^>]*>\s*</p>", "", body.replace(price.group(0), ""))
-            body += f'<p class="product__price">{price.group(0)}</p>'
+            body = re.sub(r"<p\b[^>]*>\s*</p>", "", body) + f'<p class="product__price">{price}</p>'
         return f'<li class="product"><h3>{title}</h3>{body}</li>'
     return f"<li><h3>{title}</h3>{body}</li>"
 

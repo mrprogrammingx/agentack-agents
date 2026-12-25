@@ -343,6 +343,8 @@ def _run(
     notes = [_role_note(n, heavy, off) for n in notes]
     # Stock photos whose own search was not the first screen's, when that one found nothing that fits.
     not_first = {n.path for n in notes if stock_photos.NOT_FIRST in n.role}
+    alts = {n.path: n.alt for n in notes if n.alt}
+    wanting = False  # the Builder's pages asked visitors to get in touch, or promised a contact, and there is none
 
     def drawn_issues(attempt: "_Attempt") -> list[Issue]:
         """The drawn-page check for the pages this build changed (all of them on a new site)."""
@@ -532,8 +534,9 @@ def _run(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules, whatsapp_green=green,
             heavy=heavy, given=given, off=off, said=said, not_first=not_first, no_contact="contact" in lacks,
-            headline=plan.headline,
+            headline=plan.headline, alts=alts,
         )
+        wanting = wanting or bool({autofix.NOTES_OUT, autofix.REQUESTS_OUT} & set(fixed))
         if not follow_up:
             files = facts.by_appointment(wording.true_headlines(files, given), given)
         if fixed:
@@ -750,6 +753,8 @@ def _run(
 
         # The closing message is in the person's language, which may differ from the site's.
         talk = plan.request_language or plan.language
+        if wanting and "contact" not in lacks and not autofix.reachable(f"{request}\n{given}"):
+            lacks = ["contact", *lacks]  # the pages wanted one: visitors no longer read so, the owner does
         short = details.still_needed(lacks, chosen.files) if ours else []
         told, ready = details.needed_line(short, talk)
         also = details.missing(plan.useful_details, chosen.files, given, products=no_products) if ours else []
@@ -836,7 +841,7 @@ def shop_queries(plan: MasterPlan, said: str, skipped: bool) -> list[str]:
 
 # For the Builder (and the Reviewer), when the person gave no way to do what the site asks of its visitors.
 _NO_CONTACT = ("Missing: any contact. No sentence, heading or button may ask visitors to reply, ask, call, message, book, "
-               "order or RSVP, nor name a host to ask: they have no way to. Leave that part out.")
+               "order or RSVP, nor name a host to ask: they have no way to. Leave that part out, and say nothing about what is missing.")
 _NO_ADDRESS = "Missing: the address. Don't promise it or say to ask for it; name the place only as the person did."
 _NOT_GIVEN = {("contact",): _NO_CONTACT, ("address",): _NO_ADDRESS, ("contact", "address"): f"{_NO_CONTACT} {_NO_ADDRESS}"}
 _ABOUT_PAGE = re.compile(r"(?:^|/)about(?:[-_]us)?\.html?$", re.IGNORECASE)

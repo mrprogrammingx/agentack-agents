@@ -198,6 +198,7 @@ class PhotoFit(BaseModel):
     """The answer to: does this stock photo fit the business? (agent/stock.py)"""
 
     shows: str = Field(default="", description="What the photo shows, with its season, light and mood, in at most 15 words")
+    alt: str = Field(default="", description="Its alt text in the site's language, at most 12 words: only what is plainly seen (\"Orange tulips in a garden\"), never the business, its name or what the search hoped for")
     subject: bool = Field(default=True, description="true only if its main subject is what the search and the site are about")
     season: bool = Field(default=True, description="false if its season, occasion or time of day contradicts the site's")
     mood: bool = Field(default=True, description="false if its mood or colours work against the site's")
