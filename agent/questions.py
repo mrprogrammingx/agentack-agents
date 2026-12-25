@@ -11,7 +11,7 @@ import logging
 import re
 import unicodedata
 
-from agent import i18n
+from agent import i18n, quality
 from agent.events import QUESTION_ID, clip
 from agent.schemas import Question
 
@@ -258,6 +258,47 @@ def no_vague_kinds(question: dict) -> dict:
         return question
     log.info("questions.vague_recommendation id=%s", question["id"])
     return {**kinds_question("en"), "id": question["id"]}
+
+
+# ---- a way to reply, book or come ---------------------------------------------------------------------------------
+# A live party site told guests to "ask the host" and gave no way to: the request was detailed, so nothing was asked. When
+# the site needs a contact or an address the request doesn't give, the details question is always asked, in words that
+# say what it is for; if it is skipped, the closing message says so (agent/details.contact_line).
+
+_ASKS_VISITORS = re.compile(
+    r"\brsvp\b|\brepl(?:y|ies)\b|\breserv\w+|\bbook(?:ings?|ed)?\b(?! ?(?:s|shop|store|club))|\bappointments?\b|\bpre-?order\w*|\bto order\b|"
+    r"\b(?:get in touch|contact (?:me|us)|let (?:me|us) know|hire me)\b|"
+    r"ամրագր|գրանցվ|պատասխանե|احجز|حجز|تأكيد الحضور|للطلب|رزرو|نوبت|خبر (?:بدهند|بدن)|запис(?:ь|аться)|заброниров|бронь|ответить",
+    re.I)
+_REACH = re.compile(r"(?:t|telegram)\.me/\w|wa\.me/\d|instagram\.com/\w|(?:facebook|fb)\.com/\w|(?<![\w.@])@[A-Za-z][\w.]{2,}", re.I)
+
+
+def gives_contact(text: str) -> bool:
+    """`text` holds a phone number, an email, a username or a messaging link."""
+    text = text or ""
+    # Seven digits or more are a phone number; fewer, or a date, are not.
+    phone = any(len(re.sub(r"\D", "", m.group(0))) >= 7 and not re.fullmatch(r"(?:\d{4}[-./]\d\d?[-./]\d\d?|\d\d?[-./]\d\d?[-./]\d{4})", m.group(0))
+                for m in quality._PHONE.finditer(text))
+    return phone or bool(quality._EMAIL.search(text) or _REACH.search(text))
+
+
+def needed(planned: list[str], said: str) -> list[str]:
+    """What the site can't do without and the person's words (`said`) don't give: the Planner's reading, which code
+    corrects both ways for a contact. "contact", "address", in that order."""
+    planned = {p.strip().lower() for p in planned}
+    out = []
+    if ("contact" in planned or _ASKS_VISITORS.search(said or "")) and not gives_contact(said):
+        out.append("contact")
+    return out + (["address"] if "address" in planned else [])
+
+
+def with_contact_question(questions: list[dict], language: str, translated=None) -> list[dict]:
+    """The questions with the details one asking how people reply or find the place; it is added when nothing else is
+    asked. Keeping its recommendation is "I'll add them later": the site needs it."""
+    [ours] = localize([{**DETAILS, "options": [dict(o) for o in DETAILS["options"]]}], language, translated)
+    ours = {**ours, "text": i18n.text("contact", language, translated), "recommended": "later"}
+    log.info("questions.contact_asked others=%d", len(questions))
+    return [*(q for q in questions if q["id"] != DETAILS["id"]), ours]
 
 
 def ensure_name_question(questions: list[dict], request: str, site_name: str, suggestions: list[str]) -> list[dict]:

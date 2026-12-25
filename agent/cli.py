@@ -6,7 +6,7 @@ import logging
 import sys
 from pathlib import Path
 
-from agent.checks import PAID_EXTENSIONS, TEXT_EXTENSIONS, extension, limits_for
+from agent.checks import PAID_EXTENSIONS, TEXT_EXTENSIONS, AccountRulesMissing, extension, limits_from, site_room
 from agent.config import Settings
 from agent.stock import from_settings as stock_from_settings
 from agent.pipeline import Event, Models, make_llms, rename_request, run_pipeline
@@ -45,6 +45,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: AgenTack key check failed ({exc.code})", file=sys.stderr)
         return 1
 
+    try:
+        limits = limits_from(account)
+    except AccountRulesMissing:
+        print("error: AgenTack did not say what this account may upload", file=sys.stderr)
+        return 1
+    if not args.site_id and not site_room(account):
+        print("error: site_limit: this account has as many sites as it may have", file=sys.stderr)
+        return 1
+
     models = Models(settings.llm_model_planner, settings.llm_model_builder, settings.llm_model_reviewer)
 
     exit_code = 1
@@ -56,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         site_id=args.site_id,
         current_files=current,
         allow_name=account.get("kind") != "trial",  # trial keys can't choose a site name
-        limits=limits_for(account.get("kind")),
+        limits=limits,
         stock=stock_from_settings(settings),
         changes_only=settings.llm_edit_mode == "patch",
         fix_changes_only=settings.llm_fix_mode == "patch",
@@ -99,7 +108,7 @@ def format_event(event: Event) -> str | None:
         case "refused":
             return f"✗ refused: {d['reason']}"
         case "failed":
-            return f"✗ failed: {d['code']}"
+            return f"✗ failed: {d['code']}" + (f" ({d['reason']})" if d.get("reason") else "")
         case _:
             return f"… {event.type}"
 

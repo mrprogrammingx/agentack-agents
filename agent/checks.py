@@ -1,7 +1,8 @@
-"""Code checks (no LLM): a local copy of AgenTack's upload rules plus sandbox and link checks.
+"""Code checks (no LLM): AgenTack's upload rules plus sandbox and link checks.
 
-The upload rules depend on the account's kind (`limits_for`): guest (trial) sites have AgenTack's
-stricter rules (fewer and smaller files, no scripts, SVG or forms).
+Guest and Free accounts get the limits AgenTack states for them in GET /v1/account (`limits_from`: number and size of
+files, file types), never numbers of our own. What it does not state there is which tags such a site may not hold
+(it refuses them when a site is uploaded): `_HTMLScan.trial_tags` follows its scanner tag by tag.
 """
 
 import base64
@@ -9,6 +10,7 @@ import binascii
 import json
 import posixpath
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from urllib.parse import unquote
@@ -26,7 +28,6 @@ VIDEO_EXTENSIONS = {"mp4", "webm"}
 ALLOWED_EXTENSIONS = {"html", "css", "js", "svg", "txt", "json"} | MEDIA_EXTENSIONS
 PAID_EXTENSIONS = ALLOWED_EXTENSIONS | VIDEO_EXTENSIONS
 TEXT_EXTENSIONS = {"html", "css", "js", "svg", "txt", "json"}
-TRIAL_EXTENSIONS = {"html", "css", "txt", "json"} | MEDIA_EXTENSIONS
 # Web-font stylesheets a page may load over https (<link rel="stylesheet"> or CSS @import).
 FONT_HOSTS = ("fonts.googleapis.com", "fonts.bunny.net")
 
@@ -42,34 +43,29 @@ class Limits:
     max_image_bytes: int
     max_images_bytes: int
     extensions: frozenset[str]
-    trial_rules: bool  # no <script>, <form>, <iframe>/<object>/<embed>, <meta http-equiv="refresh">
+    trial_rules: bool  # a guest or Free site: no scripts, forms, embeds, credential fields or refresh (`_HTMLScan`)
 
     def describe(self) -> str:
         """The limits in a few lines, for the Builder."""
         lines = [
-            f"- At most {self.max_files} files, each under {self.max_file_bytes // 1000} KB, "
+            f"- At most {self.max_files} files, each under {self.max_file_bytes // 1024} KB, "
             f"and under {self.max_site_bytes // 1_000_000} MB for the whole site.",
             f"- Only these extensions: {', '.join(sorted(self.extensions))}.",
         ]
         if self.trial_rules:
+            svg = ("Small .svg files are fine, without scripts or links in them. " if "svg" in self.extensions
+                   else "No .svg files. ")
             lines.append(
-                "- This is a guest site: no JavaScript at all (no <script>, no .js files), no .svg files, no "
-                "<form>, no <iframe>/<object>/<embed>, no <meta http-equiv=\"refresh\">. Inline <svg> in HTML is fine. "
-                "Menus and accordions use HTML and CSS only (<details>, :target, checkbox hacks)."
+                "- This is a guest or Free site, and the upload is refused if any page breaks one of these rules: no "
+                "JavaScript at all (no <script> of any type, no .js files, no onclick or other on… attributes), no <form>, no "
+                "<iframe>, <frame>, <object>, <embed> or <applet>, no password, card-number or one-time-code field, no "
+                f"<meta http-equiv=\"refresh\">, UTF-8 only. {svg}Inline <svg> in HTML is fine. "
+                "Menus and accordions use HTML and CSS only (<details>, :target, checkbox hacks). Where the plan or the "
+                "request wants a form or a script, use a mailto:, tel: or messaging link, or plain HTML, instead."
             )
         return "\n".join(lines)
 
 
-TRIAL_LIMITS = Limits(
-    kind="trial",
-    max_files=20,
-    max_file_bytes=512_000,
-    max_site_bytes=2_000_000,
-    max_image_bytes=512_000,
-    max_images_bytes=1_500_000,
-    extensions=frozenset(TRIAL_EXTENSIONS),
-    trial_rules=True,
-)
 ACCOUNT_LIMITS = Limits(
     kind="account",
     max_files=MAX_FILES,
@@ -83,9 +79,57 @@ ACCOUNT_LIMITS = Limits(
 PAID_LIMITS = replace(ACCOUNT_LIMITS, kind="paid", extensions=frozenset(PAID_EXTENSIONS))
 
 
-def limits_for(kind: str) -> Limits:
-    """Trial (guest), free (kept) or paid (standard) limits; an unknown kind gets the trial ones."""
-    return {"kept": ACCOUNT_LIMITS, "standard": PAID_LIMITS}.get(kind, TRIAL_LIMITS)
+IMAGE_SHARE = 0.75  # of a guest's or Free account's site size, for pictures; the rest is for the pages
+
+
+class AccountRulesMissing(ValueError):
+    """AgenTack did not say what this guest or Free account may upload."""
+
+
+def limits_from(account: dict) -> Limits:
+    """The upload limits of the account GET /v1/account describes. A guest's or Free account's come from its
+    "uploads" (AccountRulesMissing without them: we have no numbers of our own to fall back on); an unknown kind
+    is treated as a guest. A paid account (Pro, Scale) has room for as many files, and as much, as its "uploads" say."""
+    uploads = account.get("uploads")
+    uploads = uploads if isinstance(uploads, dict) else {}
+    if account.get("kind") == "standard":
+        files, body = uploads.get("max_files"), uploads.get("max_body_bytes")
+        return replace(
+            PAID_LIMITS,
+            max_files=files if type(files) is int and files > 0 else MAX_FILES,
+            # The upload is JSON, with pictures a third larger in it than they are.
+            max_site_bytes=max(PAID_LIMITS.max_site_bytes, body * 2 // 3) if type(body) is int else PAID_LIMITS.max_site_bytes,
+        )
+    numbers = [uploads.get(k) for k in ("max_files", "max_file_bytes", "max_site_bytes")]
+    types = uploads.get("file_types")
+    if not all(type(n) is int and n > 0 for n in numbers) or not isinstance(types, list) or "html" not in types:
+        raise AccountRulesMissing("uploads")
+    max_files, max_file_bytes, max_site_bytes = numbers
+    return Limits(
+        kind="free" if account.get("kind") == "kept" else "trial",
+        max_files=max_files,
+        max_file_bytes=max_file_bytes,
+        max_site_bytes=max_site_bytes,
+        max_image_bytes=max_file_bytes,
+        max_images_bytes=int(max_site_bytes * IMAGE_SHARE),
+        extensions=frozenset(str(t).lower().lstrip(".") for t in types),
+        trial_rules=True,
+    )
+
+
+def _left(count: object) -> bool:
+    used, limit = (count.get("used"), count.get("limit")) if isinstance(count, dict) else (None, None)
+    return not (type(used) is int and type(limit) is int and used >= limit)  # limit None: there is none
+
+
+def site_room(account: dict) -> bool:
+    """False when GET /v1/account's "sites" says the account has as many sites as it may have."""
+    return _left(account.get("sites"))
+
+
+def updates_left(account: dict) -> bool:
+    """False when its "updates" says so (only guests have a limit)."""
+    return _left(account.get("updates"))
 
 
 def file_bytes(f: SiteFile) -> int:
@@ -133,6 +177,19 @@ def check_site(
 
     `allowed_urls` are https addresses the person gave (pictures they may use); they may load.
     """
+    issues = upload_problems(files, limits)
+    path_set = {f.path for f in files}
+    for f in files:
+        if f.encoding == "utf8" and extension(f.path) in TEXT_EXTENSIONS and path_problem(f.path, limits.extensions) is None:
+            for detail in _content_problems(f, path_set, allowed_urls):
+                issue = Issue(category="check", path=f.path, detail=detail)
+                if issue not in issues:
+                    issues.append(issue)
+    return issues
+
+
+def upload_problems(files: list[SiteFile], limits: Limits = ACCOUNT_LIMITS) -> list[Issue]:
+    """What AgenTack would refuse these files for; empty when it takes them."""
     issues: list[Issue] = []
 
     def add(path: str, detail: str) -> None:
@@ -153,8 +210,8 @@ def check_site(
     path_set = set(paths)
     if "index.html" not in path_set:
         add("", "index.html is required at the root of the site")
-    for p in {p for p in paths if paths.count(p) > 1}:
-        add(p, "duplicate file path")
+    for p in _collisions(paths):
+        add(p, "duplicate file path (names that differ only in capitals are the same)")
 
     for f in files:
         problem = path_problem(f.path, limits.extensions)
@@ -172,10 +229,30 @@ def check_site(
             continue
         if len(data) > limits.max_file_bytes:
             add(f.path, f"file is {len(data)} bytes; the maximum is {limits.max_file_bytes}")
-        if f.encoding == "utf8" and extension(f.path) in TEXT_EXTENSIONS:
-            for detail in _content_problems(f, path_set, limits.trial_rules, allowed_urls):
-                add(f.path, detail)
+        if limits.trial_rules and extension(f.path) == "html":
+            for tag in sorted(_scan(data.decode("utf-8", "replace")).trial_tags):
+                add(f.path, f"uses {tag}, which guest and Free sites may not contain")
     return issues
+
+
+def _collisions(paths: list[str]) -> list[str]:
+    """Paths AgenTack counts as the same file, or as a file and a folder of one name."""
+    seen: set[str] = set()
+    out: list[str] = []
+    keys = [unicodedata.normalize("NFC", p).casefold() for p in paths]
+    folders = {k[:i] for k in keys for i, c in enumerate(k) if c == "/"}
+    for path, key in zip(paths, keys):
+        if key in seen or key in folders:
+            out.append(path)
+        seen.add(key)
+    return out
+
+
+def _scan(html: str) -> "_HTMLScan":
+    scan = _HTMLScan()
+    scan.feed(html)
+    scan.close()
+    return scan
 
 
 # Elements a whole page closes: one left open means the file stops part-way.
@@ -238,9 +315,7 @@ def incomplete(files: list[SiteFile]) -> list[Issue]:
         if ext == "html":
             detail = _cut_html(f.content)
             if detail is None:
-                scan = _HTMLScan()
-                scan.feed(f.content)
-                scan.close()
+                scan = _scan(f.content)
                 detail = next((f"a script in the page is cut off: {p}" for p in map(jsscan.problem, scan.scripts) if p), None)
         elif ext == "css":
             detail = _cut_css(f.content)
@@ -273,7 +348,7 @@ def path_problem(path: str, extensions=ALLOWED_EXTENSIONS) -> str | None:
 
 
 def _content_problems(
-    f: SiteFile, paths: set[str], trial_rules: bool = False, allowed_urls: frozenset[str] = frozenset()
+    f: SiteFile, paths: set[str], allowed_urls: frozenset[str] = frozenset()
 ) -> list[str]:
     ext = extension(f.path)
     problems: list[str] = []
@@ -284,18 +359,13 @@ def _content_problems(
         )
 
     if ext == "html":
-        scan = _HTMLScan()
-        scan.feed(f.content)
-        scan.close()
+        scan = _scan(f.content)
         if not scan.has_viewport:
             problems.append('missing <meta name="viewport" content="width=device-width, initial-scale=1">')
         if scan.module_script:
             problems.append('uses <script type="module">; use classic <script src> instead')
         if scan.password_input:
-            problems.append("contains a password field; sites must not collect credentials")
-        if trial_rules:
-            for tag in sorted(scan.trial_tags):
-                problems.append(f"uses {tag}, which guest sites may not contain")
+            problems.append("contains a password, card-number or one-time-code field; sites must not collect credentials")
         for tag, attr, ref in scan.refs:
             problems += _ref_problems(
                 f.path, ref, paths, navigation=tag in _NAVIGATION_TAGS, where=f"<{tag} {attr}>",
@@ -380,6 +450,9 @@ def resolve(base: str, ref: str) -> str | None:
     return target
 
 
+_CREDENTIALS = ("password", "cc-number", "one-time-code")  # in an autocomplete attribute
+
+
 class _HTMLScan(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -390,7 +463,7 @@ class _HTMLScan(HTMLParser):
         self.has_viewport = False
         self.module_script = False
         self.password_input = False
-        self.trial_tags: set[str] = set()  # what AgenTack's guest rules forbid
+        self.trial_tags: set[str] = set()  # what AgenTack refuses on a guest or Free site
         self._inside: str | None = None
         self._ld: list[str] = []
 
@@ -406,12 +479,21 @@ class _HTMLScan(HTMLParser):
                 self._ld = []
         if tag == "style":
             self._inside = "style"
-        if tag == "input" and a.get("type", "").lower() == "password":
+        if tag == "input" and (a.get("type", "").lower() == "password"
+                               or any(w in a.get("autocomplete", "").lower() for w in _CREDENTIALS)):
             self.password_input = True
-        if tag in ("script", "form", "iframe", "object", "embed"):
+            self.trial_tags.add("a password, card-number or one-time-code field")
+        if tag in ("script", "form", "iframe", "object", "embed", "frame", "frameset", "applet"):
             self.trial_tags.add(f"<{tag}>")
-        if tag == "meta" and a.get("http-equiv", "").lower() == "refresh":
-            self.trial_tags.add('<meta http-equiv="refresh">')
+        if tag == "meta":
+            equiv = a.get("http-equiv", "").lower()
+            if equiv == "refresh":
+                self.trial_tags.add('<meta http-equiv="refresh">')
+            charset = a.get("charset", "").lower()
+            if equiv == "content-type" and "charset=" in a.get("content", "").lower():
+                charset = a["content"].lower().split("charset=", 1)[1].split(";", 1)[0].strip(" '\"")
+            if charset and charset not in ("utf-8", "utf8"):
+                self.trial_tags.add("a charset other than UTF-8")
         if a.get("style"):
             self.styles.append(a["style"])
         for attr in _URL_ATTRS:

@@ -24,7 +24,7 @@ user request [+ up to 10 of the person's images: checked, stripped of metadata, 
   → publish:   POST /v1/sites (new site, with a name from the plan) or PUT /v1/sites/{id} (follow-up)
                a refused name (403/409/422): POST once more without "name"; the server picks one
                a 422 about the files goes back to the Builder (counts toward the 2 rounds)
-               422 site_limit_reached is not fixable and fails the build
+               an account that is full by then is not fixable and fails the build (site_limit)
 ```
 
 A follow-up that only asks for a new name ("call it sweet-lisbon", "rename it to sweet-lisbon") is a
@@ -39,14 +39,26 @@ A follow-up that only asks for a new name ("call it sweet-lisbon", "rename it to
 - The Builder lists everything it invented (`made_up`: name, hours, prices, people, quotes, ...), and the
   Reviewer fails a site whose list is clearly incomplete. The `summary` event shows the list before
   `published`, with ready follow-up messages ("Add real shop details").
-- A new site is built in one of four **design styles** (`clinic`, `shop`, `local`, `portfolio`;
+- A new site is built in one of five **design styles** (`clinic`, `shop`, `local`, `portfolio`, `event`;
   `agent/design/styles/`), picked by the Planner (`clinic` if unknown). Its `base.css` names it on the
   first line. A follow-up keeps it unless the person asks for a different look; a site from before
   styles keeps its old look.
+- A new site gets free finishing touches in code (`agent/finish.py`), the same on every plan: secondary text is made
+  easy to read (7:1), labels above section headings go unless they hold a fact, every second plain section puts its
+  heading beside its list, lists that only repeat the page go, and a first screen without a photo gets a drawn pattern (`data-motif` in `base.css`).
+- A stock photo is kept only when the vision model finds that its subject, season and mood fit (at most 12 looks a
+  build). One nobody looked at is kept only when its tags name the search, and never opens a page.
+- A site that asks visitors to reply, book or order needs a contact. The questions ask for it; when it is still
+  missing, the site has no such request and the `summary` says so, with a ready message to add it.
+  `agent/dead_ends.py` makes sure of it in code: buttons, menu links, sentences and booking pages that ask go.
 - Each build round's files are the chat's **draft**, previewable for 30 minutes at a signed link, only
   inside a frame; a refusal deletes it at once, publishing replaces it with the live URL.
-- Guest (trial) accounts get AgenTack's guest upload rules in the checks and the Builder's prompt: at most
-  20 files, 512 KB per file, 2 MB per site, no JavaScript, SVG files or forms.
+- Guest and Free accounts get the limits AgenTack gives them in `GET /v1/account` ("uploads": files, sizes, file
+  types), in the checks and in every agent's prompt; without them the build doesn't start (`502`). Also no scripts
+  (structured data included), forms, embeds, credential fields or refresh. The exact files are checked once more
+  right before publishing, after every step in code.
+- An account with no room for a new site (`sites` in `GET /v1/account`) gets `403 site_limit` before any model call; a
+  guest with no updates left, `403 update_limit`. Changes to existing sites are not affected by the site limit.
 
 - `AGENT_ASK_QUESTIONS` (default `true`): `false` turns questions off. The Planner is then called without
   the questions part of its task and a new chat builds straight away, exactly as before Milestone 5: the
@@ -95,6 +107,14 @@ agent/
   questions.py    cleaning the Planner's questions, checking answers
   stream_paths.py file paths from the Builder's partial JSON output
   images.py       the person's images: type by bytes, metadata stripped, resized to WebP (Pillow)
+  dead_ends.py    a new site without a contact: nothing on it asks visitors to book, reply or write
+  facts.py        every fact the owner gave is on a new site: put back in words for visitors, or named to the owner
+  keep.py         a change that would harm a live site (something lost unasked, a new serious fault) is not published
+  mend.py         what a check finds and code can put right, put right for free: a paid fix round is only for writing
+  bare.py         no section with only a title or a photo, no empty column, no label with nothing under it
+  wording.py      words put right in code: empty headlines, invented claims, the Reviewer's corrections, hours once
+  mood.py         a cafe or a home party gets a light, warm page unless the person asks for dark
+  finish.py       free design touches on a new site: readable text, fewer labels, varied sections, drawn first screens
   screenshots.py  uploaded screenshots: found by a vision model, their photos cut out; off by default
   preview.py      signed draft-preview tokens and the headers drafts are served with
   agents/         planner.py, builder.py, reviewer.py and their prompts/*.md
@@ -368,6 +388,8 @@ until a paid tier, whose terms rule that out, is configured, and tell signed-in 
 Two settings choose whether the Builder writes every file again (`full`) or returns only its changes (`patch`:
 find-and-replace pairs, whole new files and deletions):
 
+- Wording never needs a fix round: the Reviewer quotes the wrong sentence and writes the right one (`words`/`instead`,
+  `not_given`), and `agent/wording.py` swaps it. A promise the person never made that is still there is cut before publishing.
 - `LLM_FIX_MODE` (default `patch`): fix rounds, when the checks or the Reviewer send a site back. The Builder is
   asked to change only what the issues name, and is sent `base.css`, which it may not change, only if an issue
   names it. It sees the summary, made-up list and suggestions and corrects what a fix made false; code keeps a

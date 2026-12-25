@@ -1,0 +1,40 @@
+
+/* ---- style: event (a party, a wedding, a talk, a celebration). A poster: huge words, the date, one strong colour. ---- */
+:root { --radius: 6px; --button-radius: 6px; }
+.site-header { position: static; background: var(--bg); backdrop-filter: none; border-bottom: 0; }
+.hero.hero--poster { background: var(--dark); color: var(--on-dark); min-height: min(calc(100svh - 4.5rem), 50rem); align-items: end; padding-block: clamp(3rem, 8vw, 6rem); }
+.hero.hero--poster.hero--light { background: var(--tint); color: var(--ink); }
+/* The words start at the side, where the pattern leaves them room. */
+html .hero.hero--poster:not(.center) :is(.container, .hero__content, h1, p, dl, dt, dd) { text-align: start !important; }
+.hero.hero--poster:not(.center) .hero__content { margin-inline: 0 !important; }
+.hero--poster h1 { font-size: clamp(3rem, 7.4vw, 6rem); line-height: 1.02; max-width: 11ch; margin-bottom: var(--space-3); }
+.hero--poster :is(.lead, .eyebrow, p, dt, dd), .hero--poster a:not(.button) { color: var(--on-dark); }
+.hero--light :is(.lead, .eyebrow, p, dt, dd), .hero--light a:not(.button) { color: var(--ink); }
+.hero:is(.hero--split, .hero--wide) { background: var(--bg); min-height: 0; }
+.hero:is(.hero--split, .hero--wide) h1 { font-size: clamp(2.8rem, 6vw, 5.2rem); line-height: 1.05; }
+@media (min-width: 860px) { .hero--split .hero__media img { aspect-ratio: 5 / 5.4; max-height: 40rem; } }
+.hero--poster .fact-row { margin-top: var(--space-4); }
+.hero--poster:has(.hero__media img) > .container { display: grid; gap: var(--space-4); align-items: end; }
+.hero--poster .hero__media img { aspect-ratio: 4 / 5; }
+@media (min-width: 860px) { .hero--poster:has(.hero__media img) > .container { grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr); } }
+.hero.hero--photo { min-height: min(calc(100svh - 4.5rem), 50rem); }
+.hero--photo h1 { font-size: clamp(3rem, 8vw, 6.25rem); max-width: 12ch; }
+.hero--photo :is(dt, dd) { color: var(--on-dark); }
+@media (max-width: 640px) {
+  .hero:is(.hero--poster, .hero--photo) h1 { font-size: clamp(2.4rem, 12vw, 3.4rem) !important; }
+  .hero .fact-row { margin-top: var(--space-2); gap: var(--space-2) var(--space-3); }
+  .hero .fact-row > div:not(:has(.keep)) { flex-basis: 8rem; }
+  .hero--poster .hero__media img { aspect-ratio: 16 / 10 !important; }
+}
+/* What there is, what to bring: plain rows under thin rules, no boxes. */
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); padding-block: var(--space-3); border-top: 1px solid var(--line); }
+.rows > li > :first-child { flex: 2 1 12rem; min-width: 0; margin: 0; }
+.rows > li > :last-child { flex: 3 1 20rem; min-width: 0; margin: 0; }
+.rows p { color: var(--copy); }
+.section--dark .rows p { color: var(--on-dark-copy); }
+.section--dark .rows > li { border-top-color: color-mix(in srgb, var(--on-dark) 25%, transparent); }
+.section--accent { background: var(--accent); color: var(--on-accent); }
+.section--accent :is(p, .lead, .eyebrow, dt, dd), .section--accent a:not(.button) { color: var(--on-accent); }
+.section--accent .button { background: var(--surface); border-color: var(--surface); color: var(--ink); }
+

@@ -30,6 +30,7 @@ NO_BASE_CSS = (
     "<svg> a width and height."
 )
 MAX_ISSUES = 30
+_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 CHANGES_ONLY = (
     "\n\n## Return only your changes\n"
     "This overrides every instruction to return the complete site or every file. Code applies your answer to the "
@@ -244,6 +245,7 @@ def person_part(plan: MasterPlan) -> str:
 
 
 def today_line(today: date | None = None) -> str:
-    """Today's date, so the copyright line never guesses the year."""
+    """Today's date with its weekday: the copyright year, and real dates for the person's "tonight" or "this Saturday"."""
     today = today or date.today()
-    return f"## Today\n{today.isoformat()} (the current year is {today.year})"
+    return (f"## Today\n{today.isoformat()}, a {_DAYS[today.weekday()]} (the current year is {today.year}). The site is read on "
+            "other days too: count from this date and write a real one, never \"tonight\" or \"tomorrow\".")

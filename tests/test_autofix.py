@@ -7,7 +7,7 @@ from agent.autofix import BASE_CSS, autofix, font_link, ltr_numbers
 from agent.pipeline import Models, base_css, run_pipeline
 from agent.quality import check_quality
 from agent.schemas import MasterPlan, Review, SiteFile, SiteFiles
-from tests.fakes import FakeAgenTack, FakeLLM, plan, review, site
+from tests.fakes import TRIAL_LIMITS, FakeAgenTack, FakeLLM, plan, review, site
 
 TODAY = date(2026, 12, 5)
 HEAD = '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width">'
@@ -50,7 +50,7 @@ def test_uploaded_logo_and_existing_font_link_are_left_alone():
 
 
 def test_base_css_is_added_to_new_sites_and_passes_every_rule():
-    assert checks.check_site([base_css()], checks.TRIAL_LIMITS) == [
+    assert checks.check_site([base_css()], TRIAL_LIMITS) == [
         checks.Issue(category="check", path="", detail="index.html is required at the root of the site")
     ]
     events = list(run_pipeline(

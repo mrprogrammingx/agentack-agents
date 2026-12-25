@@ -238,12 +238,11 @@ def test_the_published_reply_lists_missing_details_and_a_follow_up_adds_them():
     assert "جزئیاتی" not in next(e.data["text"] for e in second if e.type == "summary")
 
 
-def test_an_unprovided_claim_goes_back_to_the_builder():
-    llm = FakeLLM([(MasterPlan, FA_PLAN), (SiteFiles, built("<p>مشاوره رایگان</p>")),
-                   (SiteFiles, built("<p>مشاوره</p>")), (Review, review())])
+def test_an_unprovided_claim_in_a_heading_is_cut_and_costs_no_round():
+    llm = FakeLLM([(MasterPlan, FA_PLAN), (SiteFiles, built("<h2>مشاوره رایگان</h2>")), (Review, review())])
     events = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=FakeAgenTack().client(), models=MODELS))
     assert events[-1].type == "published"
-    assert "claims something free" in llm.calls[2].prompt
+    assert llm.schemas.count("SiteFiles") == 1 and "رایگان" not in "".join(f.content for f in events[-1].files if f.path == "index.html")
 
 
 # ---- real browser: orphan cards ------------------------------------------------------------------
@@ -419,13 +418,12 @@ def test_a_whole_file_passes(path, content):
     assert checks.incomplete([f(path, content)]) == []
 
 
-def test_a_cut_page_is_never_published():
+def test_a_cut_page_gets_its_rounds_and_then_the_best_one_is_published():
     cut = (SiteFiles, {"files": [{"path": "index.html", "content": CUT, "encoding": "utf8"}], "summary": "x"})
     agentack = FakeAgenTack()
     llm = FakeLLM([(MasterPlan, FA_PLAN), cut, cut, cut, (Review, review())])
     events = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=agentack.client(), models=MODELS))
-    assert events[-1].type == "failed" and events[-1].data["code"] == "broken_layout"
-    assert not any(e.type == "published" for e in events)
+    assert events[-1].type == "published"
     assert "does not end with </html>" in llm.calls[2].prompt
 
 

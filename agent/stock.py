@@ -7,8 +7,11 @@ guesses an address); each is downloaded, stripped of metadata, resized and saved
 like the person's own images, so nothing loads from the stock site at visit time.
 Before a photo is used, a vision model (the Reviewer's) is asked whether it fits the business and the
 search (a dentist site once got a photo of makeup brushes): one that doesn't is skipped for the next
-candidate, and with none that fit the site gets fewer photos, never a wrong one. If the model errors, the
-check is off for the rest of the build (photos are used as before); at most MAX_FIT_CHECKS per build.
+candidate, and with none that fit the site gets fewer photos, never a wrong one. The same question asks for the
+season, the hour and the mood (a Christmas party once opened on pink roses in daylight); off_season turns down the
+plain cases by their tags first. At most MAX_FIT_CHECKS per build and MAX_PER_SEARCH per search. A photo nobody looked
+at (the model errored, or the checks ran out) is used only when its tags name what was searched for, and never as a
+first screen: a site whose first search finds nothing gets a drawn first screen instead (NOT_FIRST).
 Two cheap filters in code come first, before any vision question: a picture that is mostly text or signs
 (agent/images.text_heavy) is skipped, and so is one whose library tags name lettering, a sign or a brand, or, for a
 shop, goods of a kind it doesn't sell (a clothes rack on a grocery's site; off_kind). The vision question itself
@@ -31,7 +34,7 @@ from urllib.parse import urlparse
 import httpx
 
 from agent.checks import Limits, file_bytes
-from agent.images import ImageError, ImageNote, _encode, _safe_name, text_heavy
+from agent.images import ImageError, ImageNote, _encode, _safe_name, text_heavy, too_dark
 from agent.llm import image_block
 from agent.schemas import PhotoFit, SiteFile
 
@@ -39,9 +42,11 @@ log = logging.getLogger(__name__)
 
 MAX_STOCK = 8  # a shop with no products named: the store, then the photo grid (one per kind, or general shop photos)
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
-MAX_FIT_CHECKS = 12  # photos shown to the vision model per build; after that, photos count as fitting
+MAX_FIT_CHECKS = 12  # photos shown to the vision model per build; after that, only the tags are judged
+MAX_PER_SEARCH = 5  # of those, for one search: a hard one never uses up the checks of the others
+NOT_FIRST = "; for a section, not the first screen"  # in a photo's role, when the first screen's own search found none
 CHECK_PX = 512  # the photo is shown to the vision model this large (longest side)
-Fits = Callable[[bytes, str], bool]  # (encoded photo, search) -> does it fit the site?
+Fits = Callable[[bytes, str], bool | None]  # (encoded photo, search) -> does it fit the site? None: nobody looked
 # Never a stock logo, a brand or a person's likeness standing in for the business's own.
 _BLOCKED = re.compile(r"\b(logo|brand|trademark|selfie|portrait of)\b", re.I)
 # Library tags that say the picture is about its lettering: a sign, a label, a brand, an advert.
@@ -51,6 +56,8 @@ _LETTERING = re.compile(
     r"words?|letters?|alphabet|inscription|slogan|quotes?|quotation|headline|caption|message|writing|written|"
     r"handwriting|calligraphy|chalkboard|blackboard|letterboard|lightbox|scrabble|sign|signs|"
     r"online shopping|e-?commerce|concept)\b", re.I)
+# Tags of a picture that shows a named work of someone else's: on an illustrator's page it reads as theirs.
+_OTHERS_WORK = re.compile(r"\b(?:book covers?|magazines?|novels?|exhibition|art gallery|museum|mural|comics?|masterpiece)\b", re.I)
 # Kinds of goods a stock photo can show. A photo tagged with one is about those goods, and on a shop that names
 # other kinds it suggests something the shop doesn't sell. Each kind: the words that name it in tags, and the
 # words in the plan that say the shop does sell it.
@@ -94,6 +101,33 @@ _GOODS = {
 }
 # A photo for one occasion: after the others, unless the search is for it.
 _OCCASION = re.compile(r"\b(?:christmas|xmas|advent|easter|halloween|valentines?|birthday|wedding|church|memorial|vigil|funeral)\b", re.I)
+# Times of the year a photo's tags or a site's words can name. A photo tagged with one the site is not about, and with
+# none it is about, is the wrong picture for it.
+_SEASONS = {
+    "winter": r"christmas|xmas|advent|santa|new year'?s?(?: eve)?|winter|snow\w*|frost\w*|fir tree|mistletoe|gingerbread",
+    "spring": r"spring|easter|blossoms?|tulips?|daffodils?|cherry blossom",
+    "summer": r"summer|beach|sunbath\w*|sunflowers?|swimming|tropical",
+    "autumn": r"autumn|fall leaves|halloween|pumpkins?|harvest|thanksgiving",
+}
+_SEASON_RE = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _SEASONS.items()}
+
+
+def seasons(words: str) -> set[str]:
+    return {k for k, pattern in _SEASON_RE.items() if pattern.search(words)}
+
+
+def off_season(tags: str, wanted: str) -> bool:
+    """The site's words (`wanted`) name a season and the photo's tags name only others."""
+    own, seen = seasons(wanted), seasons(tags)
+    return bool(own and seen) and not own & seen
+
+
+def tags_name(query: str, tags: str) -> bool:
+    """At least half the words of a search are among a photo's tags."""
+    words = {w[:5] for w in re.findall(r"[a-z]{4,}", query.lower())}
+    return bool(words) and 2 * len(words & {w[:5] for w in re.findall(r"[a-z]{4,}", tags.lower())}) >= len(words)
+
+
 _GOODS_RE = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _GOODS.items()}
 
 
@@ -176,19 +210,21 @@ class Stock:
         used_urls: set[str] = set()
         used_alts: list[str] = []
         used_data: set[str] = set()  # the same picture can sit at two addresses
+        first_found = False
         for i, query in enumerate(queries):
             share = min(limits.max_image_bytes, budget // (len(queries) - i)) if budget > 0 else 0
             if share < 10_000:
                 break
             try:
                 found = self._one(query, share, used_urls, used_data, fits, categories or [], summary,
-                                  hero=shop and i == 0, used_alts=used_alts)
+                                  hero=shop and i == 0, used_alts=used_alts, first=i == 0)
             except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
                 log.info("stock.skip reason=%s", type(exc).__name__)
                 continue
             if found is None:
                 continue
             data, (width, height), alt = found
+            first_found = first_found or i == 0
             used_alts.append(alt)
             name = " ".join(re.split(r"\s*,\s*", alt)[:3]) if _other_goods(query, alt) else query
             path, n = f"images/stock-{_safe_name(name) or i + 1}.webp", 2
@@ -203,20 +239,30 @@ class Stock:
                     ImageNote(path=path, width=width, height=height, bytes=len(data), role=role),
                 )
             )
+        if out and not first_found and not shop:
+            for _f, note in out:
+                note.role += NOT_FIRST
         return out
 
     def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None,
              categories: list[str] | None = None, summary: str = "", hero: bool = False,
-             used_alts: list[str] | None = None):
+             used_alts: list[str] | None = None, first: bool = False):
+        wanted, looked = f"{query} {summary}", 0
         # A photographer's series shares its tags: a photo tagged like one already used comes after the others, so
         # two sections don't show the same scene. Only the order changes: with nothing else it is still used.
         found = sorted(self._find(query), key=lambda c: (
-            _other_goods(query, c[1]), bool(_OCCASION.search(c[1])) and not _OCCASION.search(query), any(_alike(c[1], used) for used in used_alts or ())))
+            _other_goods(query, c[1]), bool(_OCCASION.search(c[1])) != bool(_OCCASION.search(query)), any(_alike(c[1], used) for used in used_alts or ())))
         for url, alt in found:
             if url in used_urls:
                 continue
             if _LETTERING.search(alt) or off_kind(alt, categories or [], summary) or (hero and DESK.search(alt)):
                 log.info("stock.off_tags")
+                continue
+            if _OTHERS_WORK.search(alt) and not _OTHERS_WORK.search(query):
+                log.info("stock.others_work")
+                continue
+            if off_season(alt, wanted):
+                log.info("stock.off_season")
                 continue
             if not hero and _other_goods(query, alt):
                 log.info("stock.other_goods")
@@ -242,18 +288,27 @@ class Stock:
                     if text_heavy(data):  # signs, labels, a poster: cheap, so before the vision question
                         log.info("stock.text_heavy")
                         continue
-                    if fits is not None and not fits(data, query):
-                        log.info("stock.unfit")
+                    if first and too_dark(data):
+                        log.info("stock.too_dark")
                         continue
+                    if fits is not None:
+                        answer = fits(data, query) if looked < MAX_PER_SEARCH else None
+                        looked += 1
+                        if answer is None:  # nobody looked at it: its tags decide, and never for a first screen
+                            answer = not first and tags_name(query, alt)
+                        if not answer:
+                            log.info("stock.unfit")
+                            continue
                     return data, dims, re.sub(r"\s+", " ", alt).strip()[:60]
         return None
 
 
-def photo_checker(llm, model: str, summary: str, categories: list[str] | None = None, language: str = "") -> Fits:
+def photo_checker(llm, model: str, summary: str, categories: list[str] | None = None, language: str = "",
+                  mood: str = "") -> Fits:
     """A `fits` for Stock.photos, made once per build: asks `llm` (a vision model) one yes/no question per
-    photo, at most MAX_FIT_CHECKS times. A "no" skips the photo. After the first error (the model can't
-    see images, a timeout, a bad answer) the check is off for the rest of the build and photos count as
-    fitting, as before the check existed: an outage never costs the site its photos. `categories`: the kinds of
+    photo, at most MAX_FIT_CHECKS times. A "no" on any part (subject, season, mood) skips the photo. After the first
+    error (the model can't see images, a timeout, a bad answer) the check is off for the rest of the build and the
+    answer is None: nobody looked, so the caller goes by the photo's tags. `mood`: the site's tone. `categories`: the kinds of
     goods a shop sells (the plan's), so a photo of other goods doesn't fit; `language`: the site's language, so a
     photo whose subject is text in another one doesn't fit."""
     system = (
@@ -267,13 +322,23 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
         "or slogan on it (\"Online Shopping\", \"Sale\"), letters spelling a message, a quote or a headline. Small, blurred or unreadable lettering in "
         "the background is fine. When the business sells only some kinds of goods, a photo whose main subject is "
         "goods of another kind (a clothes rack for a grocery shop) does not fit; a general photo of a shop, a "
-        "counter or a scene without a particular kind of goods does."
+        "counter or a scene without a particular kind of goods does. "
+        "First say what the photo shows. Then judge three things on their own. subject: is its main subject what the "
+        "search and the site are about? season: do its season, occasion and time of day agree with the site's? Pink "
+        "roses in daylight, a beach or green summer leaves do not agree with a Christmas evening; when the site names "
+        "no season or hour, any will do. mood: would its mood and colours feel right beside the site's words? A sad, "
+        "cold or clinical picture does not suit a celebration. On the site of a person or studio who makes things, a photo that "
+        "shows someone else's finished work (book covers with titles, a named artwork) does not fit: visitors would take it for "
+        "theirs. Someone who sees only this photo must be able to tell the trade: a room or lamp that could be any bar or "
+        "restaurant does not show a hair salon (subject: false). A cafe, a salon or a home needs warm light: a cold blue-grey or very dark picture works against it. "
+        "others_work, for any site: is a book cover or magazine with its title, somebody's painting or illustration, or a "
+        "product with its brand plainly to be seen? fits is true only when the three are true and others_work is false."
     )
     state = {"asked": 0, "off": False}
 
     def fits(data: bytes, query: str) -> bool:
         if state["off"] or state["asked"] >= MAX_FIT_CHECKS:
-            return True
+            return None
         state["asked"] += 1
         try:
             from PIL import Image
@@ -287,18 +352,20 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
             question = "\n".join(filter(None, [
                 f"The business: {summary.strip()[:400] or 'a small business'}",
                 f"The kinds of goods it sells (only these): {kinds}" if kinds else "",
+                f"The site's mood: {mood.strip()[:200]}" if mood.strip() else "",
                 f"The site's language: {language}" if language else "",
                 f"The photo was found by searching: {query}",
                 "Does this photo fit this business's website and this topic?",
             ]))
             content = [{"text": question}, image_block(buffer.getvalue(), "jpeg")]
             answer = llm.chat(model, system, [{"role": "user", "content": content}], PhotoFit)
-            return bool(answer.get("fits"))
+            return all(answer.get(k, True) for k in ("subject", "season", "mood")) and not answer.get("others_work") \
+                and bool(answer.get("fits"))
         except Exception as exc:  # never a failed build, never a site without photos
             state["off"] = True
             log.warning("stock.fit_error error=%s", type(exc).__name__)
             log.warning("stock.fit_off")
-            return True
+            return None
 
     return fits
 

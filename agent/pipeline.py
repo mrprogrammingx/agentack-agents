@@ -18,9 +18,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, checks, claims_fix, details, i18n, pages, quality, render, reword, structure, usage
+from agent import autofix, bare, checks, claims_fix, dead_ends, details, facts, i18n, keep, mend, mood, pages, quality, render, reword, structure, usage, wording
 from agent import stock as stock_photos
-from agent.questions import about_the_questions, kinds_skipped, with_kinds_question
+from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
 from agent.design import styles
 from agent.events import clip, clip_list
@@ -33,12 +33,13 @@ from agent.schemas import Issue, MadeUp, MasterPlan, Review, SiteFile, SiteFiles
 log = logging.getLogger(__name__)
 
 MAX_FIX_ROUNDS = 2
+_EMPTY_PART = re.compile(r"\bempty (?:[\w.<>=\"-]+ )?(?:element|section|container|column|row|list|div|label|dl|ul|heading)\b", re.I)
 # AgenTack's site-name rule: 3-30 chars, lowercase letters, digits and hyphens, starts with a letter.
 NAME_RE = re.compile(r"[a-z][a-z0-9-]{1,28}[a-z0-9]")
 # Refusals of the *name* (taken, reserved, blocked, not allowed for this key): publish again without it.
 _NAME_REFUSED_STATUSES = (403, 409, 422)
 # 422s the Builder cannot fix by changing files.
-_UNFIXABLE_422 = {"site_limit_reached", "name_unavailable", "name_not_allowed"}
+_UNFIXABLE_422 = {"name_unavailable", "name_not_allowed"}  # and a full account (AgenTackError.about_the_account)
 _MAX_EVENT_PATH = 200
 # What the person sees when a site is refused as unsafe: fixed words in their language, never the
 # model's own text (agent/i18n.py). This is the English one.
@@ -123,6 +124,7 @@ def run_pipeline(
     fix_changes_only: bool = False,
     screen: Callable[[], Screened] | None = None,
     left_out_pictures: tuple[int, ...] = (0, 0, 0),
+    history: str = "",
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -135,7 +137,7 @@ def run_pipeline(
     `stock.Stock`) adds stock photos to a new site whose person sent no images. `draw` (usually
     render.check_pages) draws the changed pages of a site we built (one with base.css) in a real
     browser (render.check_and_fix_pages also fixes text colours in code and returns the fixed files); a site
-    still drawn broken after the last fix round ends with failed("broken_layout"), its problems listed.
+    still drawn broken after the last fix round is published all the same: only safety and AgenTack's rules stop one.
     `on_usage(build id, kind, outcome, {model: token counts})` gets the run's tokens when it ends; the
     outcome is the last event's type, or "error" for a run that didn't get to one. With `changes_only`, a
     Builder call that has current files (a follow-up, a fix round) asks for its changes only (agent/patch.py);
@@ -157,7 +159,7 @@ def run_pipeline(
                 for event in _run(
                     request, llms, agentack, models, site_id, current_files, allow_name, limits,
                     ask, draft_plan, answers, images or [], made_up, before_build, stock, draw, changes_only,
-                    fix_changes_only, screen, left_out_pictures,
+                    fix_changes_only, screen, left_out_pictures, history,
                 ):
                     if event.type in ("questions", "published", "refused", "failed"):
                         outcome = event.type
@@ -170,7 +172,16 @@ def run_pipeline(
     except LLMError as exc:  # includes QuotaExhausted -> code "quota_exhausted"
         yield Event("failed", {"code": exc.code})
     except AgenTackError as exc:
-        yield Event("failed", {"code": exc.code, "status": exc.status})
+        yield _refused_by_agentack(exc)
+
+
+def _refused_by_agentack(exc: AgenTackError) -> Event:
+    """AgenTack's refusal in its own words, in the log and for the page. A full account always has the same code."""
+    reason = clip(exc.message, 500)
+    log.warning("pipeline.agentack_refused status=%d code=%s rule=%s reason=%s", exc.status, clip(exc.code, 64),
+                clip(exc.reason, 40) or "-", reason or "-")
+    data = {"code": clip(exc.about_the_account or exc.code, 64), "status": exc.status}
+    return Event("failed", {**data, "reason": reason} if reason else data)
 
 
 def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
@@ -210,7 +221,7 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
     ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None, changes_only=False,
-    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0),
+    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0), history="",
 ) -> Iterator[Event]:
     follow_up = site_id is not None
     # The style the site was built in ("" from before styles); None for a new site.
@@ -227,22 +238,26 @@ def _run(
         unchecked += screened.unchecked
     with _timed("planning"):
         if draft_plan is not None and answers is not None:
-            plan = planner.revise(llms.planner, models.planner, request, draft_plan, answers)
+            plan = planner.revise(llms.planner, models.planner, request, draft_plan, answers, limits=limits)
         elif ask and not follow_up:
-            plan, questions = planner.plan_or_ask(llms.planner, models.planner, request)
+            plan, questions = planner.plan_or_ask(llms.planner, models.planner, request, limits=limits)
             if not plan.refusal.strip() and styles.choose(plan.style, request, None) == "shop" \
                     and not kinds_named(plan, request):
                 # A shop whose request names no goods asks what it sells in these first questions, whatever the
                 # Planner asked: there is never a second round (the platform can't answer one).
                 language = i18n.resolve_language(request, plan.request_language, plan.language)
                 questions = with_kinds_question(questions, language, plan.interface_texts)
+            if not plan.refusal.strip() and needed(plan.needed_details, request):
+                # The site needs a reply, a booking or an address the request doesn't give: always asked.
+                language = i18n.resolve_language(request, plan.request_language, plan.language)
+                questions = with_contact_question(questions, language, plan.interface_texts)
             if questions and not plan.refusal.strip():
                 yield Event("questions", {"questions": questions}, internal={
                     "plan": plan, "images": images, "left_out_pictures": [left_out_count, over_limit, unchecked],
                 })
                 return
         else:
-            plan = planner.plan(llms.planner, models.planner, request, current_files, style=current_style)
+            plan = planner.plan(llms.planner, models.planner, request, current_files, style=current_style, limits=limits)
     if plan.refusal.strip():
         yield Event("refused", {"reason": clip(plan.refusal, 300)})
         return
@@ -250,12 +265,26 @@ def _run(
     # own unless the person asked for another look.
     plan = plan.model_copy(update={"style": styles.choose(plan.style, request, current_style)})
     restyle = follow_up and plan.style != current_style
+    lacks: list[str] = []  # what a new site needs and the person didn't give: "contact", "address"
     said: str | None = None  # a new site's request and every answer: a shop's tiles name their kinds from these
     if not follow_up:
         said = "\n".join([request, *(a["answer"] for a in _answers(answers))])
+        first_plan = plan  # with every fact of the owner's: the steps below may take some out of the plan
         plan = structure.scrub_plan(plan, said)
         plan = claims_fix.soften_plan(plan, said)  # never tell the Builder to write what the checks refuse
+        plan = planner.without_invented_people(plan, said)
+        plan = mood.warm_plan(plan, said)  # a cafe or a party at home is not a dark page
         plan = planner.without_brand_name(plan, said)  # never "Telegram Trading", nor "Openss" from @openss
+        lacks = needed(plan.needed_details, said)
+        if "address" in lacks and any(a.get("own") and a.get("id") == "details" for a in _answers(answers)):
+            # They answered the question; whether it held an address is seen on the finished pages.
+            lacks_told = [k for k in lacks if k != "address"]
+        else:
+            lacks_told = lacks
+        if "contact" in lacks:
+            plan = dead_ends.without_contact_pages(plan, said)
+        if lacks_told:
+            plan = plan.model_copy(update={"content_notes": f"{plan.content_notes}\n{_NOT_GIVEN[tuple(lacks_told)]}".strip()})
         if plan.style == "shop":
             skipped = kinds_skipped(_answers(answers))
             plan = pages.plan_shop_pages(plan, said, catalogue_of(plan, said, skipped))
@@ -286,7 +315,7 @@ def _run(
             shop = plan.style == "shop"
             kinds = plan.photo_queries[:stock_photos.MAX_STOCK] if shop else []
             fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, categories=kinds,
-                                 language=plan.language)
+                                 language=plan.language, mood=plan.tone)
             queries = plan.photo_queries[:stock_photos.MAX_STOCK if shop else 3]
             roles: list[str] = []
             if shop and len(queries) < stock_photos.MAX_STOCK and any(_ABOUT_PAGE.search(p.path) for p in plan.pages):
@@ -312,6 +341,8 @@ def _run(
     before = {f.path: f.content for f in current_files or [] if f.encoding == "utf8"}
     heavy = quality.heavy_images(carry)
     notes = [_role_note(n, heavy, off) for n in notes]
+    # Stock photos whose own search was not the first screen's, when that one found nothing that fits.
+    not_first = {n.path for n in notes if stock_photos.NOT_FIRST in n.role}
 
     def drawn_issues(attempt: "_Attempt") -> list[Issue]:
         """The drawn-page check for the pages this build changed (all of them on a new site)."""
@@ -324,8 +355,19 @@ def _run(
         ]
         if not changed:
             return []
-        with _timed("drawing"):
-            result = draw(attempt.files, changed)
+        try:
+            with _timed("drawing"):
+                result = draw(attempt.files, changed)
+                left = result.issues if isinstance(result, render.Drawn) else result
+                fitted = mend.fit_phone(result.files if isinstance(result, render.Drawn) else attempt.files, left)
+                if left and isinstance(result, render.Drawn) and fitted is not result.files:
+                    again = draw(fitted, changed)
+                    if len(again.issues) < len(left):
+                        log.info("pipeline.fitted round=%d before=%d after=%d", attempt.round, len(left), len(again.issues))
+                        result = again
+        except render.RenderError:  # no browser is no reason to give the person nothing: the other checks still hold
+            log.warning("pipeline.not_drawn round=%d", attempt.round)
+            return []
         if isinstance(result, render.Drawn):  # render.check_and_fix_pages: colours fixed in code
             attempt.files = result.files
             if result.fixed:
@@ -341,18 +383,85 @@ def _run(
     allowed_urls = frozenset(re.findall(r"https://[^\s\"'<>)]+", request))
     # What the person wrote, answers included: the facts a new site may state (numbers, addresses).
     given = "\n".join([request, *(a["answer"] for a in _answers(answers) if a.get("own"))])
+    # ... and, on a change, what the pages already said.
+    known = " ".join([given, *(quality.page_text(h) for p, h in before.items() if checks.extension(p) == "html")])
     # WhatsApp's green: only if asked for, now or (a follow-up) before, when the site already has it.
     green = autofix.asks_whatsapp_green(given) or any(
         "button--whatsapp-green" in html for path, html in before.items() if checks.extension(path) == "html"
     )
+    # What the owner told us and visitors must be able to read (agent/facts.py). Only on a new site: a change may be
+    # asking for one of them to go.
+    owner = facts.collect(first_plan, given) if ours and not follow_up else []
+    # A change to a live site: what the person said may go, and what they told us that this change doesn't touch.
+    live = list(current_files or []) if follow_up else []
+    asked = keep.Asked(request, plan)
+    guarded = keep.owner_facts(history, live, asked) if live else owner
+    if not follow_up:
+        plan = plan.model_copy(update={"headline": wording.true_headline(plan.headline, given)})
+    for_site = [v for f in owner if (v := facts.for_visitors(f, plan.language, plan.request_language or plan.language)) is not None]
+    plan = plan.model_copy(update={"owner_facts": for_site})
+
+    def put_back_facts(files: list[SiteFile]) -> list[SiteFile]:
+        return facts.restore(files, owner, plan.language, plan.request_language or plan.language)[0]
+
+    form_left_out = False
+
+    def code_fixes(files: list[SiteFile], issues: list[Issue]) -> list[SiteFile]:
+        """What the checks found and code can put right (agent/mend.py): a paid round is for what needs writing."""
+        nonlocal form_left_out
+        mine = [i for i in issues if i.path and before.get(i.path) != next((f.content for f in files if f.path == i.path), None)]
+        files, form = mend.mend(files, mine, logos=logos, uploaded=uploaded, not_hero=heavy | off | not_first,
+                                given=None if follow_up else given, allowed=allowed_urls, trial=limits.trial_rules,
+                                planned=frozenset(p.path for p in plan.pages))
+        form_left_out = form_left_out or form
+        return files
+
+    def whole(files: list[SiteFile], was: list[SiteFile] | None = None, put_back: bool = True) -> list[SiteFile]:
+        """After words were taken out: no bare section, no empty label, and every fact of the owner's in its place.
+        On a change only a page that lost something since `was` is touched."""
+        if not ours:
+            return files
+        old = {f.path: f.content for f in was or []}
+        files = [f.model_copy(update={"content": bare.settle(f.content)})
+                 if f.encoding == "utf8" and checks.extension(f.path) == "html"
+                 and (not follow_up or bare.count(f.content) > bare.count(old.get(f.path, f.content))) else f for f in files]
+        return put_back_facts(files) if put_back else files
+
     shown = [f for f in current_files or [] if f.path not in new_paths] + image_files if current_files else None
 
     def do_review(attempt: _Attempt) -> Review:
         with _timed("reviewing"):
             return reviewer.review(
                 llms.reviewer, models.reviewer, request, plan, attempt.files, follow_up,
-                made_up=attempt.built.made_up, images=notes, restyle=restyle, doubts=attempt.doubts,
+                made_up=attempt.built.made_up, images=notes, restyle=restyle, doubts=attempt.doubts, limits=limits,
+                asked=issues if attempt.round else None,
             )
+
+    def put_right(attempt: _Attempt) -> None:
+        """What the Reviewer only wants said differently, said so here: free, and nothing else on the page moves."""
+        # What it found invented is corrected where it stands. One that can't be placed is never worth a round.
+        found = [n for n in attempt.review.not_given[:12] if not dead_ends.may_stay(n.words)]
+        shown = attempt.files
+        if found:
+            attempt.files, done = wording.take_out(attempt.files, found, known, guarded)
+            log.info("pipeline.not_given round=%d texts=%d of=%d", attempt.round, done, len(found))
+        before_issues = attempt.review.issues
+        # A sentence just put right is no longer an issue. (A live invitation paid for a round to fix three of them.)
+        attempt.review.issues = [i for i in before_issues if i.category.strip().lower() == "safety"
+                                 or not wording.already_right(shown, attempt.files, i)]
+        attempt.review.passed = attempt.review.passed or not attempt.review.issues
+        before_issues = attempt.review.issues
+        if not before_issues:
+            attempt.files = whole(attempt.files, shown)
+            return
+        attempt.files, left = wording.apply(attempt.files, before_issues, known, guarded)
+        attempt.files, left = wording.settle(attempt.files, left, known, guarded)
+        attempt.files = whole(attempt.files, shown)
+        if ours and not follow_up:  # nothing empty is left after `whole`
+            left = [i for i in left if i.words.strip() or not _EMPTY_PART.search(i.detail)]
+        if len(left) < len(before_issues):
+            log.info("pipeline.worded round=%d texts=%d left=%d", attempt.round, len(before_issues) - len(left), len(left))
+            attempt.review.issues, attempt.review.passed = left, not left
 
     def safety_refused(attempt: _Attempt) -> bool:
         """True only if the Reviewer flagged `safety` and a second, narrow check agrees.
@@ -369,6 +478,32 @@ def _run(
         for i in flagged:
             i.category = "other"
         return False
+
+    live_faults: dict[str, list[Issue]] = {}  # page -> the serious faults it has now, looked up once
+
+    def faults_now(paths: list[str]) -> list[Issue]:
+        if "" not in live_faults:
+            live_faults[""] = keep.serious([*checks.incomplete(live), *checks.check_site(live, limits, allowed_urls), *quality.check_quality(
+                live, logos=logos, uploaded=uploaded, request=None, before={}, not_hero=set())])
+        new = [p for p in paths if p in before and p not in live_faults]
+        if new and draw is not None and ours:
+            live_faults.update({p: [] for p in new})
+            try:
+                result = draw(live, new)
+            except render.RenderError:
+                result = []
+            for i in result.issues if isinstance(result, render.Drawn) else result:
+                live_faults.setdefault(i.path, []).append(i)
+        return [i for found in live_faults.values() for i in found]
+
+    def harm(attempt: _Attempt) -> tuple[list[tuple[str, str]], list[Issue]]:
+        """What this version would take from the live site unasked, and the serious faults it would bring (agent/keep.py)."""
+        if not live:
+            return [], []
+        bad = keep.serious([*checks.check_site(attempt.files, limits, allowed_urls), *(i for i in attempt.check_issues if i.category == quality.BROKEN)])
+        if bad:
+            bad = keep.new_faults(bad, faults_now(sorted({i.path for i in bad if i.path and i.category == quality.BROKEN})))
+        return keep.lost(live, attempt.files, asked, guarded), bad
 
     attempts: list[_Attempt] = []
     issues: list[Issue] = []
@@ -396,21 +531,35 @@ def _run(
         files, fixed = autofix.autofix(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules, whatsapp_green=green,
-            heavy=heavy, given=given, off=off, said=said,
+            heavy=heavy, given=given, off=off, said=said, not_first=not_first, no_contact="contact" in lacks,
+            headline=plan.headline,
         )
+        if not follow_up:
+            files = facts.by_appointment(wording.true_headlines(files, given), given)
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
         yield Event("preview", {"round": rounds}, files=files)
 
         yield Event("checking")
         # As the Builder wrote them: a fix in code must never hide that a file stops part-way.
-        found = checks.incomplete([f for f in built.files if f.path not in carry_paths])
+        cut_off = checks.incomplete([f for f in built.files if f.path not in carry_paths])
+        if not cut_off:
+            wrong = checks.check_site(files, limits, allowed_urls) + quality.text_heroes(files, heavy | off) + quality.check_quality(
+                files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before, not_hero=heavy | off | not_first)
+            if ours and not follow_up:
+                wrong += structure.review_unmentioned(files, given)[0]
+            if wrong:
+                fixed_files = code_fixes(files, wrong)
+                if fixed_files != files:
+                    log.info("pipeline.mended round=%d issues=%d", rounds, len(wrong))
+                    files = fixed_files
+        found = [*cut_off]
         found += checks.check_site(files, limits, allowed_urls)
         found += quality.text_heroes(files, heavy | off)
         found += [
             i for i in quality.check_quality(
                 files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before,
-                not_hero=heavy | off,
+                not_hero=heavy | off | not_first,
             ) if i not in found
         ]
         doubts: list[str] = []
@@ -422,6 +571,12 @@ def _run(
                     files, n = reword.reword(llms.reviewer, models.reviewer, files, given, before)
                 log.info("pipeline.reworded round=%d texts=%d", rounds, n)
                 claims = quality.unprovided_claims(files, given, before) if n else claims
+                if claims:  # what rewording couldn't save goes: one sentence less, not a round more
+                    files, cut = wording.strip_claims(files, known, headings=True)
+                    if cut:
+                        log.info("pipeline.claims_cut round=%d texts=%d", rounds, cut)
+                        claims = quality.unprovided_claims(files, given, before)
+            files = whole(files, files, put_back=False)
             found += claims
             found += [i for i in structure.footer_pages_problems(files) if i not in found]
             style = styles.of_site(files)
@@ -442,6 +597,8 @@ def _run(
             if not follow_up:  # on a follow-up nothing is questioned: the person may be asking for exactly that
                 unmentioned, doubts = structure.review_unmentioned(files, given)
                 found += [i for i in unmentioned if i not in found]
+            # After the checks: a phone number put back in code is no reason to ask the Builder for an order band.
+            files = put_back_facts(files)
         attempt = _Attempt(files, found, built, rounds, doubts=doubts, lessons=lessons)
         if all(i.category == "quality" for i in found):
             # Drawn with the other complaints still open too, so one fix round hears them all: a live build spent
@@ -456,36 +613,38 @@ def _run(
             if safety_refused(attempt):
                 yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
                 return
+            put_right(attempt)
             yield Event("review", _review_event(attempt, talk_language))
 
         if attempt.ok:
             chosen = attempt
+            if any(harm(chosen)):  # an earlier version that harms nothing is the better one
+                safe = [a for a in attempts if a is not chosen and a.review is not None and not a.rejected and not any(harm(a))]
+                chosen = min(safe, key=_Attempt.score, default=chosen)
         elif rounds < MAX_FIX_ROUNDS:
             issues = attempt.check_issues or attempt.review.issues or [_vague_fail()]
             if not (changes_only or fix_changes_only):  # lessons are for a whole rewrite: code already put them right
                 issues = [*issues, *(i for i in attempt.lessons if i not in issues)]
+            log.info("pipeline.round_needed round=%d why=%s", rounds + 1,
+                     ",".join(sorted(f"{i.category}:{i.path or 'site'}" for i in issues))[:300])
             base, rounds, repaired = attempt.files, rounds + 1, attempt  # with the colours the drawn check fixed
             continue
         else:
+            # Only two things stop a site now: what AgenTack would refuse, and safety. Whatever else is left, the best
+            # version is published: nobody waits and gets nothing over a complaint about looks or wording. (A change that
+            # would harm a live site is stopped below.)
             log.info("pipeline.cap_reached attempts=%d", len(attempts))
-            chosen = None
-            for candidate in sorted(
-                (a for a in attempts if not a.rejected), key=lambda a: (*a.score(), -attempts.index(a))
-            ):
-                if not candidate.drawn:
-                    candidate.check_issues = candidate.check_issues + [
-                        i for i in drawn_issues(candidate) if i not in candidate.check_issues
-                    ]
-                if not candidate.broken:
-                    chosen = candidate
-                    break
+            open_ones = [a for a in attempts if not a.rejected]
+            for a in open_ones:
+                if not a.drawn:
+                    a.check_issues = a.check_issues + [i for i in drawn_issues(a) if i not in a.check_issues]
+            open_ones.sort(key=lambda a: (any(harm(a)), *a.score(), -attempts.index(a)))
+            chosen = next((a for a in open_ones if not checks.upload_problems(a.files, limits)), None)
             if chosen is None:
-                # Never publish a site that would be drawn broken (icons covering the screen, no styles).
-                log.warning("pipeline.broken_layout attempts=%d", len(attempts))
-                best = min((a for a in attempts if not a.rejected), key=lambda a: (*a.score(), -attempts.index(a)))
-                left = [i for i in best.check_issues if i.category == quality.BROKEN]
-                yield Event("failed", {"code": "broken_layout", "problems": clip_list(map(_issue_text, left), 160, 5)})
+                yield _against_the_rules(next(p for a in open_ones for p in checks.upload_problems(a.files, limits)), limits)
                 return
+            if chosen.check_issues:
+                log.warning("pipeline.published_with n=%d broken=%d", len(chosen.check_issues), chosen.broken)
             if chosen.review is None:
                 # Never publish anything the Reviewer has not seen (safety gate).
                 yield Event("reviewing")
@@ -493,6 +652,7 @@ def _run(
                 if safety_refused(chosen):
                     yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
                     return
+                put_right(chosen)
                 yield Event("review", _review_event(chosen, talk_language))
 
         left_out = False
@@ -523,6 +683,45 @@ def _run(
                 log.info("pipeline.thin_pages_left_out pages=%s", ",".join(thin))
                 chosen.files = trimmed
                 removed_pages += thin
+        if ours:
+            # Whatever a round or a review brought back: no promise the owner never made is published.
+            was = chosen.files
+            chosen.files, cut = wording.strip_claims(chosen.files, known, headings=True)
+            chosen.files = [f.model_copy(update={"content": wording.arranged_once(f.content)})
+                            if f.encoding == "utf8" and checks.extension(f.path) == "html" and before.get(f.path) != f.content else f
+                            for f in chosen.files]
+            chosen.files = whole(chosen.files, was)
+            if not follow_up:
+                chosen.files = wording.true_headlines(chosen.files, given)
+            still = quality.unprovided_claims(chosen.files, given, before)
+            if cut or still:
+                log.info("pipeline.claims_cut texts=%d left=%d", cut, len(still))
+        # The files exactly as they are about to be sent: colours, trimmed lists and dropped pages came after the checks.
+        final = checks.check_site(chosen.files, limits, allowed_urls)
+        if ours and final:
+            chosen.files = whole(code_fixes(chosen.files, final), chosen.files)
+        refused = checks.upload_problems(chosen.files, limits)
+        fresh = [i for i in checks.check_site(chosen.files, limits, allowed_urls) if i not in chosen.check_issues]
+        if refused or fresh:
+            log.warning("pipeline.final_check refused=%d new=%d notes=%s", len(refused), len(fresh),
+                        " | ".join(_issue_text(i)[:300] for i in (refused or fresh)[:8]))
+        if refused:
+            if rounds < MAX_FIX_ROUNDS:
+                chosen.rejected = True
+                issues = [*refused, *(i for i in fresh if i not in refused)]
+                base, rounds, repaired = chosen.files, rounds + 1, chosen
+                continue
+            yield _against_the_rules(refused[0], limits)
+            return
+        gone, faults = harm(chosen)
+        if gone or faults:
+            log.warning("pipeline.live_site_kept lost=%s faults=%d notes=%s", ",".join(k for k, _ in gone) or "-", len(faults),
+                        " | ".join(_issue_text(i)[:200] for i in faults[:3]))
+            yield Event("refused", {"reason": clip(keep.reason(gone, faults, talk_language), 300)})
+            return
+        lost = facts.missing(owner, chosen.files)
+        if lost:
+            log.warning("pipeline.facts_missing count=%d kinds=%s", len(lost), ",".join(sorted(f.kind for f in lost)))
         try:
             with _timed("publishing"):
                 if follow_up:
@@ -531,7 +730,7 @@ def _run(
                     try:
                         result = agentack.create_site(chosen.files, name=name)
                     except AgenTackError as exc:
-                        if exc.status not in _NAME_REFUSED_STATUSES or exc.code == "site_limit_reached":
+                        if exc.status not in _NAME_REFUSED_STATUSES or exc.about_the_account:
                             raise
                         # Maybe the name, maybe the files: try once without the name, then never again.
                         log.info("pipeline.name_refused code=%s", exc.code)
@@ -540,8 +739,9 @@ def _run(
                 else:
                     result = agentack.create_site(chosen.files)
         except AgenTackError as exc:
-            if exc.status == 422 and exc.code not in _UNFIXABLE_422 and rounds < MAX_FIX_ROUNDS:
-                log.warning("pipeline.publish_rejected code=%s", exc.code)
+            if exc.status == 422 and exc.code not in _UNFIXABLE_422 and not exc.about_the_account and rounds < MAX_FIX_ROUNDS:
+                log.warning("pipeline.publish_rejected code=%s rule=%s reason=%s", clip(exc.code, 64), clip(exc.reason, 40) or "-",
+                            clip(exc.message, 500))
                 chosen.rejected = True
                 issues = [Issue(category="agentack", detail=f"Upload rejected ({exc.code}): {exc.message}")]
                 base, rounds, repaired = chosen.files, rounds + 1, chosen
@@ -550,18 +750,27 @@ def _run(
 
         # The closing message is in the person's language, which may differ from the site's.
         talk = plan.request_language or plan.language
-        add = details.line(details.missing(plan.useful_details, chosen.files, given, products=no_products), talk) if ours else ""
+        short = details.still_needed(lacks, chosen.files) if ours else []
+        told, ready = details.needed_line(short, talk)
+        also = details.missing(plan.useful_details, chosen.files, given, products=no_products) if ours else []
+        if short:  # what the site can't do without comes first, in full; two more at most
+            also = [k for k in also if k not in short][:2]
+        add = details.line(also, talk)
         if left_out:
             add = " ".join(filter(None, [structure.ask_for_work(talk), add]))
         unshown = sum(1 for f in chosen.files if f.path in off)  # never dropped: kept in the files, named here
         add = " ".join(filter(None, [details.picture_line(unshown, talk), add]))
         add = " ".join(filter(None, [details.left_out_line(left_out_count, over_limit, talk, unchecked), add]))
         built = chosen.built
+        add = " ".join(filter(None, [told, details.no_form_line(talk) if form_left_out else "", add]))
+        # What the owner gave and the site doesn't show comes before everything else, with a message that adds it.
+        absent, adders = details.not_shown([f.said for f in lost], talk)
+        add, ready = " ".join(filter(None, [absent, add])), [*adders, *ready]
         if removed_pages:
             titles = [p.title for p in plan.pages if p.path in removed_pages]
             built = built.model_copy(update={"summary": pages.without_pages(built.summary, titles)})
         yield Event("summary", summary_event(
-            built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add,
+            built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add, ready=ready,
         ))
         yield Event("preview", {"url": result.url, "round": chosen.round})
         yield Event(
@@ -625,6 +834,11 @@ def shop_queries(plan: MasterPlan, said: str, skipped: bool) -> list[str]:
     return queries[:stock_photos.MAX_STOCK]
 
 
+# For the Builder (and the Reviewer), when the person gave no way to do what the site asks of its visitors.
+_NO_CONTACT = ("Missing: any contact. No sentence, heading or button may ask visitors to reply, ask, call, message, book, "
+               "order or RSVP, nor name a host to ask: they have no way to. Leave that part out.")
+_NO_ADDRESS = "Missing: the address. Don't promise it or say to ask for it; name the place only as the person did."
+_NOT_GIVEN = {("contact",): _NO_CONTACT, ("address",): _NO_ADDRESS, ("contact", "address"): f"{_NO_CONTACT} {_NO_ADDRESS}"}
 _ABOUT_PAGE = re.compile(r"(?:^|/)about(?:[-_]us)?\.html?$", re.IGNORECASE)
 
 
@@ -672,6 +886,14 @@ def _plan_event(plan: MasterPlan) -> dict:
     return {"summary": clip(plan.summary or plan.site_name, 300), "pages": pages, "style": clip(style, 100)}
 
 
+def _against_the_rules(issue: Issue, limits: checks.Limits) -> Event:
+    """The last check before publishing found what AgenTack would refuse, and no fix round is left. A guest or Free
+    account gets the code AgenTack's own refusal has."""
+    reason = clip(_issue_text(issue), 500)
+    log.warning("pipeline.not_sent reason=%s", reason)
+    return Event("failed", {"code": "trial_limit" if limits.trial_rules else "upload_rules", "reason": reason})
+
+
 def _issue_text(issue: Issue) -> str:
     return f"{issue.path}: {issue.detail}" if issue.path else issue.detail
 
@@ -696,18 +918,46 @@ OWN_PHOTOS = {
 }
 
 
+# A summary that tells what a fix round changed ("Two fixes applied: ...", "Fixed: ...") instead of what the site has.
+_FIX_REPORT = re.compile(r"^\W*(?:(?:\w+|the) )?(?:fix(?:es|ed)?|issues?|corrections?|corrected|updated|removed)\b", re.I)
+_ABOUT_CONTACT = re.compile(r"contact|kontakt|contat|iletişim|rsvp|\breply\b|\bphone\b|e-?mail|whatsapp|\bbook(?:ings?)?\b|կապ|պատասխան|تواصل|للرد|تماس|پاسخ|контакт|связ|ответ", re.I)
+
+
+def whole_sentences(text: str, room: int) -> str:
+    """`text` cut to `room` after a whole sentence; inside one only when even the first is longer."""
+    if len(text) <= room:
+        return text
+    kept = ""
+    for sentence in re.findall(r".+?(?:[.!?؟։۔。]+(?=\s|$)|$)\s*", text, re.S):
+        if len((kept + sentence).rstrip()) > room:
+            break
+        kept += sentence
+    return kept.rstrip() or clip(text, room)
+
+
 def summary_event(
     built: SiteFiles, plan: MasterPlan, files: list[SiteFile], *, ask_photos: bool = False, add: str = "",
+    ready: list[dict] | None = None,
 ) -> dict:
     """The honest summary: the Builder's words and made_up list, cut to the contract's limits. `add` (the
-    details still missing, agent/details.py) ends the text and is never cut off."""
+    details still missing, agent/details.py) ends the text and is never cut off. `ready`: our own follow-ups for what the
+    site can't do without, shown first."""
     made_up = []
     for m in built.made_up:
         what, value = clip(m.what, 60), clip(m.value, 200)
         if what and value and not technical(f"{what} {value}"):
             made_up.append({"what": what, "value": value})
     made_up = made_up[:30]
-    text = clip(plain_words(built.summary), 400)
+    ready = ready or []
+    no_contact = any(_ABOUT_CONTACT.search(r["label"]) for r in ready)
+    summary = plain_words(built.summary)
+    if _FIX_REPORT.search(summary) or no_contact and (dead_ends.asks(summary) or _ABOUT_CONTACT.search(summary)):
+        # What a fix round changed, or a booking page that was taken out: not what the site is.
+        summary = "" if no_contact and (dead_ends.asks(plan.summary) or _ABOUT_CONTACT.search(plan.summary)) else plan.summary
+    room = 399 - len(clip(add, 360)) if add else 400
+    text = whole_sentences(summary, room)
+    if text.endswith("…") and 0 < len(plan.summary) <= room and not (no_contact and _ABOUT_CONTACT.search(plan.summary)):
+        text = plan.summary  # one short sentence that ends beats a long one that doesn't
     if not text:
         pages = [f.path for f in files if f.path.endswith(".html")]
         text = clip(f"{plan.site_name or 'Your site'}: {len(pages)} page{'s' if len(pages) != 1 else ''}.", 400)
@@ -715,10 +965,12 @@ def summary_event(
             text = clip(text + " Some details are made up; replace them with real ones.", 400)
     if add:
         add = clip(add, 360)
-        text = f"{clip(text, 399 - len(add))} {add}"
+        text = f"{whole_sentences(text, 399 - len(add))} {add}"
     suggestions = []
     for s in built.suggestions:
         label, message = clip(s.label, 40), clip(s.message, 200)
+        if no_contact and _ABOUT_CONTACT.search(label):
+            continue  # ours asks for the same
         if label and message and not technical(f"{label} {message}"):
             suggestions.append({"label": label, "message": message})
     if made_up and not suggestions:
@@ -729,6 +981,7 @@ def summary_event(
     if ask_photos and OWN_PHOTOS["label"] not in {s["label"] for s in suggestions}:
         # Real photos make the biggest difference: ask for them right after the most useful follow-up.
         suggestions.insert(min(1, len(suggestions)), dict(OWN_PHOTOS))
+    suggestions = [*ready, *suggestions]
     return {"text": text, "made_up": made_up, "suggestions": suggestions[:3]}
 
 

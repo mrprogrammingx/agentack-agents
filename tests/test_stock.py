@@ -6,12 +6,12 @@ import io
 import httpx
 from PIL import Image
 
-from agent.checks import ACCOUNT_LIMITS, TRIAL_LIMITS, file_bytes
+from agent.checks import ACCOUNT_LIMITS, file_bytes
 from agent.pipeline import Models, run_pipeline
 from agent.schemas import MasterPlan, Review, SiteFiles
 from agent.config import Settings
 from agent.stock import Pexels, Pixabay, from_settings
-from tests.fakes import FakeAgenTack, FakeLLM, plan, review, site
+from tests.fakes import TRIAL_LIMITS, FakeAgenTack, FakeLLM, plan, review, site
 
 
 def jpeg(size=(1200, 800), color=(180, 120, 60)) -> bytes:
@@ -147,7 +147,7 @@ def test_the_same_picture_at_two_addresses_is_used_once():
 # ---- does the photo fit the business? ------------------------------------------------------------
 
 from agent.schemas import PhotoFit  # noqa: E402
-from agent.stock import photo_checker  # noqa: E402
+from agent.stock import NOT_FIRST, photo_checker  # noqa: E402
 
 
 def two_hits(q):
@@ -187,11 +187,12 @@ def test_the_checker_asks_one_question_with_the_photo_and_reads_the_answer():
         assert max(small.size) <= 512
 
 
-def test_an_erroring_model_is_asked_once_and_all_photos_are_kept(caplog):
+def test_after_an_error_only_photos_whose_tags_name_the_search_are_kept_and_never_first(caplog):
     llm = FakeLLM([(PhotoFit, RuntimeError("boom"))])
     check = photo_checker(llm, "r", "a bakery")
     found = pexels().photos(["bread", "rolls", "cakes"], ACCOUNT_LIMITS, fits=check)
-    assert len(found) == 3 and len(llm.calls) == 1
+    assert [f.path for f, _ in found] == ["images/stock-rolls.webp", "images/stock-cakes.webp"] and len(llm.calls) == 1
+    assert all(n.role.endswith(NOT_FIRST) for _, n in found)  # the first screen is drawn instead
     assert caplog.text.count("stock.fit_error") == 1 and caplog.text.count("stock.fit_off") == 1
 
 
@@ -202,13 +203,13 @@ def test_a_real_no_still_skips_to_the_next_candidate():
     assert [n.role for _, n in found] == ["stock photo of dentist 2"] and len(llm.calls) == 2
 
 
-def test_at_most_twelve_checks_per_build_then_photos_count_as_fitting():
+def test_at_most_twelve_checks_per_build_then_nobody_looks():
     from agent.stock import MAX_FIT_CHECKS
 
     assert MAX_FIT_CHECKS == 12  # a live shop with four kinds needed nine; the ninth photo went unlooked at
     llm = FakeLLM([(PhotoFit, {"fits": False})] * 12)
     check = photo_checker(llm, "r", "a dentist")
-    assert [check(jpeg(), "q") for _ in range(14)] == [False] * 12 + [True] * 2
+    assert [check(jpeg(), "q") for _ in range(14)] == [False] * 12 + [None] * 2
     assert len(llm.calls) == 12
 
 

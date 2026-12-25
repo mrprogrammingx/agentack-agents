@@ -10,11 +10,11 @@ from dataclasses import replace
 import pytest
 from PIL import ExifTags, Image
 
-from agent.checks import ACCOUNT_LIMITS, TRIAL_LIMITS, file_bytes
+from agent.checks import ACCOUNT_LIMITS, file_bytes
 from agent.images import ImageError, prepare_images, sniff
 from agent.schemas import MasterPlan, Review, SiteFile, SiteFiles
 from agent.service import MAX_BODY_BYTES
-from tests.fakes import TEST_KEY, guest_site, plan, review
+from tests.fakes import TEST_KEY, TRIAL_LIMITS, guest_site, plan, review
 from tests.test_service import AUTH, Env, error_code, parse_sse, types
 
 
@@ -126,7 +126,7 @@ def test_exif_and_gps_are_removed_and_the_image_is_turned_upright():
 
 def test_resized_under_the_trial_limit():
     [(f, note)] = prepared(noisy_jpeg((3000, 2000)), limits=TRIAL_LIMITS)
-    assert file_bytes(f) <= TRIAL_LIMITS.max_image_bytes == 512_000
+    assert file_bytes(f) <= TRIAL_LIMITS.max_image_bytes == 512 * 1024
     assert max(note.width, note.height) <= 1600
     assert note.bytes == file_bytes(f)
 
@@ -136,7 +136,7 @@ def test_three_images_share_the_trial_budget():
         [image_payload(f"p{i}.jpg", "photo", noisy_jpeg((1600, 1200), seed=i)) for i in range(3)], TRIAL_LIMITS
     )
     sizes = [file_bytes(f) for f, _ in out]
-    assert all(size <= 512_000 for size in sizes)
+    assert all(size <= TRIAL_LIMITS.max_image_bytes for size in sizes)
     assert sum(sizes) <= TRIAL_LIMITS.max_images_bytes
     assert [f.path for f, _ in out] == ["images/p0.webp", "images/p1.webp", "images/p2.webp"]
 
@@ -175,7 +175,7 @@ def test_safe_unique_names():
 
 
 def test_a_full_site_has_no_room_for_more():
-    big = SiteFile(path="images/old.webp", content=base64.b64encode(b"x" * 1_495_000).decode(), encoding="base64")
+    big = SiteFile(path="images/old.webp", content=base64.b64encode(b"x" * (TRIAL_LIMITS.max_images_bytes - 5_000)).decode(), encoding="base64")
     with pytest.raises(ImageError) as exc:
         prepared(png_bytes(), limits=TRIAL_LIMITS, existing=[big])
     assert exc.value.code == "image_too_large"
@@ -257,7 +257,7 @@ def test_a_trial_site_with_an_image_fits_the_guest_rules(tmp_path):
     assert types(events)[-1] == "published"
     image = next(f for f in env.agentack.sites["site_1"]["files"] if f["path"] == "images/shop.webp")
     assert len(base64.b64decode(image["content"])) <= 512_000
-    assert "This is a guest site: no JavaScript" in env.llm.calls[1].prompt
+    assert "This is a guest or Free site" in env.llm.calls[1].prompt
 
 
 @pytest.mark.parametrize(

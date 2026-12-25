@@ -271,15 +271,13 @@ def test_a_site_drawn_broken_goes_back_to_the_builder_and_is_fixed():
     assert [e.data["problems"] for e in events if e.type == "checks"][0] == ["Fixing a few details…"]
 
 
-def test_a_site_still_broken_after_the_last_round_is_not_published():
+def test_a_site_still_broken_after_the_last_round_is_published_all_the_same():
     draw = Draw(HUGE)
-    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()), (SiteFiles, site())])
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()), (SiteFiles, site()), (Review, review())])
     agentack = FakeAgenTack()
     events = run(llm, agentack, draw=draw)
-    assert events[-1].type == "failed" and events[-1].data == {
-        "code": "broken_layout", "problems": ["index.html: an icon is drawn 1264×1264 px at desktop size"]}
-    assert agentack.writes == []
-    assert llm.schemas == ["MasterPlan", "SiteFiles", "SiteFiles", "SiteFiles"]  # never reviewed or published
+    assert events[-1].type == "published" and agentack.writes
+    assert llm.schemas == ["MasterPlan", "SiteFiles", "SiteFiles", "SiteFiles", "Review"]  # never without the safety look
 
 
 def test_at_the_cap_an_undrawn_attempt_is_drawn_and_published_if_it_is_fine():
@@ -298,15 +296,14 @@ def test_at_the_cap_an_undrawn_attempt_is_drawn_and_published_if_it_is_fine():
     assert len(draw.calls) == 3
 
 
-def test_a_browser_that_cannot_draw_fails_the_build_and_publishes_nothing():
+def test_a_browser_that_cannot_draw_does_not_stop_publishing():
     def broken_browser(files, pages):
         raise render.RenderError("no chromium")
 
     agentack = FakeAgenTack()
-    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site())])
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (Review, review())])
     events = run(llm, agentack, draw=broken_browser)
-    assert events[-1].data == {"code": "render_unavailable"}
-    assert agentack.writes == []
+    assert events[-1].type == "published" and agentack.writes
 
 
 def test_the_published_pages_of_a_new_site_link_base_css():

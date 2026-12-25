@@ -7,7 +7,7 @@ from agent.agents.builder import today_line
 from agent.images import ImageNote
 from agent.quality import check_quality, logo_paths
 from agent.schemas import SiteFile
-from tests.fakes import FONTS
+from tests.fakes import FONTS, FREE_LIMITS, TRIAL_LIMITS
 
 TODAY = date(2026, 12, 5)
 
@@ -82,17 +82,18 @@ def test_font_hosts_may_load_but_nothing_else():
 
 def test_new_file_types():
     for ext in ("woff2", "woff", "ttf", "otf", "gif", "avif"):
-        assert checks.path_problem(f"a.{ext}", checks.TRIAL_LIMITS.extensions) is None
+        assert checks.path_problem(f"a.{ext}", TRIAL_LIMITS.extensions) is None
         assert checks.path_problem(f"a.{ext}", checks.ACCOUNT_LIMITS.extensions) is None
     for ext in ("mp4", "webm"):
-        assert checks.path_problem(f"a.{ext}", checks.limits_for("standard").extensions) is None
-        assert checks.path_problem(f"a.{ext}", checks.limits_for("kept").extensions) is not None
-        assert checks.path_problem(f"a.{ext}", checks.limits_for("trial").extensions) is not None
-    assert "js" not in checks.TRIAL_LIMITS.extensions and checks.TRIAL_LIMITS.trial_rules
+        assert checks.path_problem(f"a.{ext}", checks.PAID_LIMITS.extensions) is None
+        assert checks.path_problem(f"a.{ext}", FREE_LIMITS.extensions) is not None
+        assert checks.path_problem(f"a.{ext}", TRIAL_LIMITS.extensions) is not None
+    assert "js" not in TRIAL_LIMITS.extensions and TRIAL_LIMITS.trial_rules
 
 
 def test_today_goes_into_the_prompt():
-    assert today_line(TODAY) == "## Today\n2026-12-05 (the current year is 2026)"
+    assert today_line(TODAY) == "## Today\n2026-12-05, a Saturday (the current year is 2026). The site is read on " \
+        "other days too: count from this date and write a real one, never \"tonight\" or \"tomorrow\"."
 
 
 def facts(body: str, request: str):

@@ -205,20 +205,26 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
 
 def fit_words(files: list[SiteFile], measured: list[tuple[str, str, dict]]) -> list[SiteFile]:
     """`files` with a smaller font, in styles.css, for each text holding a word broken across lines, so the
-    whole word fits (phones and wider screens apart). `files` itself if there is nothing to do."""
+    whole word fits (phones and wider screens apart), and one column for a list the page set in two that leaves an
+    item alone beside an empty space. `files` itself if there is nothing to do."""
     rules: dict[tuple[str, str, str], int] = {}
     for page, size, data in measured:
         for w in data.get("words", []):
             if w["fit"] >= MIN_FIT and not w["selector"].startswith("@") and "data-ac" not in w["selector"]:
                 key = (page, size, w["selector"])
                 rules[key] = min(w["fit"], rules.get(key, w["fit"]))
-    if not rules:
+    columns = sorted({(size, g["selector"]) for _page, size, data in measured for g in data.get("orphans", [])
+                      if g.get("own") and g.get("across") == 2 and not g["selector"].startswith("@") and "data-ac" not in g["selector"]})
+    if not rules and not columns:
         return files
     lines = []
     for (page, size, selector), px in sorted(rules.items()):
         media = "max-width: 640px" if size == "phone" else "min-width: 641px"
         up = "body " if selector.startswith("#") else "html body "
         lines.append(f"@media ({media}) {{ {up}{selector} {{ font-size: {px}px !important; }} }}")
+    for size, selector in columns:
+        media = "max-width: 640px" if size == "phone" else "min-width: 641px"
+        lines.append(f"@media ({media}) {{ html body {selector} {{ grid-template-columns: minmax(0, 1fr) !important; }} }}")
     block = f"{FIT_START}\n" + "\n".join(lines) + f"\n{FIT_END}\n"
     if not any(f.path == contrast_fix.STYLES for f in files):
         return files
@@ -1327,8 +1333,10 @@ _MEASURE = """
     if (!rows || !shown(g) || g.closest('nav, footer, header')) continue;
     const kids = [...g.children].filter((k) => shown(k) && !['absolute', 'fixed'].includes(getComputedStyle(k).position)
       && k.getBoundingClientRect().height > 0);
-    const list = g.matches('.grid, .products, .tiles, .steps, .rows, .work') || kids.every((k) => k.classList.contains('card'));
-    if (kids.length < 2 || !list) continue;
+    const list = g.matches('.grid, .products, .tiles, .steps, .rows, .work, .menu, .feature-list, .tick-list') || kids.every((k) => k.classList.contains('card'));
+    // A list the page lays out in columns of its own (never a row of chips or links, which is a flex row).
+    const own = !list && /grid/.test(s.display) && g.matches('ul, ol, dl') && kids.every((k) => k.textContent.trim().length > 12 && !k.querySelector('img'));
+    if (kids.length < 2 || !(list || own)) continue;
     const boxes = kids.map((k) => k.getBoundingClientRect());
     const first = Math.min(...boxes.map((b) => b.top));
     const sideBySide = boxes.filter((b) => Math.abs(b.top - first) < 8).length > 1;
@@ -1354,7 +1362,8 @@ _MEASURE = """
     if (boxes.some((b) => b !== inLast[0] && b.top < last - 8 && b.bottom >= inLast[0].bottom - 8)) continue;
     const lone = kids[boxes.indexOf(inLast[0])];
     if (inLast[0].width < 0.8 * g.getBoundingClientRect().width) {
-      out.orphans.push({ where: label(g), n: kids.length });
+      const across = boxes.filter((b) => Math.abs(b.top - first) < 8).length;
+      out.orphans.push({ where: label(g), n: kids.length, across, own, selector: own ? path(g) : '' });
     } else if (!pictured(lone) && kids.filter((k) => k !== lone).every(pictured)) {
       out.orphans.push({ where: label(g), n: kids.length, mixed: true });
     }

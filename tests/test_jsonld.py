@@ -5,6 +5,7 @@ import json
 import re
 
 from agent import checks, jsonld, quality
+from tests.fakes import TRIAL_LIMITS
 from tests.site_helpers import TODAY, get, run, site
 
 PIN = '<li><span class="icon" data-icon="map-pin"></span><span>12 Valiasr Street, Tehran</span></li>'
@@ -123,7 +124,7 @@ def test_a_page_with_its_own_json_ld_is_left_alone():
 
 def test_guest_sites_and_sites_without_base_css_get_none():
     out, _ = run(site(body(PIN)), name="Sepid Dental", allow_svg=False, allow_scripts=False)
-    assert block(out) is None and checks.check_site(out, checks.TRIAL_LIMITS) == []
+    assert block(out) is None and checks.check_site(out, TRIAL_LIMITS) == []
     assert "<script" not in get(out, "index.html").content
     out, _ = run([f for f in site(body(PIN)) if f.path != "base.css"], name="Sepid Dental")
     assert block(out) is None
@@ -184,4 +185,4 @@ def test_ld_json_is_checked_as_json_not_as_a_script():
 
 def test_guest_rules_still_forbid_every_script_including_ld_json():
     ok = page_with('<script type="application/ld+json">{"@type":"LocalBusiness"}</script>')
-    assert any("<script>" in i.detail for i in checks.check_site(run(ok, name="Sepid Dental", allow_scripts=False)[0], checks.TRIAL_LIMITS))
+    assert any("<script>" in i.detail for i in checks.check_site(run(ok, name="Sepid Dental", allow_scripts=False)[0], TRIAL_LIMITS))
