@@ -51,6 +51,7 @@ import base64
 import re
 import unicodedata
 from datetime import date
+from html import escape
 from urllib.parse import quote_plus, urlparse
 
 from agent import action_bar, claims_fix, dead_css, dead_ends, finish, i18n, jsonld, quality, rtl_fix, share, structure, wording
@@ -60,6 +61,7 @@ from agent.design.fonts import covers, script_for
 from agent.design.icons import svg as icon_svg
 from agent.images import too_dark
 from agent.quality import _LOGO_WORD, BASE_CSS, find_brand, home_href
+from agent.questions import gives_contact
 from agent.schemas import SiteFile
 from agent.stock import goods
 
@@ -86,11 +88,22 @@ _FONT_LINK_TAG = re.compile(r"<link\b[^>]*https://(?:%s)/[^>]*>" % "|".join(map(
 _HAS_FONT_LINK = re.compile(r"<link\b[^>]*https://(?:%s)/" % "|".join(map(re.escape, FONT_HOSTS)), re.I)
 
 
+# Notes the pipeline reads: the finished pages needed a contact nobody gave, so the owner is asked for it.
+NOTES_OUT = "took out notes to visitors about what is missing"
+REQUESTS_OUT = "took out requests visitors have no way to answer"
+
+
+def reachable(said: str) -> bool:
+    """The person's words hold a contact, or a link of their own (a booking page, a profile)."""
+    return gives_contact(said) or bool(re.search(r"https?://|\bwww\.|\binstagram\b|\bfacebook\b|\btelegram\b|\bwhatsapp\b", said, re.I))
+
+
 def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
     whatsapp_green: bool = False, heavy: set[str] | None = None, given: str = "", off: set[str] | None = None,
     said: str | None = None, not_first: set[str] = frozenset(), no_contact: bool = False, headline: str = "",
+    alts: dict[str, str] | None = None,
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log). `heavy`: the pictures that are mostly
     text (quality.heavy_images; found here when not given). `given`: the person's own words, for the number a
@@ -99,7 +112,8 @@ def autofix(
     request and every answer, which a shop's tiles must name their kinds from (carry_block); None (a follow-up)
     leaves the tiles alone. `not_first`: stock photos that never open a page (stock.NOT_FIRST). `no_contact`:
     a new site that needs a contact the person didn't give (dead_ends.close). `headline`: the plan's, for a new
-    site's first screen that opens with nothing but the name (wording.set_headline)."""
+    site's first screen that opens with nothing but the name (wording.set_headline). `alts`: what each stock photo
+    really shows (stock.photo_checker), its alt text wherever it stands."""
     year = (today or date.today()).year
     notes: list[str] = []
     removed = {
@@ -114,10 +128,17 @@ def autofix(
         if plain != kept:
             notes.append("left out scripts the account's sites may not have")
             kept = plain
-    if no_contact and said is not None:
-        closed = dead_ends.close(kept, said)
+    if any(f.path == BASE_CSS for f in kept):
+        told = dead_ends.without_notes(kept, f"{given}\n{said}" if said is not None else None)
+        if told != kept:
+            notes.append(NOTES_OUT)
+            kept = told
+    # Nobody planned for a contact and there is none: people can walk in, and still can't "get in touch".
+    walk_in = not no_contact and said is not None and not reachable(f"{given}\n{said}")
+    if (no_contact or walk_in) and said is not None:
+        closed = dead_ends.close(kept, said, walk_in)
         if closed != kept:
-            notes.append("took out requests visitors have no way to answer")
+            notes.append(REQUESTS_OUT)
             kept = closed
     if headline and said is not None:
         opened = wording.set_headline(kept, headline, site_name, said)
@@ -152,6 +173,10 @@ def autofix(
             html = _JOINED_BREAK.sub(r"\1 \2", html)
             if html != before:
                 notes.append("kept the words apart where a wide line break is hidden")
+            before = html
+            html = even_headline(html) if said is not None else html
+            if html != before:
+                notes.append("left the headline's lines to the screen's width")
             before = html
             html = drop_empty_boxes(html)
             if html != before:
@@ -310,6 +335,9 @@ def autofix(
             out, gridded = carry_grid(out, heavy | (off or set()), language)
             if gridded:
                 notes.append("filled the shop's photo grid")
+        out, apart = first_photo_once(out, heavy | (off or set()))
+        if apart:
+            notes.append("kept the first screen's photo off the other services")
         out, once = one_picture_each(out, heavy | (off or set()))
         if once:
             notes.append("showed each picture once per page")
@@ -317,6 +345,10 @@ def autofix(
             out, filled = fill_tiles(out, heavy | (off or set()))
             if filled:
                 notes.append("gave the shop's tiles their photos, those without one last")
+        described = true_alts(out, alts or {})
+        if described != out:
+            notes.append("described the stock photos as they are")
+            out = described
         if style:
             site_css = "\n".join(f.content for f in out if f.encoding == "utf8" and extension(f.path) == "css" and f.path != BASE_CSS)
             freed = [f.model_copy(update={"content": free_captions(f.content, site_css)})
@@ -1224,13 +1256,15 @@ def fill_tiles(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[li
     "Ceramics" and pottery under "Candles"), or one the page shows elsewhere (the first screen), which then takes the
     tile's own wrong photo or an unused one. A photo that matches no tile stays where it is; one of another tile's
     goods goes. The tiles left without one go last, so the largest (the first) has a photo."""
-    stock = {s.path: s for s in _stock(files, set(unfit))}
-    names = {p: _stems(p.rsplit("/", 1)[-1].removeprefix("stock-")) for p in stock}
+    everything, first = {s.path: s for s in _stock(files, set(unfit))}, first_photo(files)
+    names = {p: _stems(p.rsplit("/", 1)[-1].removeprefix("stock-")) for p in everything}
     out, changed = [], False
     for f in files:
         if f.encoding != "utf8" or extension(f.path) != "html":
             out.append(f)
             continue
+        # On another page the first screen's photo is no service's own (first_photo_once).
+        stock = everything if f.path == "index.html" else {p: s for p, s in everything.items() if p != first}
         html = f.content
         root = structure.tree(html)
         shown = [resolve(f.path, structure._src(n)) for n in structure.page_pictures(html, root)]
@@ -1406,6 +1440,25 @@ _LEADS_OUT = re.compile(r"\s*(?:https?:|//|tel:|mailto:)", re.I)
 _BOX_TAGS = ("div", "figure", "span", "li", "a", "picture")
 
 
+_BREAK = re.compile(r"\s*<br\b[^>]*>\s*", re.I)
+_LINE = 16  # characters that surely fit on one line of a first screen's headline (h1 is 13 to 18 "0"s wide)
+
+
+def even_headline(html: str) -> str:
+    """The first screen's headline without a line break that makes its lines uneven: one after or before a single word, or
+    with a part too long for its line, which breaks again and leaves a word alone ("Bouquets cut / fresh / and plants
+    for / your home"). The browser then balances the lines (text-wrap in base.css)."""
+    hero = next((n for n in structure.tree(html).walk() if "hero" in n.classes), None)
+    head = hero.find("h1") if hero is not None else None
+    if head is None or not _BREAK.search(html[head.inner:head.close]):
+        return html
+    inner = html[head.inner:head.close]
+    parts = [re.sub(r"<[^>]+>", "", p).strip() for p in _BREAK.split(inner)]
+    if all(len(p) <= _LINE for p in parts) and (len(set(len(p.split()) > 1 for p in parts)) == 1):
+        return html
+    return html[:head.inner] + _BREAK.sub(" ", inner).strip() + html[head.close:]
+
+
 def drop_empty_boxes(html: str) -> str:
     """The page without boxes whose class says "placeholder" and that hold no words, picture or drawing beyond an
     icon, nor the boxes around them left with nothing. A gallery's only photo left takes the whole row."""
@@ -1482,12 +1535,66 @@ def _show(tag: str, f: SiteFile, page: str) -> str:
     return tag
 
 
+def first_photo(files: list[SiteFile]) -> str:
+    """The stock photo of the home page's first screen, or ""."""
+    home = next((f.content for f in files if f.path == "index.html" and f.encoding == "utf8"), "")
+    hero = next((n for n in structure.tree(home).walk() if "hero" in n.classes), None)
+    shown = [resolve("index.html", structure._src(n)) or "" for n in hero.walk() if n.tag == "img"] if hero is not None else []
+    return next((p for p in shown if p.startswith("images/stock-")), "")
+
+
+def _drop_picture(html: str, img: structure.Node) -> list[tuple[int, int, str]]:
+    """The edits that take a picture out with the box it leaves empty; a .split left with one column is a plain block."""
+    box = img
+    while box.parent is not None and box.parent.tag in ("div", "figure", "picture", "a") \
+            and not structure.text_of(html, box.parent) and len(box.parent.children) == 1:
+        box = box.parent
+    edits, split = [(box.start, box.end, "")], box.parent
+    if split is not None and "split" in split.classes and len([c for c in split.children if c is not box]) == 1:
+        names = [c for c in split.classes if c not in ("split", "split--reverse")]
+        edits.append((split.start, split.inner, _with_classes(html[split.start:split.inner], names)))
+    return edits
+
+
+def first_photo_once(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:
+    """The home page's first photo never stands for something else on another page (a live florist's tulips were also
+    its "Wedding flowers"): there a stock photo no page uses takes its place, or none. The About page may open with it."""
+    first = first_photo(files)
+    if not first:
+        return files, False
+    everywhere = set().union(*_used(files).values())
+    spare = [s for s in _stock(files, set(unfit)) if s.path not in everywhere]
+    out, changed = [], False
+    for f in files:
+        if f.encoding == "utf8" and extension(f.path) == "html" and f.path != "index.html" and not _ABOUT.search(f.path):
+            html, edits = f.content, []
+            for img in structure.page_pictures(html):
+                if resolve(f.path, structure._src(img)) == first:
+                    edits += [(img.start, img.inner, _show(html[img.start:img.inner], spare.pop(0), f.path))] if spare else _drop_picture(html, img)
+            if edits:
+                f, changed = f.model_copy(update={"content": structure.splice(html, edits)}), True
+        out.append(f)
+    return out, changed
+
+
+def true_alts(files: list[SiteFile], alts: dict[str, str]) -> list[SiteFile]:
+    """Each stock photo's alt text is what the photo shows, not what the page would like it to show."""
+    out = []
+    for f in files:
+        if alts and f.encoding == "utf8" and extension(f.path) == "html":
+            f = f.model_copy(update={"content": structure.splice(f.content, [
+                (n.start, n.inner, _set_attr(f.content[n.start:n.inner], "alt", escape(alts[path])))
+                for n in structure.tree(f.content).walk() if n.tag == "img" and (path := resolve(f.path, structure._src(n))) in alts])})
+        out.append(f)
+    return out
+
+
 def one_picture_each(files: list[SiteFile], unfit: set[str] = frozenset()) -> tuple[list[SiteFile], bool]:
     """Each picture at most once per page, the hero included: the first use stays, a later one shows a stock photo no
     page uses yet (else one this page doesn't), or goes, with a box left holding nothing; a .split left with one
     column becomes a plain block."""
     stock = _stock(files, set(unfit))
-    used = _used(files)
+    used, first = _used(files), first_photo(files)
     out, changed = [], False
     for f in files:
         if f.encoding != "utf8" or extension(f.path) != "html" or not structure.repeated_pictures(f.content):
@@ -1503,22 +1610,13 @@ def one_picture_each(files: list[SiteFile], unfit: set[str] = frozenset()) -> tu
                 continue
             everywhere = set().union(*used.values())
             pick = next((s for s in stock if s.path not in everywhere), None) or next(
-                (s for s in stock if s.path not in used[f.path] and s.path not in seen), None)
+                (s for s in stock if s.path not in used[f.path] and s.path not in seen and (f.path == "index.html" or s.path != first)), None)
             if pick is not None:
                 used[f.path].add(pick.path)
                 seen.add(pick.path)
                 edits.append((img.start, img.inner, _show(html[img.start:img.inner], pick, f.path)))
                 continue
-            box = img
-            while box.parent is not None and box.parent.tag in ("div", "figure", "picture", "a") \
-                    and not structure.text_of(html, box.parent) and len(box.parent.children) == 1:
-                box = box.parent
-            edits.append((box.start, box.end, ""))
-            split = box.parent
-            if split is not None and "split" in split.classes and len([c for c in split.children if c is not box]) == 1:
-                start = html[split.start:split.inner]
-                names = [c for c in split.classes if c not in ("split", "split--reverse")]
-                edits.append((split.start, split.inner, _with_classes(start, names)))
+            edits += _drop_picture(html, img)
         html = structure.splice(html, edits)
         changed = True
         out.append(f.model_copy(update={"content": html}))

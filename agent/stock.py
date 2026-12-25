@@ -226,7 +226,11 @@ class Stock:
             data, (width, height), alt = found
             first_found = first_found or i == 0
             used_alts.append(alt)
-            name = " ".join(re.split(r"\s*,\s*", alt)[:3]) if _other_goods(query, alt) else query
+            seen = getattr(fits, "seen", {}).get(hashlib.sha256(data).hexdigest(), "")
+            # Named after its search only when it shows that: "flower shop interior" was a field of tulips, and the
+            # Builder described the file's name, not the photo.
+            named = not _other_goods(query, alt) and (tags_name(query, alt) or not re.search(r"[a-z]{4,}", alt.lower()))
+            name = query if named else " ".join(re.split(r"\s*,\s*", alt)[:3])
             path, n = f"images/stock-{_safe_name(name) or i + 1}.webp", 2
             while path in taken:
                 path, n = f"images/stock-{_safe_name(name)}-{n}.webp", n + 1
@@ -236,7 +240,7 @@ class Stock:
             out.append(
                 (
                     SiteFile(path=path, content=base64.b64encode(data).decode(), encoding="base64"),
-                    ImageNote(path=path, width=width, height=height, bytes=len(data), role=role),
+                    ImageNote(path=path, width=width, height=height, bytes=len(data), role=role, alt=seen),
                 )
             )
         if out and not first_found and not shop:
@@ -308,7 +312,7 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
     """A `fits` for Stock.photos, made once per build: asks `llm` (a vision model) one yes/no question per
     photo, at most MAX_FIT_CHECKS times. A "no" on any part (subject, season, mood) skips the photo. After the first
     error (the model can't see images, a timeout, a bad answer) the check is off for the rest of the build and the
-    answer is None: nobody looked, so the caller goes by the photo's tags. `mood`: the site's tone. `categories`: the kinds of
+    answer is None: nobody looked, so the caller goes by the photo's tags. The same answer describes the photo (`fits.seen`). `mood`: the site's tone. `categories`: the kinds of
     goods a shop sells (the plan's), so a photo of other goods doesn't fit; `language`: the site's language, so a
     photo whose subject is text in another one doesn't fit."""
     system = (
@@ -359,6 +363,7 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
             ]))
             content = [{"text": question}, image_block(buffer.getvalue(), "jpeg")]
             answer = llm.chat(model, system, [{"role": "user", "content": content}], PhotoFit)
+            fits.seen[hashlib.sha256(data).hexdigest()] = " ".join(str(answer.get("alt") or "").split()).strip(" .")[:120]
             return all(answer.get(k, True) for k in ("subject", "season", "mood")) and not answer.get("others_work") \
                 and bool(answer.get("fits"))
         except Exception as exc:  # never a failed build, never a site without photos
@@ -367,6 +372,7 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
             log.warning("stock.fit_off")
             return None
 
+    fits.seen = {}  # photo -> its alt text, from the same answer
     return fits
 
 
