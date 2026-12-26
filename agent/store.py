@@ -495,6 +495,15 @@ def _lead_job(row) -> dict:
 SCHEMA_VERSION = 7
 
 
+def read_site_chats(path: Path) -> list[dict]:
+    """Id, site, address and last activity of every chat with a site, the longest unused first. Nothing they say. The
+    database is opened read-only (a Store writes to it when it opens it)."""
+    with closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=10)) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(r) for r in conn.execute(
+            "SELECT chat_id, site_id, site_url, updated_at FROM chats WHERE site_id IS NOT NULL ORDER BY updated_at, chat_id")]
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Bring an older database up to SCHEMA_VERSION. Runs before _SCHEMA, in one transaction.
 
