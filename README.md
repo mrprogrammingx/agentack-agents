@@ -371,8 +371,11 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
   OpenStreetMap has them; that is personal data when the business is one person, so keep downloads only as
   long as needed. Only the place words go to Nominatim and only category tags and the area go to Overpass;
   both get `LEADS_USER_AGENT`. The request goes to the lead finder's model on Bedrock.
-- **Retention:** chats not updated for `AGENT_CHAT_RETENTION_DAYS` (default 30) days are deleted, at startup
-  and then every hour; finished lead searches after `AGENT_LEADS_RETENTION_HOURS`.
+- **Retention:** a chat with a site is kept as long as the site is on AgenTack. At startup and then every hour the
+  service asks AgenTack's internal app which sites and accounts were deleted, and deletes a chat only after two clear
+  reports at least 12 hours apart, never many at once (`agent/deletions.py`; docs/API.md, "How long chats are kept").
+  Without an answer, or without the credits settings, they stay. Chats without a site are
+  deleted after `AGENT_CHAT_RETENTION_DAYS` (default 30) days without activity; finished lead searches after `AGENT_LEADS_RETENTION_HOURS`.
 - **Schema version 1 (Milestone 4):** opening a Milestone 3 database deletes its chats and per-key build
   counters once, and renames `key_hash` to `owner_hash` (log line `store.migrated version=1
   chats_deleted=N`). A key hash can't be turned into an account hash without the key, and those chats were
@@ -383,6 +386,9 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
   Nothing is deleted.
 - **Schema version 6 (owner's edits):** adds `owner_edits` to chats: the texts, files and deletions the owner made on
   the live site by hand (log line `store.migrated version=6`). Nothing is deleted; older code ignores the column.
+- **Schema version 7 (deleted sites):** adds the `deletion_marks` table: since when AgenTack has called a site or account
+  deleted (log line `store.migrated version=7`). Nothing is deleted; older code ignores the table, but deletes chats
+  with a site for their age again, so raise `AGENT_CHAT_RETENTION_DAYS` before going back to it.
 
 The person's messages and the site's files are sent to the configured LLM provider(s). **A free LLM tier may
 let the provider use prompts to improve its products.** So keep guest builds off (`AGENT_GUEST_BUILDS=false`)

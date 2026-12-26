@@ -323,6 +323,23 @@ def compare(ours: list[SiteFile], live: list[SiteFile], earlier: Edits | None = 
     return merged.after(live)
 
 
+_WEIGHTY = re.compile(r"\d|@")  # a price, a phone number, opening hours, an address, a date, an email
+
+
+def of_unknown_site(files: list[SiteFile]) -> Edits:
+    """For a chat that starts from a live site it knows nothing about (its chat is gone, or the owner uploaded it): what a
+    change may not touch unasked. Facts with a number or an email, and where links lead: a model's slip there costs the
+    owner a customer, while the rest of the words stay free to improve. On a site this service didn't build, every file
+    is the owner's as well: scripts and data go along untouched."""
+    found = compare([], files)
+    words = [w for w in found.words if w.kind == "link" or _WEIGHTY.search(w.text)]
+    return Edits(words, set() if built_here(files) else {f.path for f in files})
+
+
+def built_here(files: list[SiteFile]) -> bool:
+    return any(f.path == BASE_CSS for f in files)
+
+
 # ---- what the models are told --------------------------------------------------------------------------------------------
 
 def _quoted(text: str) -> str:

@@ -18,6 +18,7 @@ product origin (`AGENT_ALLOWED_ORIGIN`).
   strings like `2026-12-02T10:15:00+00:00`.
 - Errors are JSON, `{"error": {"code": "...", "message": "..."}}`. `message` is a plain English
   sentence for logs or a fallback; the page should explain the `code` in its own words.
+  `site_not_supported` also has a `reason` (see "Sites without a chat").
 - CORS: only `AGENT_ALLOWED_ORIGIN`, for `GET`, `POST` and `DELETE`, with the `Authorization` and
   `Content-Type` request headers; `Retry-After` is exposed; no credentials (cookies).
 - Responses to `GET /v1/chats` and `GET /v1/chats/{chat_id}` carry `Cache-Control: no-store`.
@@ -30,6 +31,7 @@ product origin (`AGENT_ALLOWED_ORIGIN`).
 | `POST /v1/build` | Bearer | `200` Server-Sent Events stream (see "Events"), or an error |
 | `GET /v1/chats` | Bearer | `200` one page of the account's chats |
 | `GET /v1/chats/{chat_id}` | Bearer | `200` one chat with its messages |
+| `GET /v1/sites/{site_id}/chat` | Bearer | `200` a site's chat, or whether one can be started (see "Sites without a chat") |
 | `GET /v1/admin/usage` | Bearer, admin | `200` token and estimated-cost totals (see "Usage totals") |
 | `GET /preview/{token}/{path}` | the token | a draft file, only inside a frame (see "Draft previews") |
 | `POST /v1/leads/jobs` | Bearer, operator | `202` a lead search was started (see "Lead searches") |
@@ -48,6 +50,7 @@ product origin (`AGENT_ALLOWED_ORIGIN`).
 | --- | --- | --- |
 | `message` | string | 1 to 4,000 characters. Required unless `answers` is sent; not allowed with `answers`. |
 | `chat_id` | string or null | At most 100 characters. `null` or absent: a new chat. Required with `answers`. |
+| `site_id` | string or null | One of the account's sites on AgenTack, to start its chat from the live site (see "Sites without a chat"). 1 to 100 of `A-Za-z0-9_-`. Only with `message`, never with `chat_id`. |
 | `answers` | object or the string `"skip"` | Only for a chat waiting for answers (see "Questions"). |
 | `images` | array of Image | 0 to 10 images. Only with `message` (a new build or a follow-up). |
 
@@ -112,6 +115,8 @@ A follow-up starts from the site as it is on AgenTack now, and keeps what its ow
 message asks to change it (`AGENT_READ_LIVE_SITE=false` turns this off). If the site can't be read, the request is
 answered `502 agentack_unavailable` before any stream; `404 not_found` if the site no longer exists. Neither counts
 toward an allowance or reserves AI credits.
+
+A chat with a site is kept as long as the site is: see "How long chats are kept".
 
 ### Questions
 
@@ -188,7 +193,7 @@ Rules for `answers`:
   questions up: a second `answers` for the same chat is `409 not_waiting`.
 
 Answering starts the build stream (`chat`, `planning`, `plan`, `building`, ...). Unanswered chats are
-deleted with the normal chat retention (30 days without activity by default).
+deleted with the normal chat retention (see "How long chats are kept").
 
 ### Limits
 
@@ -557,6 +562,71 @@ backoff (30 s, doubling to 10 min), also after a restart, for up to an hour; a `
 `422` answer is not retried. AgenTack gives an unsettled reservation back after 15 minutes, so a delivery
 that is never reported is free.
 
+## Sites without a chat
+
+A site has no chat when it was uploaded, made with another tool, or its chat was deleted. Its owner can start one:
+
+1. `GET /v1/sites/{site_id}/chat` says what there is. It changes nothing and counts toward nothing, but reads the live
+   site when there is no chat: ask once when the page opens, not in a loop. `Cache-Control: no-store`.
+
+   ```json
+   {"chat_id": null, "can_start": true, "reason": null, "message": null}
+   ```
+
+   - `chat_id`: the account's most recently active chat for the site. Open it as usual; `can_start` is then `false`.
+   - `can_start: true`: no chat, and the first message can start one.
+   - `can_start: false` with a `reason`: the AI can't change this site; `message` says why in plain English.
+   - Errors: `404 not_found` (no such site, or another account's), `502 agentack_unavailable`, `401 unauthorized`.
+2. `POST /v1/build` with `{"message": "...", "site_id": "..."}` (and `images`, if any) starts the chat with that message.
+   It is a normal change: the same owner check, allowance of changes, AI credits (`edit`) and stream as a message in a
+   chat that has a site. It never asks questions and it updates that site, never makes a new one. The first event,
+   `chat`, has the new `chat_id`: send it with the next message, without `site_id`. A `call it <name>` message renames.
+
+The chat is saved with the first message, also when that change is refused or fails. If the site has a chat already, the
+message goes to that chat. While a change to the site runs, another one is `409 build_running`.
+
+What the chat knows is only the live site. Prices, numbers, emails and link targets on it stay unless a message asks to
+change them. On a site this service didn't build, scripts and data files also stay untouched (unless a message names the
+file), its fonts stay, and the AI changes only the places it needs to.
+
+A site the AI can't work on is `422 site_not_supported` with one of these `reason`s, before anything is counted or charged:
+
+| `reason` | The site | A way on for the owner |
+| --- | --- | --- |
+| `too_many_files` | has more files than the account may upload | remove files, or a bigger plan |
+| `too_large` | is bigger in all, or has a bigger file, than the account may upload with AI | smaller pictures, or a bigger plan |
+| `scripts_or_forms` | guest and Free accounts: has JavaScript, a form, an iframe or another thing those sites may not hold | Pro |
+| `file_type` | has a file type the account may not upload (a video on a Free account) | remove it, or Pro |
+| `encoding` | has pages or stylesheets that aren't UTF-8 | upload them again as UTF-8 |
+| `too_much_text` | wasn't built here and has over 200,000 bytes of HTML and CSS | edit by hand or upload |
+| `script_app` | wasn't built here and has almost no words in its HTML: a script writes the pages (a React or Vue app) | change it where it was made, and upload |
+| `not_supported` | breaks another upload rule | edit by hand or upload |
+
+## How long chats are kept
+
+- **A chat with a site** is kept as long as the site is on AgenTack, whatever its age.
+- **When the site or the account is deleted**, its chats are deleted 12 to 13 hours later (drafts too).
+- **A chat without a site** is deleted after `AGENT_CHAT_RETENTION_DAYS` (default 30) days without activity, or with its
+  account.
+
+This service has no key of its own, so AgenTack tells it what was deleted. Every hour, and at startup, it asks AgenTack's
+internal app, with the secret and address of "AI credits":
+`POST {AGENT_CREDITS_URL}/internal/v1/sites/status` with `{"site_ids": ["...", ...]}` (0 to 200 ids; more go in further
+requests). The answer is `200 {"sites": {"<id>": "live" | "deleted" | "unknown"}, "deleted_accounts": ["acct_..."]}`.
+
+A wrong answer must not cost anyone their chat (`agent/deletions.py`):
+
+- **Only `deleted` counts.** `unknown`, or an id missing from `sites`, is not deleted. An error, a timeout, a `404` from an
+  AgenTack without the route, another word or an id that wasn't asked about changes nothing at all.
+- **Twice, at least 12 hours apart.** The first report is kept in the database. `live`, `unknown` or a missing id in between
+  starts the wait again; a check without an answer doesn't.
+- **The brake.** A check that would delete more than 10 chats, or more than 20% of all chats with a site, deletes none and
+  logs the error `retention.blocked`. One account per check may go over it, if AgenTack named the account itself as deleted
+  as well as each of its sites, both twice. An account called deleted that still has a live site is ignored
+  (`retention.contradiction`). What the brake holds back waits for the operator (deploy/RUNBOOK.md, step 8).
+
+Without the credits settings no chat with a site is ever deleted.
+
 ## Draft previews
 
 After each build round the service keeps that round's files as the chat's **draft** and sends
@@ -724,12 +794,13 @@ Before the stream starts (and for the lead search routes):
 | 403 | `site_limit` | A new site for an account that has as many as it may have. Nothing was started. |
 | 403 | `update_limit` | A change by a guest who has used all site updates. Nothing was started. |
 | 403 | `forbidden` | `GET /preview/...` outside a frame. |
-| 404 | `not_found` | Unknown chat, another account's chat, or a preview token that is invalid, expired, for another round, or deleted. Every lead search route for anyone but an operator, or while the lead finder is off; another operator's lead search. |
-| 409 | `build_running` | This chat already has a build running. |
+| 404 | `not_found` | Unknown chat, another account's chat, a site that is gone or another account's, or a preview token that is invalid, expired, for another round, or deleted. Every lead search route for anyone but an operator, or while the lead finder is off; another operator's lead search. |
+| 409 | `build_running` | This chat, or its site, already has a build running. |
 | 409 | `not_waiting` | `answers` for a chat that isn't waiting for answers. |
 | 409 | `not_ready` | The CSV of a lead search that is still running or failed. |
 | 413 | `payload_too_large` | The request body is over 8 MiB. |
 | 422 | `validation_error` | A bad body (fields, lengths, `answers`), or a bad `limit` / `cursor`. |
+| 422 | `site_not_supported` | The AI can't change this site; `reason` says why (see "Sites without a chat"). Nothing was counted or charged. |
 | 422 | `image_invalid` | An image that isn't PNG, JPEG or WebP by its bytes, isn't valid base64, or is over 40 megapixels. |
 | 422 | `image_too_large` | The images can't be made small enough for the account's limits. |
 | 429 | `rate_limited` | The account's or IP's build allowance or plan limit, or the daily lead searches; `Retry-After` (seconds) for daily limits. |

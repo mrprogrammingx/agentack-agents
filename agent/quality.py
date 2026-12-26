@@ -126,6 +126,9 @@ def is_logo_path(path: str) -> bool:
     return bool(_LOGO_WORD.search(path.rsplit("/", 1)[-1]))
 
 
+NO_FONT = "uses no real typeface"
+
+
 def check_quality(
     files: list[SiteFile], *, logos: set[str] = frozenset(), uploaded: set[str] = frozenset(),
     today: date | None = None, request: str | None = None, before: dict[str, str] | None = None,
@@ -217,7 +220,7 @@ def check_quality(
         if not (web_font or own_font):
             add(
                 f.path,
-                "uses no real typeface; add a <link> to Google Fonts or Bunny Fonts (one font for headings, "
+                f"{NO_FONT}; add a <link> to Google Fonts or Bunny Fonts (one font for headings, "
                 "one for text) and use them in the CSS",
             )
     return issues

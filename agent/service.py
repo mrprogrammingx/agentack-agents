@@ -27,14 +27,14 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Path as PathParam, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from agent import checks, events, limits, owner_edits, preview, render, screenshots
+from agent import checks, deletions, events, limits, owner_edits, preview, render, screenshots, site_start
 from agent import credits as ai_credits
 from agent.leads import categories as lead_categories
 from agent.leads import jobs as lead_jobs
@@ -53,6 +53,7 @@ log = logging.getLogger(__name__)
 DB_FILE = "agentack-agents.sqlite3"
 RETENTION_EVERY_SECONDS = 3600
 MAX_TOKEN_CHARS = 512
+SITE_ID = r"^[A-Za-z0-9_-]{1,100}$"
 TITLE_CHARS = 80
 MAX_BODY_BYTES = 8 * 1024 * 1024  # room for 10 photos of 600 KB in base64 (the build page sends at most 6 MB of photos); bigger is 413 payload_too_large
 # SSE through Cloudflare and any proxy: no caching, no compression or other changes (no-transform),
@@ -61,9 +62,9 @@ SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str, headers: dict | None = None):
+    def __init__(self, status: int, code: str, message: str, headers: dict | None = None, reason: str = ""):
         super().__init__(message)
-        self.status, self.code, self.message, self.headers = status, code, message, headers or {}
+        self.status, self.code, self.message, self.headers, self.reason = status, code, message, headers or {}, reason
 
 
 class ImageIn(BaseModel):
@@ -79,6 +80,7 @@ class BuildRequest(BaseModel):
 
     message: str | None = Field(default=None, min_length=1, max_length=4000)
     chat_id: str | None = Field(default=None, max_length=100)
+    site_id: str | None = Field(default=None, pattern=SITE_ID)  # a site without a chat: start one from its live files
     answers: dict[str, str] | Literal["skip"] | None = None
     images: list[ImageIn] = Field(default_factory=list, max_length=MAX_IMAGES)
 
@@ -88,6 +90,8 @@ class BuildRequest(BaseModel):
             raise ValueError("send either message or answers")
         if self.answers is not None and (not self.chat_id or self.images):
             raise ValueError("answers need chat_id and take no images")
+        if self.site_id is not None and (self.chat_id or self.answers is not None):
+            raise ValueError("site_id takes a message and no chat_id")
         return self
 
 
@@ -129,7 +133,7 @@ class _BodyLimit:
 
 
 class _Builds:
-    """Builds running in this process: one per chat, at most `limit` in total.
+    """Builds running in this process: one per chat and per site, at most `limit` in total.
 
     During shutdown it takes no new builds ("draining") and waits for running ones.
     """
@@ -142,15 +146,15 @@ class _Builds:
         self._abandoned: set[str] = set()
         self.draining = False
 
-    def reserve(self, chat_id: str, now: float) -> None:
+    def reserve(self, chat_id: str, now: float, site_id: str | None = None) -> None:
         with self._lock:
             if self.draining:
                 raise ApiError(503, "busy", "The AI builder is restarting. Try again in a minute.", {"Retry-After": "60"})
-            if chat_id in self._running:
+            if chat_id in self._running or site_id and any(b["site_id"] == site_id for b in self._running.values()):
                 raise ApiError(409, "build_running", "A build is already running in this chat; wait for it to finish.")
             if len(self._running) >= self.limit:
                 raise ApiError(503, "busy", "The AI builder is busy. Try again in a minute.", {"Retry-After": "60"})
-            self._running[chat_id] = {"stage": "starting", "started_at": now}
+            self._running[chat_id] = {"stage": "starting", "started_at": now, "site_id": site_id}
 
     def stage(self, chat_id: str, stage: str) -> None:
         with self._lock:
@@ -250,6 +254,9 @@ def create_app(
     if left:
         log.warning("leads.failed_at_start jobs=%d", left)
 
+    def account_hash(account_id: str) -> str:
+        return limits.hmac_hex(hash_secret, f"account:{account_id.strip()}")
+
     def begin_shutdown() -> None:
         """First step of a graceful stop (on SIGTERM): no new builds from now on."""
         if "deadline" in shutdown:
@@ -283,6 +290,11 @@ def create_app(
     def purge() -> None:
         now = clock()
         chats = store.delete_chats_before(now - settings.agent_chat_retention_days * 86400)
+        try:
+            if settlements is not None:  # without AgenTack's word a chat with a site stays, whatever its age
+                chats += deletions.check(store, settlements.credits, account_hash, now)
+        except ai_credits.SitesUnknown as exc:  # the chats stay; the next hour asks again
+            log.warning("retention.sites_unknown error=%s", exc)
         store.delete_usage_before(limits.utc_day(now - 2 * 86400))
         leads_deleted = store.delete_lead_jobs_before(now - settings.agent_leads_retention_hours * 3600)
         log.info("retention.deleted chats=%d lead_jobs=%d", chats, leads_deleted)
@@ -331,7 +343,7 @@ def create_app(
 
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError):
-        return _error(exc.status, exc.code, exc.message, exc.headers)
+        return _error(exc.status, exc.code, exc.message, exc.headers, exc.reason)
 
     @app.exception_handler(limits.LimitExceeded)
     async def _limit_error(request: Request, exc: limits.LimitExceeded):
@@ -356,13 +368,20 @@ def create_app(
         if isinstance(account_id, bool) or not isinstance(account_id, (str, int)) or not str(account_id).strip():
             log.warning("agentack.account_check_failed code=account_id_missing")
             raise ApiError(502, "agentack_unavailable", "AgenTack did not say which account this key belongs to; try again")
-        return limits.hmac_hex(hash_secret, f"account:{str(account_id).strip()}")
+        return account_hash(str(account_id))
 
     async def authenticate(request: Request) -> tuple[AgenTackClient, dict]:
         """The caller's AgenTack client (their key or token, this request only) and their account."""
         key = _bearer(request)
         agentack = AgenTackClient(settings.agentack_api_base_url, key, transport=agentack_transport)
         return agentack, await asyncio.to_thread(_check_key, agentack)
+
+    def upload_limits(account: dict) -> checks.Limits:
+        try:
+            return checks.limits_from({**account, "kind": limits.normalize_kind(account.get("kind"))})
+        except checks.AccountRulesMissing:
+            log.warning("agentack.account_check_failed code=upload_rules_missing")
+            raise ApiError(502, "agentack_unavailable", "AgenTack did not say what this account may upload; try again") from None
 
     async def reserve_credits(account: dict, action: str, refund) -> ai_credits.Reservation | None:
         """Ask AgenTack for credits before any model call; None when credits are off. A refusal (or no answer:
@@ -465,6 +484,25 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/v1/sites/{site_id}/chat")
+    async def get_site_chat(request: Request, site_id: str = PathParam(pattern=SITE_ID)):
+        """The account's chat for a site, or whether one can be started from the live site. Changes nothing."""
+        agentack, account = await authenticate(request)
+        chat_id = await asyncio.to_thread(store.site_chat, owner_hash(account), site_id)
+        found = None
+        if chat_id is None:
+            _, files = await asyncio.to_thread(_live_files, agentack, site_id)
+            found = await asyncio.to_thread(site_start.problem, files, upload_limits(account))
+        return JSONResponse(
+            {
+                "chat_id": chat_id,
+                "can_start": chat_id is None and found is None,
+                "reason": found[0] if found else None,
+                "message": found[1] if found else None,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/preview/{token}/{path:path}")
     async def get_preview(token: str, path: str, request: Request):
         """A file of a chat's current draft, only inside a frame (docs/API.md, "Draft previews")."""
@@ -488,16 +526,14 @@ def create_app(
         kind = limits.normalize_kind(account.get("kind"))
         limits.refuse_guests_if_off(settings, kind)  # before anything else, even a rename
         owner = owner_hash(account)
-        try:
-            site_limits = checks.limits_from({**account, "kind": kind})
-        except checks.AccountRulesMissing:
-            log.warning("agentack.account_check_failed code=upload_rules_missing")
-            raise ApiError(502, "agentack_unavailable", "AgenTack did not say what this account may upload; try again") from None
+        site_limits = upload_limits(account)
         ip_hash = limits.hmac_hex(ip_salt, _client_ip(request, settings))
 
-        chat = await asyncio.to_thread(owned_chat, body.chat_id, owner) if body.chat_id else None
+        known = body.chat_id or (await asyncio.to_thread(store.site_chat, owner, body.site_id) if body.site_id else None)
+        chat = await asyncio.to_thread(owned_chat, known, owner) if known else None
         chat_id = chat["chat_id"] if chat else secrets.token_urlsafe(24)
-        site_id = chat["site_id"] if chat else None
+        site_id = chat["site_id"] if chat else body.site_id
+        starts_from_site = chat is None and site_id is not None  # a site without a chat: always a change, never a new site
 
         resolved = None
         if body.answers is not None:
@@ -510,7 +546,7 @@ def create_app(
             mode = "answers"
         elif site_id and not body.images and rename_request(body.message) is not None:
             mode = "rename"  # no LLM call, so it uses no allowance at all
-        elif chat is None and settings.agent_ask_questions:
+        elif chat is None and not site_id and settings.agent_ask_questions:
             mode = "ask"  # the first message of a new chat: the Planner may ask questions
         else:
             mode = "build"
@@ -524,7 +560,7 @@ def create_app(
                 raise ApiError(403, "update_limit", "This account has used all of its site updates.")
 
         now = clock()
-        builds.reserve(chat_id, now)
+        builds.reserve(chat_id, now, site_id)
         images, uploads = [], []
         by_hand, base_version = None, None
         pending = None
@@ -537,7 +573,12 @@ def create_app(
             )
 
         try:
-            if site_id and mode != "rename" and settings.agent_read_live_site:
+            if starts_from_site:
+                if await asyncio.to_thread(store.site_chat, owner, site_id):  # another tab was a moment earlier
+                    raise ApiError(409, "build_running", "This site has just got a chat. Open it and send your message there.")
+                chat = await asyncio.to_thread(_start_from_live, agentack, site_id, site_limits)
+                base_version, by_hand = chat["site_version"], owner_edits.Edits.from_dict(chat["owner_edits"])
+            elif site_id and mode != "rename" and settings.agent_read_live_site:
                 # Before anything is counted, charged or asked of a model. The chat is read again: a change that was
                 # still running a moment ago may have published since.
                 chat = await asyncio.to_thread(owned_chat, chat_id, owner)
@@ -584,8 +625,8 @@ def create_app(
                 reservation = await reserve_credits(account, action, refund_build)
                 if chat and chat["pending"]:  # a message instead of answers: the questions are dropped
                     pending = await asyncio.to_thread(store.take_pending, chat_id)
-            if chat is None:
-                await asyncio.to_thread(store.create_chat, chat_id, owner, now)
+            if chat is None or starts_from_site:
+                await asyncio.to_thread(store.create_chat, chat_id, owner, now, chat)
             if mode == "answers":
                 text = answers_text(resolved, skipped=body.answers == "skip")
                 await asyncio.to_thread(store.add_message, chat_id, "user", text, now)
@@ -895,7 +936,8 @@ def create_app(
                 base_version=job["base_version"],
                 stock=stock,
                 draw=draw,
-                changes_only=settings.llm_edit_mode == "patch",
+                # A site we didn't build is never written again from memory if its changes can be put in place.
+                changes_only=settings.llm_edit_mode == "patch" or bool(job["site_id"] and job["files"] and not owner_edits.built_here(job["files"])),
                 fix_changes_only=settings.llm_fix_mode == "patch",
                 on_usage=on_usage,
             )
@@ -969,6 +1011,9 @@ def create_app(
     return app
 
 
+_UNREAD = "I couldn't read your live site, so I changed nothing and you weren't charged. Try again in a minute."
+
+
 def _check_key(agentack: AgenTackClient) -> dict:
     try:
         return agentack.verify_key()
@@ -979,21 +1024,38 @@ def _check_key(agentack: AgenTackClient) -> dict:
         raise ApiError(502, "agentack_unavailable", "could not check the key with AgenTack; try again") from None
 
 
-def _read_live(agentack: AgenTackClient, chat: dict) -> tuple[int, list[SiteFile], owner_edits.Edits]:
-    """The live version, its files, and what the owner changed there since this chat last published."""
+def _live_files(agentack: AgenTackClient, site_id: str) -> tuple[int, list[SiteFile]]:
+    """The live version and its files; an ApiError for a site that is gone, someone else's or can't be read."""
     try:
-        version, files = agentack.read_site(chat["site_id"])
+        version, files = agentack.read_site(site_id)
     except AgenTackError as exc:
         log.warning("build.not_started code=live_site_unread status=%d reason=%s", exc.status, exc.code[:64])
         if exc.status == 401:
             raise ApiError(401, "unauthorized", "invalid or expired AgenTack key or token", {"WWW-Authenticate": "Bearer"}) from None
         if exc.status == 404:
             raise ApiError(404, "not_found", "This site is no longer on AgenTack, so it can't be changed.") from None
-        raise ApiError(
-            502, "agentack_unavailable",
-            "I couldn't read your live site, so I changed nothing and you weren't charged. Try again in a minute.",
-        ) from None
-    files = [owner_edits.as_ours(f) for f in files]
+        raise ApiError(502, "agentack_unavailable", _UNREAD) from None
+    return version, [owner_edits.as_ours(f) for f in files]
+
+
+def _start_from_live(agentack: AgenTackClient, site_id: str, site_limits: checks.Limits) -> dict:
+    """A new chat, as the store returns one, that starts from the caller's live site."""
+    version, files = _live_files(agentack, site_id)
+    if found := site_start.problem(files, site_limits):
+        log.info("build.not_started code=site_not_supported reason=%s", found[0])
+        raise ApiError(422, "site_not_supported", found[1], reason=found[0])
+    try:
+        url = agentack.site_url(site_id)
+    except AgenTackError as exc:
+        log.warning("build.not_started code=site_url_unread status=%d", exc.status)
+        raise ApiError(502, "agentack_unavailable", _UNREAD) from None
+    return {"site_id": site_id, "site_url": url, "site_version": version, "files": files, "messages": [], "made_up": [], "pending": None,
+            "owner_edits": owner_edits.of_unknown_site(files).as_dict()}
+
+
+def _read_live(agentack: AgenTackClient, chat: dict) -> tuple[int, list[SiteFile], owner_edits.Edits]:
+    """The live version, its files, and what the owner changed there since this chat last published."""
+    version, files = _live_files(agentack, chat["site_id"])
     # The same version: whatever differs from what we sent (a cleaned SVG) is AgenTack's own doing.
     ours = files if version == chat["site_version"] or not chat["files"] else [owner_edits.as_ours(f) for f in chat["files"]]
     return version, files, owner_edits.compare(ours, files, owner_edits.Edits.from_dict(chat["owner_edits"]))
@@ -1013,8 +1075,9 @@ def _client_ip(request: Request, settings: Settings) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _error(status: int, code: str, message: str, headers: dict | None = None) -> JSONResponse:
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status, headers=headers)
+def _error(status: int, code: str, message: str, headers: dict | None = None, reason: str = "") -> JSONResponse:
+    error = {"code": code, "message": message, **({"reason": reason} if reason else {})}
+    return JSONResponse({"error": error}, status_code=status, headers=headers)
 
 
 def _sse(event: str, data: dict) -> str:

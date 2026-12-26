@@ -160,7 +160,7 @@ class FakeAgenTack:
             return httpx.Response(201, json=self._site_json(site_id))
         if path.startswith("/v1/sites/"):
             site_id, _, part = path.removeprefix("/v1/sites/").partition("/")
-            if site_id not in self.sites:
+            if site_id not in self.sites or self.sites[site_id].get("owner", key) != key:
                 return _error(404, "not_found", "site not found")
             site = self.sites[site_id]
             if part == "content" and request.method == "GET":
@@ -289,6 +289,9 @@ class FakeCredits:
         self.requests: list[tuple[str, dict, dict]] = []  # (path, JSON body, headers)
         self.reserve_replies: list = []
         self.settle_replies: list = []
+        self.sites: dict[str, str] = {}  # POST /internal/v1/sites/status: what isn't "live"
+        self.deleted_accounts: list[str] = []
+        self.status_reply = None  # an httpx.Response or an exception instead
         self._lock = threading.Lock()
 
     def refuse(self, status: int, code: str, message: str = "Not now.", headers: dict | None = None) -> None:
@@ -303,6 +306,11 @@ class FakeCredits:
             self.requests.append((request.url.path, body, dict(request.headers)))
             if request.headers.get("authorization") != f"Bearer {CREDITS_SECRET}":
                 return httpx.Response(401, json={"error": {"code": "unauthorized", "message": "no"}})
+            if request.url.path == "/internal/v1/sites/status":
+                if isinstance(self.status_reply, Exception):
+                    raise self.status_reply
+                return self.status_reply or httpx.Response(200, json={
+                    "sites": {s: self.sites.get(s, "live") for s in body["site_ids"]}, "deleted_accounts": self.deleted_accounts})
             replies = self.reserve_replies if request.url.path.endswith("/reserve") else self.settle_replies
             if replies:
                 reply = replies.pop(0)
