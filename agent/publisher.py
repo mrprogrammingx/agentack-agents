@@ -66,9 +66,22 @@ class AgenTackClient:
         data = self._request("POST", "/v1/sites", json=body)
         return _result(data, site_id=None)
 
-    def replace_site(self, site_id: str, files: list[SiteFile]) -> PublishResult:
+    def read_site(self, site_id: str) -> tuple[int, list[SiteFile]]:
+        """The live version's number and all of its files, exactly as AgenTack keeps them."""
+        data = self._request("GET", f"/v1/sites/{quote(site_id, safe='')}/content")
+        try:
+            version, files = data["version"], [SiteFile(**f) for f in data["files"]]
+        except (KeyError, TypeError, ValueError):
+            raise AgenTackError(200, "bad_response", "response is missing version or files") from None
+        if type(version) is not int or version < 1 or not files:
+            raise AgenTackError(200, "bad_response", "response is missing version or files")
+        return version, files
+
+    def replace_site(self, site_id: str, files: list[SiteFile], base_version: int | None = None) -> PublishResult:
+        """`base_version`: the version the files were made from; 409 site_changed if the site has another by now."""
         # PUT refuses "name"; renaming is PATCH only.
-        data = self._request("PUT", f"/v1/sites/{quote(site_id, safe='')}", json=_body(files))
+        body = _body(files) if base_version is None else {**_body(files), "base_version": base_version}
+        data = self._request("PUT", f"/v1/sites/{quote(site_id, safe='')}", json=body)
         return _result(data, site_id=site_id)
 
     def rename_site(self, site_id: str, name: str) -> PublishResult:

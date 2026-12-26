@@ -276,9 +276,24 @@ _SAY = {
 }
 
 
+# For ("back", text): what the owner had deleted by hand (agent/owner_edits.py).
+_BROUGHT_BACK = {
+    "en": "This change would have brought back {}, which you had deleted.",
+    "hy": "Այս փոփոխությունը կվերադարձներ {}, ինչը դուք ջնջել էիք։",
+    "ar": "كان هذا التغيير سيعيد {}، وقد حذفته أنت.",
+    "fa": "این تغییر {} را برمی‌گرداند، در حالی که شما آن را حذف کرده بودید.",
+    "ru": "Это изменение вернуло бы {}, а вы это удалили.",
+}
+
+
 def reason(gone: list[tuple[str, str]], faults: list[Issue], language: str) -> str:
     """Why the live site was kept, in the person's language, at most 300 characters."""
     kept, taken, fault, free, names, kinds = _SAY.get(facts._code(language), _SAY["en"])
+    if gone and gone[0][0] == "back":
+        taken = _BROUGHT_BACK.get(facts._code(language), _BROUGHT_BACK["en"])
+        gone = [("fact", text) for kind, text in gone if kind == "back"]
+    else:
+        gone = [g for g in gone if g[0] != "back"]
     if gone:
         room = 60 if len(gone) == 1 else 34
         said = [names[k].format(n if len(n) <= room else n[: room - 1].rstrip() + "…") for k, n in gone[:2]]

@@ -22,6 +22,8 @@ user request [+ up to 10 of the person's images: checked, stripped of metadata, 
   → Reviewer:  request + MasterPlan + files → Review {pass, issues}            ── fail ───▶ Builder
   → at most 2 fix rounds in total, then the best attempt is published anyway
   → publish:   POST /v1/sites (new site, with a name from the plan) or PUT /v1/sites/{id} (follow-up)
+               a follow-up starts from the live files (GET /v1/sites/{id}/content) and sends their version as
+               base_version: a site changed meanwhile (409 site_changed) is left alone and the build fails
                a refused name (403/409/422): POST once more without "name"; the server picks one
                a 422 about the files goes back to the Builder (counts toward the 2 rounds)
                an account that is full by then is not fixable and fails the build (site_limit)
@@ -110,6 +112,7 @@ agent/
   dead_ends.py    a new site without a contact: nothing on it asks visitors to book, reply or write
   facts.py        every fact the owner gave is on a new site: put back in words for visitors, or named to the owner
   keep.py         a change that would harm a live site (something lost unasked, a new serious fault) is not published
+  owner_edits.py  what the owner changed on the live site by hand: found, told to the agents, put back if lost
   mend.py         what a check finds and code can put right, put right for free: a paid fix round is only for writing
   bare.py         no section with only a title or a photo, no empty column, no label with nothing under it
   wording.py      words put right in code: empty headlines, invented claims, the Reviewer's corrections, hours once
@@ -378,10 +381,22 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
   `store.migrated version=2`). Nothing is deleted.
 - **Schema version 3 (lead finder):** adds the `lead_jobs` table (log line `store.migrated version=3`).
   Nothing is deleted.
+- **Schema version 6 (owner's edits):** adds `owner_edits` to chats: the texts, files and deletions the owner made on
+  the live site by hand (log line `store.migrated version=6`). Nothing is deleted; older code ignores the column.
 
 The person's messages and the site's files are sent to the configured LLM provider(s). **A free LLM tier may
 let the provider use prompts to improve its products.** So keep guest builds off (`AGENT_GUEST_BUILDS=false`)
 until a paid tier, whose terms rule that out, is configured, and tell signed-in users where their prompts go.
+
+## The owner's own changes
+
+A site can also be changed outside the chat: by hand in AgenTack, or by uploading files. With
+`AGENT_READ_LIVE_SITE=true` (the default) a change reads the live site before any model call, and starts from it.
+`agent/owner_edits.py` compares it with the files this service last published. The texts, page titles, picture texts,
+links, files and deletions that differ are the owner's: the agents are told to keep them, code puts back what a
+model or a clean-up step undid, and a change that would still lose one isn't published. They are remembered with the
+chat, and let go only when a message asks for it. Changes AgenTack makes itself (a cleaned SVG) don't count.
+Hand-made styles are where the next change starts from, but code doesn't check them rule by rule.
 
 ## Edit mode
 
