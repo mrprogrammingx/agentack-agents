@@ -156,6 +156,24 @@ Only if they are, let them go with the next hourly check:
 docker compose exec -T agents python -m agent.deletions --approve
 ```
 
+Once, after the first AgenTack release with `/internal/v1/sites/status`: chats of sites deleted before it are never deleted
+by themselves (AgenTack calls those sites `unknown`). List them. It changes nothing and shows only the chat id, the site
+address and the last activity:
+
+```bash
+docker compose exec -T agents python -m agent.deletions --list-unknown
+```
+
+The last line counts all sites: most must be `live`, else AgenTack answers from the wrong database; stop there. Check each
+site in AgenTack's admin pages (an address alone proves little: the site may have been renamed, or its name taken by
+another). Take a backup, then delete the ones you name, with the `=` sign and commas:
+
+```bash
+docker compose exec -T agents python -m agent.deletions --delete-unknown=CHAT_ID_1,CHAT_ID_2
+```
+
+It asks AgenTack again, and deletes none if one of them isn't the chat of an unknown site. Only the backup undoes it.
+
 Stop:
 
 ```bash

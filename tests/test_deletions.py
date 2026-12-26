@@ -183,6 +183,122 @@ def test_the_operator_can_let_a_right_batch_go(tmp_path, monkeypatch, capsys):
     assert shelf.check(0.5) == 26 and shelf.store.get_chat("ann-0") and shelf.store.get_chat("ann-20")
 
 
+# ---- expired guest sites -------------------------------------------------------------------------------------------------
+
+def test_many_expired_guest_sites_go_without_the_brake(tmp_path, caplog):
+    shelf = Shelf(tmp_path, ann=10, guests=40)
+    shelf.credits.sites = dict.fromkeys(names("guests", 40), "expired") | {"ann-0": "deleted", "ann-1": "deleted"}
+    assert shelf.check() == 50 and shelf.check(11) == 50
+    assert shelf.check(1) == 8 and "retention.blocked" not in caplog.text
+
+
+def test_expired_guest_sites_do_not_loosen_the_brake(tmp_path, caplog):
+    shelf = Shelf(tmp_path, ann=10, guests=40)
+    shelf.credits.sites = dict.fromkeys(names("guests", 40), "expired") | dict.fromkeys(names("ann", 3), "deleted")
+    shelf.check()
+    assert shelf.check(12) == 50 and "retention.blocked chats=3 with_site=3 of=10" in caplog.text  # a held check deletes nothing at all
+
+
+def test_only_guest_chats_and_all_expired(tmp_path):
+    shelf = Shelf(tmp_path, guests=12)
+    shelf.credits.sites = dict.fromkeys(names("guests", 12), "expired")
+    shelf.check()
+    assert shelf.check(12) == 0
+
+
+def test_expired_then_live_starts_again_and_expired_then_deleted_goes_on(tmp_path):
+    shelf = Shelf(tmp_path, ann=10)
+    shelf.credits.sites = {"ann-0": "expired", "ann-1": "expired"}
+    shelf.check()
+    shelf.credits.sites = {"ann-0": "live", "ann-1": "deleted"}
+    shelf.check(6)
+    shelf.credits.sites = {"ann-0": "expired", "ann-1": "deleted"}
+    assert shelf.check(6) == 9 and shelf.store.get_chat("ann-0") and shelf.check(12) == 8
+
+
+# ---- the operator's clean-up of unknown sites ----------------------------------------------------------------------------
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch, capsys):
+    """A shelf with 5 sites, two of them unknown to AgenTack, and the command line on it."""
+    shelf = Shelf(tmp_path, ann=5)
+    shelf.chat("ann", name="no-site")
+    shelf.credits.sites = {"ann-1": "unknown", "ann-2": "unknown", "ann-3": "deleted", "ann-4": "expired"}
+    shelf.store.set_draft("ann-1", 0, [], shelf.env.clock())
+    for name, value in {"AGENT_DATA_DIR": str(tmp_path), "AGENT_CREDITS_URL": CREDITS_URL, "AGENT_CREDITS_SECRET": CREDITS_SECRET}.items():
+        monkeypatch.setenv(name, value)
+    real = deletions.credits.Credits
+    monkeypatch.setattr(deletions.credits, "Credits", lambda url, secret: real(url, secret, transport=shelf.credits.transport()))
+
+    def run(*args):
+        code = deletions.main(list(args))
+        return code, capsys.readouterr().out
+
+    def left():
+        return {c["chat_id"] for c in shelf.store.chat_keys()}
+
+    shelf.run, shelf.left, shelf.all = run, left, left()
+    return shelf
+
+
+def test_the_list_shows_only_unknown_sites_and_changes_nothing(desk):
+    desk.store.add_message("ann-1", "user", "my secret words", desk.env.clock())
+    before = desk.env.db_path.read_bytes()
+    code, out = desk.run("--list-unknown")
+    lines = out.splitlines()
+    assert code == 0 and [line.split()[0] for line in lines] == ["ann-1", "ann-2", "2"]
+    assert " u  last activity 20" in lines[0] and "deleted 1, expired 1, live 1, unknown 2" in lines[-1] and "secret" not in out
+    assert desk.left() == desk.all and desk.env.db_path.read_bytes() == before and not desk.store.deletion_marks()
+
+
+def test_only_the_named_chats_are_deleted(desk):
+    code, out = desk.run("--delete-unknown=ann-1")
+    assert (code, out) == (0, "1 chats deleted\n") and desk.left() == desk.all - {"ann-1"} and desk.store.draft_round("ann-1") is None
+    assert desk.run("--delete-unknown=ann-1")[0] == 1
+
+
+def test_an_id_that_starts_with_a_dash_can_be_named(desk):
+    desk.chat("ann", "gone", name="-dash_1")
+    desk.credits.sites["gone"] = "unknown"
+    assert desk.run("--delete-unknown=-dash_1, ann-2")[0] == 0 and desk.left() == desk.all - {"ann-2"}
+
+
+@pytest.mark.parametrize("other", ["ann-0", "ann-3", "ann-4", "no-site", "nobody"])
+def test_one_wrong_id_and_none_is_deleted(desk, other):
+    code, out = desk.run(f"--delete-unknown=ann-1,{other}")
+    assert code == 1 and other in out and "Nothing was deleted" in out and desk.left() == desk.all
+
+
+@pytest.mark.parametrize("args", [["--list-unknown"], ["--delete-unknown=ann-1"]])
+def test_without_a_clear_answer_the_clean_up_stops(desk, monkeypatch, args):
+    desk.credits.status_reply = httpx.Response(404)
+    code, out = desk.run(*args)
+    assert code == 1 and "no clear answer" in out and desk.left() == desk.all
+    monkeypatch.setenv("AGENT_CREDITS_URL", "")
+    monkeypatch.setenv("AGENT_CREDITS_SECRET", "")
+    assert desk.run(*args)[0] == 1 and desk.left() == desk.all
+
+
+def test_an_empty_agentack_is_warned_about_and_deletes_nothing(desk):
+    desk.credits.sites = dict.fromkeys(names("ann", 5), "unknown")
+    assert "WARNING" in desk.run("--list-unknown")[1]
+    assert desk.run("--delete-unknown=ann-1")[0] == 1 and desk.left() == desk.all
+
+
+@pytest.mark.parametrize("args", [["--delete-unknown="], ["--list-unknown", "--approve"], ["--list-unknown", "--delete-unknown=ann-1"]])
+def test_unclear_commands_are_refused(desk, args):
+    with pytest.raises(SystemExit):
+        desk.run(*args)
+    assert desk.left() == desk.all
+
+
+def test_unknown_sites_never_go_by_themselves(desk):
+    desk.check()
+    for _ in range(5):
+        desk.check(24 * 100)
+    assert {"ann-1", "ann-2"} <= desk.left()
+
+
 # ---- accounts ----------------------------------------------------------------------------------------------------------------
 
 def test_a_deleted_scale_account_goes_whole(tmp_path, caplog):

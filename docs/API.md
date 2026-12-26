@@ -612,20 +612,25 @@ A site the AI can't work on is `422 site_not_supported` with one of these `reaso
 This service has no key of its own, so AgenTack tells it what was deleted. Every hour, and at startup, it asks AgenTack's
 internal app, with the secret and address of "AI credits":
 `POST {AGENT_CREDITS_URL}/internal/v1/sites/status` with `{"site_ids": ["...", ...]}` (0 to 200 ids; more go in further
-requests). The answer is `200 {"sites": {"<id>": "live" | "deleted" | "unknown"}, "deleted_accounts": ["acct_..."]}`.
+requests). The answer is `200 {"sites": {"<id>": "live" | "deleted" | "expired" | "unknown"}, "deleted_accounts": ["acct_..."]}`.
+`expired` is a guest site that AgenTack's own clean-up removed; an AgenTack that never says it is fine too.
 
 A wrong answer must not cost anyone their chat (`agent/deletions.py`):
 
-- **Only `deleted` counts.** `unknown`, or an id missing from `sites`, is not deleted. An error, a timeout, a `404` from an
+- **Only `deleted` and `expired` count.** `unknown`, or an id missing from `sites`, is not deleted. An error, a timeout, a `404` from an
   AgenTack without the route, another word or an id that wasn't asked about changes nothing at all.
 - **Twice, at least 12 hours apart.** The first report is kept in the database. `live`, `unknown` or a missing id in between
   starts the wait again; a check without an answer doesn't.
 - **The brake.** A check that would delete more than 10 chats, or more than 20% of all chats with a site, deletes none and
-  logs the error `retention.blocked`. One account per check may go over it, if AgenTack named the account itself as deleted
+  logs the error `retention.blocked`. `expired` sites are left out of both numbers (many guest sites go every day), but
+  they wait too while a check is blocked. One account per check may go over it, if AgenTack named the account itself as deleted
   as well as each of its sites, both twice. An account called deleted that still has a live site is ignored
   (`retention.contradiction`). What the brake holds back waits for the operator (deploy/RUNBOOK.md, step 8).
 
 Without the credits settings no chat with a site is ever deleted.
+
+Sites deleted before AgenTack kept a record of deletions stay `unknown`, and so do their chats. The operator clears those
+once, by hand and by chat id (deploy/RUNBOOK.md, step 8); nothing does it by itself.
 
 ## Draft previews
 

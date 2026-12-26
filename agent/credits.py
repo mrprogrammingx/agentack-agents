@@ -109,11 +109,11 @@ class SitesUnknown(Exception):
 
 
 SITES_BATCH = 200  # site ids in one question
-SITE_STATES = ("live", "deleted", "unknown")
+SITE_STATES = ("live", "deleted", "expired", "unknown")  # expired: a guest site AgenTack's own clean-up removed
 
 
 def sites_status(credits: Credits, site_ids: list[str]) -> tuple[dict[str, str], list[str]]:
-    """What AgenTack knows of each site ("live", "deleted" or "unknown"; a missing id is unknown), and the ids of the
+    """What AgenTack knows of each site (one of SITE_STATES; a missing id is unknown), and the ids of the
     accounts deleted lately. Raises SitesUnknown for anything but a clear answer (an AgenTack without the route too)."""
     states: dict[str, str] = {}
     accounts: list[str] = []

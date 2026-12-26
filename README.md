@@ -373,7 +373,7 @@ Stored in SQLite at `AGENT_DATA_DIR/agentack-agents.sqlite3`:
   both get `LEADS_USER_AGENT`. The request goes to the lead finder's model on Bedrock.
 - **Retention:** a chat with a site is kept as long as the site is on AgenTack. At startup and then every hour the
   service asks AgenTack's internal app which sites and accounts were deleted, and deletes a chat only after two clear
-  reports at least 12 hours apart, never many at once (`agent/deletions.py`; docs/API.md, "How long chats are kept").
+  reports at least 12 hours apart, never many at once except expired guest sites (`agent/deletions.py`; docs/API.md, "How long chats are kept").
   Without an answer, or without the credits settings, they stay. Chats without a site are
   deleted after `AGENT_CHAT_RETENTION_DAYS` (default 30) days without activity; finished lead searches after `AGENT_LEADS_RETENTION_HOURS`.
 - **Schema version 1 (Milestone 4):** opening a Milestone 3 database deletes its chats and per-key build
