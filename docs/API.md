@@ -106,7 +106,12 @@ The answer is `200` with a stream, or one of the errors below, sent before the s
 | waiting for answers | any | The questions are dropped; the Planner plans from all of the chat's messages without asking again; then the build |
 | no site yet (an earlier build failed or was refused) | any | Planner (no questions; earlier messages count as part of the request), then the build |
 | has a site | `call it <name>` / `rename it to <name>` | Rename only, no LLM call: `renamed` |
-| has a site | anything else | A follow-up: Planner (never asks), build, and an update of the same site |
+| has a site | anything else | A follow-up: the live site is read, then Planner (never asks), build, and an update of the same site |
+
+A follow-up starts from the site as it is on AgenTack now, and keeps what its owner changed there by hand unless the
+message asks to change it (`AGENT_READ_LIVE_SITE=false` turns this off). If the site can't be read, the request is
+answered `502 agentack_unavailable` before any stream; `404 not_found` if the site no longer exists. Neither counts
+toward an allowance or reserves AI credits.
 
 ### Questions
 
@@ -257,7 +262,8 @@ build runs. `next_cursor` is `null` on the last page. A bad `limit` or `cursor` 
 ```
 
 - `messages[].role` is `user` or `service`. A service message may also carry `questions` (the
-  questions it asked), or `made_up` and `suggestions` (the honest summary); nothing else.
+  questions it asked), `made_up` and `suggestions` (the honest summary), or, with `Failed: <code>`, the `reason` of
+  the `failed` event when it had one (chats saved before 2026-12-26 have none); nothing else.
 - `questions`: the Question objects the chat is waiting for, or `null`.
 - `draft`: `{"url", "round"}` for the latest draft of a build that isn't published yet (a fresh
   30-minute preview link each time this is read), or `null`.
@@ -415,7 +421,7 @@ A rename-only message changed the site's address. The stream ends.
 ### `refused`
 
 The request can't be built (impersonation, collecting credentials, a scam), or a change would have harmed the live
-site: it lost a fact, page or section the person didn't ask to lose, or had a serious fault the live site doesn't have.
+site: it lost a fact, page, section or text of the owner's the person didn't ask to lose, or had a serious fault the live site doesn't have.
 `reason` says which in the person's language; the live site stays as it is, and no AI credits are charged. Nothing is
 published and any draft of this chat is deleted at once. The stream ends.
 
@@ -477,8 +483,10 @@ out between planning and building), `internal_error`, `shutdown`
 `site_limit` (the account got its last site while this one was being built), `update_limit` (the same for a guest's
 updates), `trial_limit` without a `status` (a guest or Free site still broke AgenTack's upload rules after the last fix
 round, so it was not sent; `upload_rules` for a paid account), or AgenTack's own code when it refused the upload (for
-example `trial_limit`, `validation_error`, `agentack_timeout`, `agentack_unreachable`; then `status` is set).
+example `trial_limit`, `validation_error`, `site_changed`, `agentack_timeout`, `agentack_unreachable`; then `status` is set).
 Whenever AgenTack says why, `reason` holds its sentence.
+`site_changed` (`status` 409): the site was changed while this build ran, so nothing was published and no AI credits
+are charged; it isn't tried again. `reason` says so in this service's words and asks to send the message again.
 
 ## Usage totals
 
@@ -726,7 +734,7 @@ Before the stream starts (and for the lead search routes):
 | 422 | `image_too_large` | The images can't be made small enough for the account's limits. |
 | 429 | `rate_limited` | The account's or IP's build allowance or plan limit, or the daily lead searches; `Retry-After` (seconds) for daily limits. |
 | 429 | `too_many_failures` | AI credits are on and AgenTack refuses the account for now because of too many failed runs. |
-| 502 | `agentack_unavailable` | AgenTack couldn't be reached to check the credential, or returned no account id, or no upload limits for a guest or Free account. |
+| 502 | `agentack_unavailable` | AgenTack couldn't be reached to check the credential, or returned no account id, or no upload limits for a guest or Free account; or the live site couldn't be read for a change. |
 | 503 | `daily_cap` | AI credits are on and AgenTack's daily cap for credits is reached. |
 | 503 | `credits_unavailable` | AI credits are on and AgenTack's credits app gave no usable answer; nothing was built (`Retry-After`). |
 | 503 | `busy` | The service runs its maximum number of builds (or lead searches), is restarting, or spent its daily LLM budget (or the lead finder's) (`Retry-After`). |

@@ -34,7 +34,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from agent import checks, events, limits, preview, render, screenshots
+from agent import checks, events, limits, owner_edits, preview, render, screenshots
 from agent import credits as ai_credits
 from agent.leads import categories as lead_categories
 from agent.leads import jobs as lead_jobs
@@ -523,20 +523,10 @@ def create_app(
                 log.info("build.not_started code=update_limit")
                 raise ApiError(403, "update_limit", "This account has used all of its site updates.")
 
-        images, uploads = [], []
-        if body.images:
-            current = chat["files"] if chat and chat["files"] else []
-            try:
-                images = await asyncio.to_thread(
-                    prepare_images, [i.model_dump() for i in body.images], site_limits, current
-                )
-            except ImageError as exc:
-                raise ApiError(422, exc.code, exc.message) from None
-            if reader is not None:  # checked above; the build thread reads them before anything else does
-                uploads = [i.model_dump() for i in body.images]
-
         now = clock()
         builds.reserve(chat_id, now)
+        images, uploads = [], []
+        by_hand, base_version = None, None
         pending = None
         reservation = None
         action = "edit" if site_id else "build"  # AI credits; answering questions is a new run of its own
@@ -547,6 +537,21 @@ def create_app(
             )
 
         try:
+            if site_id and mode != "rename" and settings.agent_read_live_site:
+                # Before anything is counted, charged or asked of a model. The chat is read again: a change that was
+                # still running a moment ago may have published since.
+                chat = await asyncio.to_thread(owned_chat, chat_id, owner)
+                base_version, chat["files"], by_hand = await asyncio.to_thread(_read_live, agentack, chat)
+            if body.images:
+                current = chat["files"] if chat and chat["files"] else []
+                try:
+                    images = await asyncio.to_thread(
+                        prepare_images, [i.model_dump() for i in body.images], site_limits, current
+                    )
+                except ImageError as exc:
+                    raise ApiError(422, exc.code, exc.message) from None
+                if reader is not None:  # checked above; the build thread reads them before anything else does
+                    uploads = [i.model_dump() for i in body.images]
             if mode == "answers":
                 pending = await asyncio.to_thread(store.take_pending, chat_id)  # only one answer wins
                 if pending is None:
@@ -627,6 +632,8 @@ def create_app(
                 "agentack": agentack,
                 "site_id": site_id,
                 "files": chat["files"] if chat else None,
+                "by_hand": by_hand,
+                "base_version": base_version,
                 "allow_name": kind != limits.TRIAL,
                 "limits": site_limits,
                 "ask": mode == "ask",
@@ -884,6 +891,8 @@ def create_app(
                 made_up=job["made_up"],
                 before_build=job["before_build"],
                 history=job["history"],
+                by_hand=job["by_hand"],
+                base_version=job["base_version"],
                 stock=stock,
                 draw=draw,
                 changes_only=settings.llm_edit_mode == "patch",
@@ -945,7 +954,8 @@ def create_app(
             )
         elif event.type == "published":
             store.delete_draft(chat_id)  # the live site replaces the draft; its links stop working
-            store.set_site(chat_id, now=now, url=d["url"], site_id=d["site_id"], version=d["version"], files=event.files)
+            store.set_site(chat_id, now=now, url=d["url"], site_id=d["site_id"], version=d["version"], files=event.files,
+                           owner_edits=event.internal.get("owner_edits"))
             store.add_message(chat_id, "service", f"Published version {d['version']}: {d['url']}", now)
         elif event.type == "renamed":
             store.set_site(chat_id, now=now, url=d["url"])
@@ -954,7 +964,7 @@ def create_app(
             store.delete_draft(chat_id)  # at once: every preview link of this chat stops working
             store.add_message(chat_id, "service", f"Refused: {d['reason']}", now)
         elif event.type == "failed":
-            store.add_message(chat_id, "service", f"Failed: {d['code']}", now)
+            store.add_message(chat_id, "service", f"Failed: {d['code']}", now, {"reason": d["reason"]} if d.get("reason") else None)
 
     return app
 
@@ -967,6 +977,26 @@ def _check_key(agentack: AgenTackClient) -> dict:
             raise ApiError(401, "unauthorized", "invalid or expired AgenTack key or token", {"WWW-Authenticate": "Bearer"}) from None
         log.warning("agentack.account_check_failed code=%s", exc.code)
         raise ApiError(502, "agentack_unavailable", "could not check the key with AgenTack; try again") from None
+
+
+def _read_live(agentack: AgenTackClient, chat: dict) -> tuple[int, list[SiteFile], owner_edits.Edits]:
+    """The live version, its files, and what the owner changed there since this chat last published."""
+    try:
+        version, files = agentack.read_site(chat["site_id"])
+    except AgenTackError as exc:
+        log.warning("build.not_started code=live_site_unread status=%d reason=%s", exc.status, exc.code[:64])
+        if exc.status == 401:
+            raise ApiError(401, "unauthorized", "invalid or expired AgenTack key or token", {"WWW-Authenticate": "Bearer"}) from None
+        if exc.status == 404:
+            raise ApiError(404, "not_found", "This site is no longer on AgenTack, so it can't be changed.") from None
+        raise ApiError(
+            502, "agentack_unavailable",
+            "I couldn't read your live site, so I changed nothing and you weren't charged. Try again in a minute.",
+        ) from None
+    files = [owner_edits.as_ours(f) for f in files]
+    # The same version: whatever differs from what we sent (a cleaned SVG) is AgenTack's own doing.
+    ours = files if version == chat["site_version"] or not chat["files"] else [owner_edits.as_ours(f) for f in chat["files"]]
+    return version, files, owner_edits.compare(ours, files, owner_edits.Edits.from_dict(chat["owner_edits"]))
 
 
 def _bearer(request: Request) -> str:
@@ -991,7 +1021,7 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
-_MESSAGE_EXTRAS = ("questions", "made_up", "suggestions", "images")
+_MESSAGE_EXTRAS = ("questions", "made_up", "suggestions", "images", "reason")
 
 
 def _message_json(m: dict) -> dict:

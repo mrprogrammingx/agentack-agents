@@ -71,6 +71,9 @@ class MasterPlan(BaseModel):
     asked_to_go: list[str] = Field(
         default_factory=list,
         description="Only on a change to an existing site: every page, section or fact of the current site the request asks to remove or replace, copied as it stands there")
+    owner_texts_asked: list[str] = Field(
+        default_factory=list,
+        description="Only when the input lists texts the owner changed or deleted by hand: each of them the request asks to change, replace or bring back, copied exactly from that list")
     content_notes: str = Field(default="", description="Facts the person gave; what is missing, never invented")
     photo_queries: list[str] = Field(
         default_factory=list,

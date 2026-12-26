@@ -100,6 +100,7 @@ class FakeAgenTack:
         self.accounts: dict[str, str | None] = dict(accounts or {})
         self.account: dict = {}  # what GET /v1/account says instead of account_json's
         self.taken_names: set[str] = set()
+        self.unreadable = False  # GET /v1/sites/{id}/content answers 503
         self.sites: dict[str, dict] = {}
         self.requests: list[tuple[str, str, dict | None]] = []
         self._errors: list[tuple[int, str, str, str]] = []
@@ -158,13 +159,19 @@ class FakeAgenTack:
             self.sites[site_id] = {"files": body["files"], "version": 1, "slug": slug}
             return httpx.Response(201, json=self._site_json(site_id))
         if path.startswith("/v1/sites/"):
-            site_id = path.rsplit("/", 1)[-1]
+            site_id, _, part = path.removeprefix("/v1/sites/").partition("/")
             if site_id not in self.sites:
                 return _error(404, "not_found", "site not found")
             site = self.sites[site_id]
+            if part == "content" and request.method == "GET":
+                if self.unreadable:
+                    return _error(503, "storage_unavailable", "The site's files could not be read. Try again.")
+                return httpx.Response(200, json={"version": site["version"], "files": sorted(site["files"], key=lambda f: f["path"])})
             if request.method == "PUT":
-                if problem := _validate(body):
+                if problem := _validate(body, extra="base_version"):
                     return _error(422, "validation_error", problem)
+                if body.get("base_version", site["version"]) != site["version"]:
+                    return _error(409, "site_changed", f"The site has changed since version {body['base_version']}; nothing was updated.")
                 site.update(files=body["files"], version=site["version"] + 1)
                 return httpx.Response(200, json=self._site_json(site_id))
             if request.method == "PATCH":
@@ -192,9 +199,9 @@ def _error(status: int, code: str, message: str = "", reason: str = "") -> httpx
     return httpx.Response(status, json={"error": {"code": code, "message": message, **({"reason": reason} if reason else {})}})
 
 
-def _validate(body, allow_name: bool = False) -> str | None:
+def _validate(body, allow_name: bool = False, extra: str = "") -> str | None:
     """A strict subset of AgenTack's schema: exact keys, index.html required. PUT refuses "name"."""
-    allowed = {"files", "name"} if allow_name else {"files"}
+    allowed = {"files", "name"} if allow_name else {"files", extra}
     if not isinstance(body, dict) or "files" not in body or not set(body) <= allowed:
         return "unknown or missing fields"
     for f in body["files"]:

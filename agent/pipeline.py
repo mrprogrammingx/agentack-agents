@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, bare, checks, claims_fix, dead_ends, details, facts, i18n, keep, mend, mood, pages, quality, render, reword, structure, usage, wording
+from agent import autofix, bare, checks, claims_fix, dead_ends, details, facts, i18n, keep, mend, mood, owner_edits, pages, quality, render, reword, share, structure, usage, wording
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -41,6 +41,8 @@ _NAME_REFUSED_STATUSES = (403, 409, 422)
 # 422s the Builder cannot fix by changing files.
 _UNFIXABLE_422 = {"name_unavailable", "name_not_allowed"}  # and a full account (AgenTackError.about_the_account)
 _MAX_EVENT_PATH = 200
+# The live site was changed while the change was made (409 site_changed): nothing is published, charged or tried again.
+SITE_CHANGED = "Your site changed while I was working, so I didn't publish. Send your message again."
 # What the person sees when a site is refused as unsafe: fixed words in their language, never the
 # model's own text (agent/i18n.py). This is the English one.
 SAFETY_REFUSAL = i18n.text("refused", "en")
@@ -125,6 +127,8 @@ def run_pipeline(
     screen: Callable[[], Screened] | None = None,
     left_out_pictures: tuple[int, ...] = (0, 0, 0),
     history: str = "",
+    by_hand: owner_edits.Edits | None = None,
+    base_version: int | None = None,
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -144,7 +148,9 @@ def run_pipeline(
     with `fix_changes_only`, only a fix round does.
     `screen` (agent/screenshots.py, when on) checks this request's uploads before any other model sees them and
     returns the pictures to use; they join `images`. `left_out_pictures` (left out, over the limit, not checked) carries an
-    earlier run's counts over a round of questions.
+    earlier run's counts over a round of questions. `by_hand`: what the owner changed on the live site outside the
+    chat; the change keeps it (agent/owner_edits.py). `base_version`: the version `current_files` are; the update is
+    refused by AgenTack if the site has another by then.
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
     try:
@@ -159,7 +165,7 @@ def run_pipeline(
                 for event in _run(
                     request, llms, agentack, models, site_id, current_files, allow_name, limits,
                     ask, draft_plan, answers, images or [], made_up, before_build, stock, draw, changes_only,
-                    fix_changes_only, screen, left_out_pictures, history,
+                    fix_changes_only, screen, left_out_pictures, history, by_hand, base_version,
                 ):
                     if event.type in ("questions", "published", "refused", "failed"):
                         outcome = event.type
@@ -177,7 +183,7 @@ def run_pipeline(
 
 def _refused_by_agentack(exc: AgenTackError) -> Event:
     """AgenTack's refusal in its own words, in the log and for the page. A full account always has the same code."""
-    reason = clip(exc.message, 500)
+    reason = SITE_CHANGED if exc.code == "site_changed" else clip(exc.message, 500)
     log.warning("pipeline.agentack_refused status=%d code=%s rule=%s reason=%s", exc.status, clip(exc.code, 64),
                 clip(exc.reason, 40) or "-", reason or "-")
     data = {"code": clip(exc.about_the_account or exc.code, 64), "status": exc.status}
@@ -221,9 +227,10 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
     ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None, changes_only=False,
-    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0), history="",
+    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0), history="", by_hand=None, base_version=None,
 ) -> Iterator[Event]:
     follow_up = site_id is not None
+    by_hand = by_hand or owner_edits.Edits()
     # The style the site was built in ("" from before styles); None for a new site.
     current_style = styles.of_site(current_files or []) if follow_up else None
 
@@ -257,7 +264,8 @@ def _run(
                 })
                 return
         else:
-            plan = planner.plan(llms.planner, models.planner, request, current_files, style=current_style, limits=limits)
+            plan = planner.plan(llms.planner, models.planner, request, current_files, style=current_style, limits=limits,
+                                by_hand=owner_edits.note(by_hand))
     if plan.refusal.strip():
         yield Event("refused", {"reason": clip(plan.refusal, 300)})
         return
@@ -326,13 +334,24 @@ def _run(
             images = [*images, *stock.photos(queries, limits, [f for f, _ in images], fits=fits, categories=kinds,
                                              summary=plan.summary, roles=roles, shop=shop)]
 
+    # A change to a live site: what the person said may go, and what they changed there by hand and this doesn't touch.
+    asked = keep.Asked(request, plan)
+    guard = owner_edits.Guard(by_hand, list(current_files or []) if follow_up else [], asked, plan.owner_texts_asked)
+    if told := guard.told():
+        plan = plan.model_copy(update={"content_notes": f"{plan.content_notes}\n{told}".strip()})
+        made_up = owner_edits.without_old_made_up(made_up or [], current_files or [])
+        log.info("pipeline.by_hand texts=%d deleted=%d files=%d", len(guard.written), len(guard.deleted), len(by_hand.files))
+    their_files = {f.path for f in guard.carried}
     # Binary files ride along unchanged: the site's current ones, replaced or joined by new images.
     image_files = [f for f, _ in images]
     notes = [n for _, n in images]
     new_paths = {f.path for f in image_files}
-    carry = [f for f in current_files or [] if f.encoding == "base64" and f.path not in new_paths] + image_files
+    carry = [f for f in current_files or [] if (f.encoding == "base64" or f.path in their_files) and f.path not in new_paths] + image_files
     # The starter design system: every new site gets it; an existing site keeps it up to date if it has it.
-    if not follow_up or any(f.path == autofix.BASE_CSS for f in current_files or []):
+    own_base = next((f for f in current_files or [] if f.path == autofix.BASE_CSS and f.path in by_hand.files), None)
+    if own_base is not None and not restyle:  # the owner changed it: theirs stays
+        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [own_base]
+    elif not follow_up or any(f.path == autofix.BASE_CSS for f in current_files or []):
         carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css(plan.style)]
     carry_paths = {f.path for f in carry}
     # Our own sites (with base.css) are drawn in a browser before publishing; the person's own uploaded
@@ -379,7 +398,7 @@ def _run(
 
     # Only the person's own uploads may be a logo; only https addresses they gave may load as pictures.
     logos = quality.logo_paths(notes) | {
-        f.path for f in current_files or [] if f.encoding == "base64" and quality.is_logo_path(f.path)
+        f.path for f in current_files or [] if (f.encoding == "base64" or f.path in by_hand.files) and quality.is_logo_path(f.path)
     }
     uploaded = {f.path for f in carry}
     allowed_urls = frozenset(re.findall(r"https://[^\s\"'<>)]+", request))
@@ -396,7 +415,6 @@ def _run(
     owner = facts.collect(first_plan, given) if ours and not follow_up else []
     # A change to a live site: what the person said may go, and what they told us that this change doesn't touch.
     live = list(current_files or []) if follow_up else []
-    asked = keep.Asked(request, plan)
     guarded = keep.owner_facts(history, live, asked) if live else owner
     if not follow_up:
         plan = plan.model_copy(update={"headline": wording.true_headline(plan.headline, given)})
@@ -429,17 +447,27 @@ def _run(
                  and (not follow_up or bare.count(f.content) > bare.count(old.get(f.path, f.content))) else f for f in files]
         return put_back_facts(files) if put_back else files
 
-    shown = [f for f in current_files or [] if f.path not in new_paths] + image_files if current_files else None
+    # Pages and styles the AI left as the owner made them, and faults the live site has already: no reason for a round.
+    live_issues = {(i.path, re.sub(r"\d+", "#", i.detail)) for i in _static_issues(live, limits, allowed_urls, logos, uploaded)} if by_hand else set()
+
+    def not_theirs(found: list[Issue]) -> list[Issue]:
+        return [i for i in found if (i.path, re.sub(r"\d+", "#", i.detail)) not in live_issues] if by_hand else found
+
+    shown = owner_edits.brief([f for f in current_files or [] if f.path not in new_paths], their_files) + image_files if current_files else None
 
     def do_review(attempt: _Attempt) -> Review:
         with _timed("reviewing"):
             return reviewer.review(
-                llms.reviewer, models.reviewer, request, plan, attempt.files, follow_up,
+                llms.reviewer, models.reviewer, request, plan, owner_edits.brief(attempt.files, their_files), follow_up,
                 made_up=attempt.built.made_up, images=notes, restyle=restyle, doubts=attempt.doubts, limits=limits,
                 asked=issues if attempt.round else None,
             )
 
     def put_right(attempt: _Attempt) -> None:
+        reworded(attempt)
+        attempt.files = guard.restore(attempt.files)
+
+    def reworded(attempt: _Attempt) -> None:
         """What the Reviewer only wants said differently, said so here: free, and nothing else on the page moves."""
         # What it found invented is corrected where it stands. One that can't be placed is never worth a round.
         found = [n for n in attempt.review.not_given[:12] if not dead_ends.may_stay(n.words)]
@@ -505,7 +533,8 @@ def _run(
         bad = keep.serious([*checks.check_site(attempt.files, limits, allowed_urls), *(i for i in attempt.check_issues if i.category == quality.BROKEN)])
         if bad:
             bad = keep.new_faults(bad, faults_now(sorted({i.path for i in bad if i.path and i.category == quality.BROKEN})))
-        return keep.lost(live, attempt.files, asked, guarded), bad
+        by_owner = [("fact", w.text) if what == "gone" else ("back", w.was) for what, w in guard.missing(attempt.files)]
+        return [*by_owner, *keep.lost(live, attempt.files, asked, guarded)], bad
 
     attempts: list[_Attempt] = []
     issues: list[Issue] = []
@@ -529,13 +558,16 @@ def _run(
                 ),
                 rounds,
             )
-        files = [f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry
+        # Before the clean-up as well, which writes the share card and the like from the pages' own words.
+        start = guard.restore([f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry)
+        files = start
         files, fixed = autofix.autofix(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
-            allow_svg="svg" in limits.extensions, allow_scripts=not limits.trial_rules, whatsapp_green=green,
+            allow_svg="svg" in limits.extensions and share.FAVICON not in by_hand.gone, allow_scripts=not limits.trial_rules, whatsapp_green=green,
             heavy=heavy, given=given, off=off, said=said, not_first=not_first, no_contact="contact" in lacks,
             headline=plan.headline, alts=alts,
         )
+        files = guard.restore(guard.uncleaned(files, start)) if by_hand else files
         wanting = wanting or bool({autofix.NOTES_OUT, autofix.REQUESTS_OUT} & set(fixed))
         if not follow_up:
             files = facts.by_appointment(wording.true_headlines(files, given), given)
@@ -551,8 +583,8 @@ def _run(
                 files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before, not_hero=heavy | off | not_first)
             if ours and not follow_up:
                 wrong += structure.review_unmentioned(files, given)[0]
-            if wrong:
-                fixed_files = code_fixes(files, wrong)
+            if wrong := not_theirs(wrong):
+                fixed_files = guard.restore(code_fixes(files, wrong))
                 if fixed_files != files:
                     log.info("pipeline.mended round=%d issues=%d", rounds, len(wrong))
                     files = fixed_files
@@ -602,6 +634,8 @@ def _run(
                 found += [i for i in unmentioned if i not in found]
             # After the checks: a phone number put back in code is no reason to ask the Builder for an order band.
             files = put_back_facts(files)
+        files = guard.restore(files)
+        found = [*not_theirs(found), *guard.issues(files)]
         attempt = _Attempt(files, found, built, rounds, doubts=doubts, lessons=lessons)
         if all(i.category == "quality" for i in found):
             # Drawn with the other complaints still open too, so one fix round hears them all: a live build spent
@@ -699,10 +733,11 @@ def _run(
             still = quality.unprovided_claims(chosen.files, given, before)
             if cut or still:
                 log.info("pipeline.claims_cut texts=%d left=%d", cut, len(still))
+        chosen.files = guard.restore(chosen.files)
         # The files exactly as they are about to be sent: colours, trimmed lists and dropped pages came after the checks.
         final = checks.check_site(chosen.files, limits, allowed_urls)
         if ours and final:
-            chosen.files = whole(code_fixes(chosen.files, final), chosen.files)
+            chosen.files = guard.restore(whole(code_fixes(chosen.files, final), chosen.files))
         refused = checks.upload_problems(chosen.files, limits)
         fresh = [i for i in checks.check_site(chosen.files, limits, allowed_urls) if i not in chosen.check_issues]
         if refused or fresh:
@@ -728,7 +763,7 @@ def _run(
         try:
             with _timed("publishing"):
                 if follow_up:
-                    result = agentack.replace_site(site_id, chosen.files)
+                    result = agentack.replace_site(site_id, chosen.files, base_version)
                 elif name:
                     try:
                         result = agentack.create_site(chosen.files, name=name)
@@ -782,8 +817,17 @@ def _run(
             "published",
             {"url": result.url, "site_id": result.site_id, "version": result.version},
             files=chosen.files,
+            internal={} if base_version is None else {"owner_edits": by_hand.after(chosen.files).as_dict()},
         )
         return
+
+
+def _static_issues(files: list[SiteFile], limits: checks.Limits, allowed: frozenset[str], logos: set[str], uploaded: set[str]) -> list[Issue]:
+    """What the checks in code say of the live site as it is."""
+    style = styles.of_site(files)
+    return [*checks.check_site(files, limits, allowed), *quality.check_quality(files, logos=logos, uploaded=uploaded, request=None, before={}, not_hero=set()),
+            *structure.footer_pages_problems(files), *structure.contact_problems(files), *structure.order_band_problems(files, style),
+            *structure.section_visual_problems(files, style), *structure.band_repeat_problems(files)]
 
 
 # Words of a shop's photo searches that name no kind of goods: the shop itself, its look, its way of selling.

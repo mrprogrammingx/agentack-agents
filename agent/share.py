@@ -28,6 +28,11 @@ from agent.schemas import SiteFile
 
 FAVICON = "favicon.svg"
 FAVICON_MARK = "<!-- agentack:favicon -->"
+# Our icon after AgenTack cleaned it for a guest or Free site: the drawing is ours, the comment is gone.
+_CLEANED_ICON = re.compile(
+    r"""<svg xmlns="http://www\.w3\.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#[0-9a-f]{6}"/>"""
+    r"""<text x="32" y="32" dy="\.35em" text-anchor="middle" font-family="system-ui,sans-serif" font-size="38" font-weight="700" """
+    r"""fill="#(?:ffffff|111111)">[^<]{1,6}</text></svg>\s*""")
 MIN_SHARE_W, MIN_SHARE_H = 600, 315  # the least size (px) of a picture used as the share image
 SHARE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "avif", "gif"}
 DEFAULT_ACCENT = "#a4581f"  # base.css's own
@@ -255,7 +260,8 @@ def _add_icon(files: list[SiteFile], letter: str, uploaded: set[str]) -> list[Si
     if not needy:
         return files
     existing = next((f for f in files if f.path == FAVICON), None)
-    ours = existing is None or (existing.path not in uploaded and existing.encoding == "utf8" and FAVICON_MARK in existing.content)
+    ours = existing is None or (existing.path not in uploaded and existing.encoding == "utf8"
+                                and (FAVICON_MARK in existing.content or bool(_CLEANED_ICON.fullmatch(existing.content))))
     out = list(files)
     if ours:
         svg = favicon_svg(letter, accent_colour(files))

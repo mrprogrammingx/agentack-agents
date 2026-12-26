@@ -27,9 +27,13 @@ log = logging.getLogger(__name__)
 
 def plan(
     llm, model: str, request: str, current_files: list[SiteFile] | None = None, *, style: str | None = None,
-    limits: Limits | None = None,
+    limits: Limits | None = None, by_hand: str = "",
 ) -> MasterPlan:
+    """`by_hand`: what the owner changed on the site outside this chat (agent/owner_edits.note)."""
     content = _request_parts(request, current_files, limits)
+    if by_hand:
+        content += (f"\n\n## Changed by the owner by hand\n{by_hand}\nCopy into `owner_texts_asked` each text above that the request asks to "
+                    "change, replace or bring back, whatever language it is in; leave it empty when it asks for none.")
     if current_files and style is not None:
         content += (f"\n\n## Existing site: design style\n{style or 'classic (from before styles)'}\n"
                     "Return `style` empty unless the person clearly asks for a different look.")

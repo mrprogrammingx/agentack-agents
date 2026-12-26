@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS chats (
     messages     TEXT NOT NULL DEFAULT '[]',
     files        TEXT,
     pending      TEXT,            -- JSON while waiting for answers: plan, questions, request, images
-    made_up      TEXT             -- JSON: the made-up details of the published site
+    made_up      TEXT,            -- JSON: the made-up details of the published site
+    owner_edits  TEXT             -- JSON: what the owner changed on the site outside the chat (agent/owner_edits.py)
 );
 CREATE INDEX IF NOT EXISTS chats_updated_at ON chats(updated_at);
 CREATE INDEX IF NOT EXISTS chats_owner_updated ON chats(owner_hash, updated_at DESC, chat_id DESC);
@@ -152,6 +153,7 @@ class Store:
         chat["files"] = [SiteFile(**f) for f in json.loads(chat["files"])] if chat["files"] else None
         chat["pending"] = json.loads(chat["pending"]) if chat["pending"] else None
         chat["made_up"] = json.loads(chat["made_up"]) if chat["made_up"] else []
+        chat["owner_edits"] = json.loads(chat["owner_edits"]) if chat["owner_edits"] else None
         return chat
 
     def add_message(self, chat_id: str, role: str, text: str, now: float, extra: dict | None = None) -> None:
@@ -175,8 +177,9 @@ class Store:
         site_id: str | None = None,
         version=None,
         files: list[SiteFile] | None = None,
+        owner_edits: dict | None = None,
     ) -> None:
-        """Record a publish (site_id, version, files) or a rename (url only)."""
+        """Record a publish (site_id, version, files, and what the owner changed by hand) or a rename (url only)."""
         sets, args = ["site_url = ?", "updated_at = ?"], [url, now]
         if site_id is not None:
             sets.append("site_id = ?")
@@ -187,6 +190,9 @@ class Store:
         if files is not None:
             sets.append("files = ?")
             args.append(json.dumps([f.model_dump() for f in files]))
+        if owner_edits is not None:
+            sets.append("owner_edits = ?")
+            args.append(json.dumps(owner_edits))
         with closing(self._connect()) as conn, conn:
             conn.execute(f"UPDATE chats SET {', '.join(sets)} WHERE chat_id = ?", (*args, chat_id))
 
@@ -434,7 +440,7 @@ def _lead_job(row) -> dict:
 
 # ---- schema versions ---------------------------------------------------------------------------
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -453,6 +459,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     3 -> 4: the ledger table, created by _SCHEMA. Nothing else changes.
 
     4 -> 5: the credit_settlements table, created by _SCHEMA. Nothing else changes.
+
+    5 -> 6: chats gain `owner_edits` (empty for existing chats). Nothing is deleted.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     columns = {row[1] for row in conn.execute("PRAGMA table_info(chats)")}
@@ -477,6 +485,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         log.info("store.migrated version=4")
     if version < 5:
         log.info("store.migrated version=5")
+    if "owner_edits" not in columns:
+        with conn:
+            conn.execute("ALTER TABLE chats ADD COLUMN owner_edits TEXT")
+        log.info("store.migrated version=6")
 
 
 def _encode_cursor(updated_at: float, chat_id: str) -> str:
