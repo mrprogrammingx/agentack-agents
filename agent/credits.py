@@ -104,6 +104,38 @@ class Credits:
         return "drop" if response.status_code in PERMANENT else "retry"
 
 
+class SitesUnknown(Exception):
+    """AgenTack did not say which sites are gone: nothing may be deleted on a guess."""
+
+
+SITES_BATCH = 200  # site ids in one question
+SITE_STATES = ("live", "deleted", "unknown")
+
+
+def sites_status(credits: Credits, site_ids: list[str]) -> tuple[dict[str, str], list[str]]:
+    """What AgenTack knows of each site ("live", "deleted" or "unknown"; a missing id is unknown), and the ids of the
+    accounts deleted lately. Raises SitesUnknown for anything but a clear answer (an AgenTack without the route too)."""
+    states: dict[str, str] = {}
+    accounts: list[str] = []
+    for i in range(0, max(len(site_ids), 1), SITES_BATCH):  # also with no site: accounts may have gone
+        batch = site_ids[i : i + SITES_BATCH]
+        try:
+            response = credits._http.post("/internal/v1/sites/status", json={"site_ids": batch})
+        except Exception as exc:
+            raise SitesUnknown(type(exc).__name__) from None
+        data = _json(response)
+        if response.status_code != 200 or not isinstance(data, dict):
+            raise SitesUnknown(f"status {response.status_code}")
+        found, deleted = data.get("sites"), data.get("deleted_accounts")
+        if not isinstance(found, dict) or not set(found) <= set(batch) or not all(v in SITE_STATES for v in found.values()):
+            raise SitesUnknown("bad answer: sites")
+        if not isinstance(deleted, list) or not all(isinstance(a, str) and a.strip() for a in deleted):
+            raise SitesUnknown("bad answer: deleted_accounts")
+        states.update({s: found.get(s, "unknown") for s in batch})
+        accounts += deleted
+    return states, list(dict.fromkeys(accounts))
+
+
 class Reservation:
     """One run's reservation. `claim()` is true once, so the run is settled exactly once however many
     paths (the build thread, a request that failed early, the shutdown) try."""

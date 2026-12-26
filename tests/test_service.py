@@ -519,12 +519,14 @@ def test_key_ip_and_prompts_never_in_logs_or_db(env, caplog, credential):
 
 # ---- retention ---------------------------------------------------------------------------------
 
-def test_old_chats_are_deleted(env):
-    env.script_build()
-    old_chat = env.build()[1][0][1]["chat_id"]
+def test_old_chats_without_a_site_are_deleted(env):
+    def refused(headers):
+        env.llm.add((MasterPlan, plan(refusal="No.")))
+        return env.build(headers=headers)[1][0][1]["chat_id"]
+
+    old_chat = refused(AUTH)
     env.clock.now += 20 * 86400
-    env.script_build()
-    new_chat = env.build(headers=OTHER)[1][0][1]["chat_id"]
+    new_chat = refused(OTHER)
 
     env.clock.now += 11 * 86400  # old chat: 31 days idle; new chat: 11 days
     env.app.state.purge()

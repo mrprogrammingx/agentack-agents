@@ -450,8 +450,11 @@ def _run(
     # Pages and styles the AI left as the owner made them, and faults the live site has already: no reason for a round.
     live_issues = {(i.path, re.sub(r"\d+", "#", i.detail)) for i in _static_issues(live, limits, allowed_urls, logos, uploaded)} if by_hand else set()
 
+    their_fonts = not ours and bool(by_hand.files)  # a site its owner made: plain system fonts are their choice
+
     def not_theirs(found: list[Issue]) -> list[Issue]:
-        return [i for i in found if (i.path, re.sub(r"\d+", "#", i.detail)) not in live_issues] if by_hand else found
+        return [i for i in found if (i.path, re.sub(r"\d+", "#", i.detail)) not in live_issues
+                and not (their_fonts and i.detail.startswith(quality.NO_FONT))] if by_hand else found
 
     shown = owner_edits.brief([f for f in current_files or [] if f.path not in new_paths], their_files) + image_files if current_files else None
 
@@ -565,7 +568,7 @@ def _run(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions and share.FAVICON not in by_hand.gone, allow_scripts=not limits.trial_rules, whatsapp_green=green,
             heavy=heavy, given=given, off=off, said=said, not_first=not_first, no_contact="contact" in lacks,
-            headline=plan.headline, alts=alts,
+            headline=plan.headline, alts=alts, keep_fonts=their_fonts,
         )
         files = guard.restore(guard.uncleaned(files, start)) if by_hand else files
         wanting = wanting or bool({autofix.NOTES_OUT, autofix.REQUESTS_OUT} & set(fixed))

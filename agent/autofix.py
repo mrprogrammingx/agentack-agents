@@ -103,7 +103,7 @@ def autofix(
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
     whatsapp_green: bool = False, heavy: set[str] | None = None, given: str = "", off: set[str] | None = None,
     said: str | None = None, not_first: set[str] = frozenset(), no_contact: bool = False, headline: str = "",
-    alts: dict[str, str] | None = None,
+    alts: dict[str, str] | None = None, keep_fonts: bool = False,
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log). `heavy`: the pictures that are mostly
     text (quality.heavy_images; found here when not given). `given`: the person's own words, for the number a
@@ -113,7 +113,8 @@ def autofix(
     leaves the tiles alone. `not_first`: stock photos that never open a page (stock.NOT_FIRST). `no_contact`:
     a new site that needs a contact the person didn't give (dead_ends.close). `headline`: the plan's, for a new
     site's first screen that opens with nothing but the name (wording.set_headline). `alts`: what each stock photo
-    really shows (stock.photo_checker), its alt text wherever it stands."""
+    really shows (stock.photo_checker), its alt text wherever it stands. `keep_fonts`: a site its owner made; its
+    fonts are never swapped and none are added."""
     year = (today or date.today()).year
     notes: list[str] = []
     removed = {
@@ -149,7 +150,7 @@ def autofix(
     script = script_for(language)
     fonts = _named_fonts(css_text)
     # No web font named, or one without this language's letters: use the script's own pair.
-    swap = not fonts or not all(covers(script, f) for f in fonts)
+    swap = not keep_fonts and (not fonts or not all(covers(script, f) for f in fonts))
     if swap:
         fonts = list(dict.fromkeys([script.heading, script.body]))
         if any(_named_fonts(css_text)):
@@ -256,7 +257,7 @@ def autofix(
         link = f'<link rel="stylesheet" href="{font_link(fonts)}">'
         if swap and _HAS_FONT_LINK.search(html):
             html = _FONT_LINK_TAG.sub(link, html, count=1)
-        elif not _HAS_FONT_LINK.search(html) and "</head>" in html.lower():
+        elif not keep_fonts and not _HAS_FONT_LINK.search(html) and "</head>" in html.lower():
             html = re.sub(r"</head>", link + "</head>", html, count=1, flags=re.I)
             notes.append("added the web-font link")
         if script.rtl and not re.search(r"<html\b[^>]*\bdir\s*=", html, re.I):

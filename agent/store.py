@@ -90,6 +90,13 @@ CREATE TABLE IF NOT EXISTS credit_settlements (
     attempts    INTEGER NOT NULL DEFAULT 0,
     next_at     REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS deletion_marks (
+    kind     TEXT NOT NULL,     -- site, account: what AgenTack calls deleted while its chats are still here
+    subject  TEXT NOT NULL,     -- the site id, or the account hash
+    first_at REAL NOT NULL,     -- since which check, without a break
+    approved INTEGER NOT NULL DEFAULT 0,  -- the operator let it past the brake (agent/deletions.py)
+    PRIMARY KEY (kind, subject)
+);
 CREATE INDEX IF NOT EXISTS lead_jobs_owner ON lead_jobs(owner_hash, created_at DESC, job_id DESC);
 """
 
@@ -114,12 +121,26 @@ class Store:
 
     # ---- chats ----------------------------------------------------------------------------
 
-    def create_chat(self, chat_id: str, owner_hash: str, now: float) -> None:
+    def create_chat(self, chat_id: str, owner_hash: str, now: float, site: dict | None = None) -> None:
+        """`site`: the live site this chat starts from (site_id, site_url, site_version, files, owner_edits)."""
+        site = site or {}
+        files = json.dumps([f.model_dump() for f in site["files"]]) if site else None
+        edits = json.dumps(site["owner_edits"]) if site else None
         with closing(self._connect()) as conn, conn:
             conn.execute(
-                "INSERT INTO chats (chat_id, owner_hash, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                (chat_id, owner_hash, now, now),
+                "INSERT INTO chats (chat_id, owner_hash, created_at, updated_at, site_id, site_url, site_version, files, owner_edits)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (chat_id, owner_hash, now, now, site.get("site_id"), site.get("site_url"), site.get("site_version"), files, edits),
             )
+
+    def site_chat(self, owner_hash: str, site_id: str) -> str | None:
+        """The owner's most recently active chat for this site."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT chat_id FROM chats WHERE owner_hash = ? AND site_id = ? ORDER BY updated_at DESC, chat_id DESC LIMIT 1",
+                (owner_hash, site_id),
+            ).fetchone()
+        return row["chat_id"] if row else None
 
     def list_chats(self, owner_hash: str, limit: int, cursor: str | None = None) -> tuple[list[dict], str | None]:
         """One page of an owner's chats, most recently updated first, and the cursor for the next page.
@@ -225,9 +246,40 @@ class Store:
             conn.execute("UPDATE chats SET made_up = ? WHERE chat_id = ?", (json.dumps(made_up), chat_id))
 
     def delete_chats_before(self, cutoff: float) -> int:
-        """Delete chats not updated since `cutoff` (retention), with their drafts."""
+        """Delete chats without a site not updated since `cutoff` (retention), with their drafts. A chat with a site
+        goes only with its site or its account (agent/deletions.py)."""
+        return self._delete_chats("site_id IS NULL AND updated_at < ?", [(cutoff,)])
+
+    def chat_keys(self) -> list[dict]:
+        """Every chat's id, owner and site."""
+        with closing(self._connect()) as conn:
+            return [dict(r) for r in conn.execute("SELECT chat_id, owner_hash, site_id FROM chats ORDER BY chat_id")]
+
+    def delete_chats(self, chat_ids: list[str]) -> int:
+        return self._delete_chats("chat_id = ?", [(c,) for c in chat_ids])
+
+    def mark_deleted(self, site_ids: list[str], owner_hashes: set[str], now: float) -> dict[tuple[str, str], dict]:
+        """Keep since when AgenTack has called these sites and accounts deleted (agent/deletions.py), and forget all it
+        doesn't call so now. Returns deletion_marks()."""
+        reported = [*(("site", s) for s in site_ids), *(("account", o) for o in sorted(owner_hashes))]
         with closing(self._connect()) as conn, conn:
-            count = conn.execute("DELETE FROM chats WHERE updated_at < ?", (cutoff,)).rowcount
+            old = {(r["kind"], r["subject"]) for r in conn.execute("SELECT kind, subject FROM deletion_marks")}
+            conn.executemany("DELETE FROM deletion_marks WHERE kind = ? AND subject = ?", sorted(old - set(reported)))
+            conn.executemany("INSERT OR IGNORE INTO deletion_marks (kind, subject, first_at) VALUES (?, ?, ?)", [(*r, now) for r in reported])
+        return self.deletion_marks()
+
+    def deletion_marks(self) -> dict[tuple[str, str], dict]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT kind, subject, first_at, approved FROM deletion_marks ORDER BY first_at, kind, subject").fetchall()
+        return {(r["kind"], r["subject"]): {"first_at": r["first_at"], "approved": bool(r["approved"])} for r in rows}
+
+    def approve_deletions(self, first_before: float) -> int:
+        with closing(self._connect()) as conn, conn:
+            return conn.execute("UPDATE deletion_marks SET approved = 1 WHERE first_at <= ?", (first_before,)).rowcount
+
+    def _delete_chats(self, where: str, each: list[tuple]) -> int:
+        with closing(self._connect()) as conn, conn:
+            count = sum(conn.execute(f"DELETE FROM chats WHERE {where}", args).rowcount for args in each)
             conn.execute("DELETE FROM drafts WHERE chat_id NOT IN (SELECT chat_id FROM chats)")
             return count
 
@@ -440,7 +492,7 @@ def _lead_job(row) -> dict:
 
 # ---- schema versions ---------------------------------------------------------------------------
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -461,6 +513,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     4 -> 5: the credit_settlements table, created by _SCHEMA. Nothing else changes.
 
     5 -> 6: chats gain `owner_edits` (empty for existing chats). Nothing is deleted.
+
+    6 -> 7: the deletion_marks table, created by _SCHEMA. Nothing else changes.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     columns = {row[1] for row in conn.execute("PRAGMA table_info(chats)")}
@@ -489,6 +543,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         with conn:
             conn.execute("ALTER TABLE chats ADD COLUMN owner_edits TEXT")
         log.info("store.migrated version=6")
+    if version < 7:
+        log.info("store.migrated version=7")
 
 
 def _encode_cursor(updated_at: float, chat_id: str) -> str:

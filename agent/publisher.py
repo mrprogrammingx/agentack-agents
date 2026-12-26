@@ -77,6 +77,9 @@ class AgenTackClient:
             raise AgenTackError(200, "bad_response", "response is missing version or files")
         return version, files
 
+    def site_url(self, site_id: str) -> str:
+        return _result(self._request("GET", f"/v1/sites/{quote(site_id, safe='')}"), site_id=site_id).url
+
     def replace_site(self, site_id: str, files: list[SiteFile], base_version: int | None = None) -> PublishResult:
         """`base_version`: the version the files were made from; 409 site_changed if the site has another by now."""
         # PUT refuses "name"; renaming is PATCH only.

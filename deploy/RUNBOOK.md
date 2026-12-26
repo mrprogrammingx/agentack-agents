@@ -140,7 +140,21 @@ docker compose exec -T agents python -c "import sqlite3, sys; src = sqlite3.conn
 Or stop first and copy the file: `docker compose stop`, then
 `docker run --rm -v agentack-agents_agent_data:/data -v "$PWD":/out busybox cp /data/agentack-agents.sqlite3 /out/`,
 then `docker compose start`. The backup holds people's messages and site files: keep it private, and delete it
-after the retention period.
+within 30 days: it still holds the chats of sites and accounts deleted since.
+
+`retention.blocked` in the logs: AgenTack called so many sites deleted at once that no chat was deleted (docs/API.md, "How
+long chats are kept"). It repeats every hour until AgenTack's answer changes or you let the batch go. Look at what is
+waiting, and check on AgenTack that those sites really are gone:
+
+```bash
+docker compose exec -T agents python -m agent.deletions
+```
+
+Only if they are, let them go with the next hourly check:
+
+```bash
+docker compose exec -T agents python -m agent.deletions --approve
+```
 
 Stop:
 
