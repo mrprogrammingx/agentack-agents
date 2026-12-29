@@ -29,6 +29,7 @@
 .hero--band .button--ghost { background: transparent; border-color: var(--on-accent); color: var(--on-accent); }
 .section__head { margin-inline: auto; text-align: center; }
 .section__head .lead { margin-inline: auto; }
+.container > .section__head + p:last-child { margin-inline: auto; text-align: center; }
 .menu ~ .actions { justify-content: center; }
 .menu { list-style: none; margin: 0 auto; padding: 0; max-width: 44rem; text-align: start; }
 .menu > li { padding-block: var(--space-2); border-bottom: 1px dashed var(--line); }

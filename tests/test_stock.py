@@ -203,14 +203,14 @@ def test_a_real_no_still_skips_to_the_next_candidate():
     assert [n.role for _, n in found] == ["stock photo of dentist 2"] and len(llm.calls) == 2
 
 
-def test_at_most_twelve_checks_per_build_then_nobody_looks():
+def test_at_most_eighteen_checks_per_build_and_no_photo_nobody_looked_at():
     from agent.stock import MAX_FIT_CHECKS
 
-    assert MAX_FIT_CHECKS == 12  # a live shop with four kinds needed nine; the ninth photo went unlooked at
-    llm = FakeLLM([(PhotoFit, {"fits": False})] * 12)
+    assert MAX_FIT_CHECKS == 18  # six searches, each looking past two weak photos
+    llm = FakeLLM([(PhotoFit, {"fits": False})] * 18)
     check = photo_checker(llm, "r", "a dentist")
-    assert [check(jpeg(), "q") for _ in range(14)] == [False] * 12 + [None] * 2
-    assert len(llm.calls) == 12
+    assert [check(jpeg(), "q") for _ in range(20)] == [False] * 20
+    assert len(llm.calls) == 18
 
 
 def test_pipeline_asks_the_reviewer_model_whether_each_photo_fits():
@@ -237,3 +237,59 @@ def test_a_photo_of_other_goods_is_skipped_or_named_after_what_it_shows():
         ("images/stock-pottery-clay-wheel.webp", "stock photo of pottery, clay, wheel, hand"),
         ("images/stock-dried-flowers.webp", "stock photo of flower, vase"),
         ("images/stock-candles.webp", "stock photo of candle, flame")]
+
+
+# ---- the right trade, and a photo that welcomes ------------------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+from agent.stock import other_trade  # noqa: E402
+
+
+@pytest.mark.parametrize("tags,business,other", [
+    ("barber, man, haircut, shop", "a small hair salon, colour and blow-dry", True), ("beard, scissors, razor", "Friseursalon für alle, hair salon", True),
+    ("barber, man, haircut", "a barber shop, haircut and beard", False), ("shave, foam, man", "a men's grooming studio", False),
+    ("tattoo, needle, ink", "a beauty studio, nails and brows", True), ("surgeon, operating room", "a family dentist", True),
+    ("electrician, wires, panel", "a plumber, leaks and drains", True), ("mechanic, car, garage", "a plumber", True), ("mechanic, car, garage", "a car garage", False),
+    ("nightclub, party, crowd", "a garden restaurant with live music", True), ("butcher, meat, knife", "a bakery", True),
+    ("hairdresser, woman, salon", "a small hair salon", False), ("bread, bakery, dough", "a bakery", False), ("violin, music", "a violin teacher", False)])
+def test_a_photo_tagged_as_another_trade_is_never_used(tags, business, other):
+    assert bool(other_trade(tags, business)) is other
+    hits = {"q": [{"alt": tags, "src": {"large2x": "https://images.pexels.com/photos/1/a.jpeg"}}]}
+    assert (pexels(results=hits).photos(["q"], ACCOUNT_LIMITS, summary=business) == []) is other
+
+
+@pytest.mark.parametrize("answer", [{"harsh": True}, {"welcoming": False}, {"trade": "a barber shop", "same_trade": False}])
+def test_a_harsh_or_unwelcoming_photo_or_one_of_another_trade_is_turned_down_whatever_fits_says(answer):
+    llm = FakeLLM([(PhotoFit, {"fits": True, "look": "strong", **answer})])
+    assert photo_checker(llm, "r", "a small hair salon")(jpeg(), "hair salon") is False
+
+
+@pytest.mark.parametrize("business,style", [("a hair salon", "local"), ("a dentist", "clinic"), ("a plumber", "clinic"), ("a photographer", "portfolio")])
+def test_with_no_good_photo_the_first_screen_has_none(business, style):
+    llm = FakeLLM([(MasterPlan, plan(photo_queries=["one"], style=style, summary=business, first_screen="photo")), (PhotoFit, {"fits": True, "harsh": True}),
+                   (SiteFiles, site()), (Review, review())])
+    events = list(run_pipeline(business, llm=llm, agentack=FakeAgenTack().client(), models=Models("p", "b", "r"), stock=pexels()))
+    assert events[-1].type == "published" and not any(f.path.startswith("images/stock") for f in events[-1].files)
+    assert '"first_screen":"words"' in llm.calls[2].prompt.replace(" ", "").replace("\n", "")
+
+
+def test_after_five_refused_photos_a_search_ends_and_never_takes_the_sixth_unseen():
+    """A physiotherapist got a dining room: five photos were refused, and the sixth was taken by its tags alone."""
+    hits = {"therapy room": [{"alt": f"room {n}, light", "src": {"large2x": f"https://images.pexels.com/photos/{n}/a.jpeg"}} for n in range(9)]}
+    llm = FakeLLM([(PhotoFit, {"fits": False})] * 5)
+    assert pexels(results=hits).photos(["therapy room"], ACCOUNT_LIMITS, fits=photo_checker(llm, "r", "a physiotherapist")) == [] and len(llm.calls) == 5
+
+
+@pytest.mark.parametrize("background,style,kept", [("background #fdf8f3", "local", 1), ("background #1d120c", "local", 2), ("background #fdf8f3", "event", 2)])
+def test_a_light_site_shows_no_gloomy_photo_anywhere(background, style, kept):
+    """A salon in soft green showed a head of hair on black in its second section."""
+    def handler(request):
+        if request.url.host == "api.pexels.com":
+            q = request.url.params["query"]
+            return httpx.Response(200, json={"photos": [{"alt": f"A {q}", "src": {"large2x": f"https://images.pexels.com/photos/{q}/a.jpeg"}}]})
+        return httpx.Response(200, content=jpeg(color=(12, 10, 10) if "night" in str(request.url) else (190, 170, 150)))
+
+    llm = FakeLLM([(MasterPlan, plan(photo_queries=["day", "night"], style=style, color_palette=[background, "text #222222"])), (SiteFiles, site()), (Review, review())])
+    events = list(run_pipeline("A salon" + (" with a dark background" if "1d" in background else ""), llm=llm, agentack=FakeAgenTack().client(), models=Models("p", "b", "r"), stock=Pexels("k", transport=httpx.MockTransport(handler))))
+    assert sum(f.path.startswith("images/stock") for f in events[-1].files) == kept

@@ -25,6 +25,7 @@ REVIEWER_NOTES = {
 }
 _CORE = (_DESIGN / "base.css").read_text(encoding="utf-8")
 _SHARED = (_HERE / "shared.css").read_text(encoding="utf-8")
+_NEWEST = (_HERE / "look2.css").read_text(encoding="utf-8")
 _LAYERS = {s: (_HERE / f"{s}.css").read_text(encoding="utf-8") for s in STYLES}
 _PROMPTS = {s: (_HERE / f"{s}.md").read_text(encoding="utf-8") for s in STYLES}
 # The shop style's three palettes, by the shop's mood (the Planner picks one; shop.md and the Planner's prompt list them).
@@ -62,13 +63,22 @@ def shop_palettes_text() -> str:
 
 _PROMPTS["shop"] += shop_palettes_text()
 _MARK = re.compile(r"\A/\* agentack-style: ([a-z]+) \*/")
+_LOOK2 = "/* agentack-look: 2 */"
 
 
-def css(style: str = "") -> str:
-    """The base.css of a site in `style`; the core alone for "" (or anything unknown)."""
+def css(style: str = "", look: int = 1) -> str:
+    """The base.css of a site in `style`; the core alone for "" (or anything unknown). `look` 2 is what new sites get
+    (look2.css on top); a site built before it keeps look 1, so a small change never redraws its first screen."""
     if style not in STYLES:
         return _CORE
-    return f"/* agentack-style: {style} */\n{_CORE}\n{_SHARED}\n{_LAYERS[style]}"
+    if look < 2:
+        return f"/* agentack-style: {style} */\n{_CORE}\n{_SHARED}\n{_LAYERS[style]}"
+    return f"/* agentack-style: {style} */\n{_LOOK2}\n{_CORE}\n{_SHARED}\n{_LAYERS[style]}\n{_NEWEST}"
+
+
+def look_of(files: list[SiteFile]) -> int:
+    """2 for a site with the look of look2.css, else 1."""
+    return 2 if any(f.path == "base.css" and f.encoding == "utf8" and _LOOK2 in f.content[:200] for f in files) else 1
 
 
 def prompt(style: str) -> str:

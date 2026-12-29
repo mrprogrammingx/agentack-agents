@@ -1,0 +1,180 @@
+
+/* ==== look 2: every site built since better-design-2. Kept apart, and added only to those (styles.css(look=2)): a site
+   from before keeps the shapes its owner knows when a word on it changes. ==== */
+
+/* Photos here carry an inline height:auto and max-width:100% (agent/autofix.py), hence the !important on their sizes. */
+
+/* ---- Headlines: large, and never wider than their column. The sizes follow the column (cqi), and --long is the width of the
+   longest word in em, written by agent/look.py, so "Hochzeitsfotografie" or "երաժշտությամբ" takes the size it fits in. ---- */
+.hero > .container, .hero .hero__content, .hero--split > .container > :not(.hero__media, .hero__panel) { container-type: inline-size; }
+html .hero h1.fit { --size: clamp(2rem, 10.5cqi, 5.75rem); --fit: calc(97cqi / var(--long, 8)); font-size: min(var(--size), var(--fit)) !important;
+  max-width: none; line-height: 1.04; letter-spacing: -.022em; overflow-wrap: break-word; margin-bottom: var(--space-2); }
+html .hero h1.fit--short { --size: clamp(2.75rem, 15cqi, 8.5rem); line-height: .98; }
+html .hero.hero--split:not(.hero--bold) h1.fit:not(.fit--full) { --size: clamp(2.1rem, 13.5cqi, 5.75rem); }
+html .hero.hero--split:not(.hero--bold) h1.fit--full { --size: clamp(1.9rem, 10.5cqi, 4.5rem); }
+html .hero h1.fit--full { --size: clamp(1.9rem, 8.2cqi, 4.5rem); line-height: 1.08; }
+/* Letters joined or with tall marks and tails need their own spacing and more line. */
+html :is(:lang(ar), :lang(fa)) h1.fit { letter-spacing: 0; line-height: 1.3; }
+html :is(:lang(hy), :lang(ru), :lang(uk)) h1.fit { letter-spacing: -.01em; line-height: 1.12; }
+.section h2 { font-size: min(clamp(1.9rem, 4.6vw, 3.6rem), calc((100vw - 2.5rem) / var(--long, 8))); line-height: 1.08; overflow-wrap: break-word; }
+@media (min-width: 860px) { :is(.split, .menu-show, .section--aside > .container) h2 { font-size: min(clamp(1.9rem, 3.7vw, 3.2rem), calc(40vw / var(--long, 8)), calc(31rem / var(--long, 8))); } }
+html :is(:lang(ar), :lang(fa)) h2 { line-height: 1.35; }
+.section__head { margin-bottom: clamp(1.75rem, 4vw, 3rem); }
+.section__head.center :is(p, .lead), .center > p { margin-inline: auto; }
+.lead { font-size: clamp(1.1rem, 1.5vw, 1.35rem); }
+.big-words { font-size: clamp(1.9rem, 5vw, 4rem); line-height: 1.14; max-width: 20ch; }
+html :is(:lang(ar), :lang(fa)) .big-words { line-height: 1.45; }
+
+/* ---- First screens. Four that look nothing alike: agent/look.py settles which one, from the business and its photo. ---- */
+/* photo: the whole screen. The shade is one long soft fade, as dark as before behind the words. */
+html .hero.hero--photo > .container { padding-block: 16rem clamp(2.5rem, 6vw, 4.5rem) !important; }
+html .hero.hero--photo { min-height: min(calc(100svh - 5rem), 58rem); }
+.hero.hero--photo > .container::before { inset: 0 -100vw 0;
+  --deep: color-mix(in srgb, color-mix(in srgb, var(--dark) 50%, #000) 68%, transparent);
+  background: linear-gradient(0deg, var(--deep) calc(100% - 15.5rem), color-mix(in srgb, var(--deep) 82%, transparent) calc(100% - 12rem),
+    color-mix(in srgb, var(--deep) 48%, transparent) calc(100% - 7.5rem), color-mix(in srgb, var(--deep) 16%, transparent) calc(100% - 3.5rem), transparent); }
+@media (max-width: 640px) {
+  html .hero.hero--photo { min-height: min(82svh, 42rem) !important; padding-block: 0 !important; }
+  html .hero.hero--photo > .container { padding-block: 16rem 1.75rem !important; }
+}
+/* beside: the photo fills its half of the screen to the edges. */
+@media (min-width: 860px) {
+  html .hero.hero--split:not(.hero--boxed) { padding: 0 !important; min-height: min(calc(100svh - 6rem), 52rem); align-items: stretch; }
+  html .hero.hero--split:not(.hero--boxed) > .container { width: 100%; max-width: none; padding: 0 !important; margin: 0; gap: 0; align-items: stretch;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; }
+  html .hero.hero--split:not(.hero--boxed) > .container > :first-child { align-self: center; margin: 0;
+    padding-block: clamp(3rem, 6vw, 5rem); padding-inline: max(1.25rem, (100vw - var(--max)) / 2) clamp(2rem, 4.5vw, 4.5rem); }
+  html .hero.hero--split:not(.hero--boxed) .hero__media { margin: 0; padding: 0; min-height: 100%; align-self: stretch; }
+  html .hero.hero--split:not(.hero--boxed) .hero__media::before { display: none; }
+  html .hero.hero--split:not(.hero--boxed) .hero__media img { position: absolute; inset: 0; width: 100%; height: 100% !important; max-height: none; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
+}
+/* bold: a field of the site's dark colour, the words and the way to reach them very large (a trade people call). */
+.hero.hero--bold { background: var(--dark); color: var(--on-dark); }
+.hero--bold :is(h1, .lead, p, .eyebrow, dt, dd), .hero--bold a:not(.button) { color: var(--on-dark); }
+.hero--bold .eyebrow { opacity: .85; }
+.hero--bold .button--ghost { background: color-mix(in srgb, var(--on-dark) 14%, var(--dark)); color: var(--on-dark); border-color: color-mix(in srgb, var(--on-dark) 32%, transparent); }
+.hero--bold .actions .button { font-size: 1.15rem; min-height: 56px; }
+.hero--bold .actions .button:focus-visible { outline-color: var(--on-dark); }
+@media (min-width: 860px) {
+  html .hero.hero--bold:not(.hero--boxed) > .container { grid-template-columns: minmax(0, 1.28fr) minmax(0, .72fr) !important; }
+  html .hero.hero--bold .hero__media img { clip-path: polygon(14% 0, 100% 0, 100% 100%, 0 100%); }
+  html[dir="rtl"] .hero.hero--bold .hero__media img { clip-path: polygon(0 0, 86% 0, 100% 100%, 0 100%); }
+}
+/* wide (and a portfolio's): the headline across the page, then one photo from edge to edge. */
+html .hero.hero--wide, html .hero.hero--type:has(.hero__media img) { padding-block: clamp(2rem, 4.5vw, 4rem) 0 !important; }
+html .hero.hero--wide > .container, html .hero.hero--type:has(.hero__media img) > .container { padding-block: 0 !important; gap: clamp(1.5rem, 3vw, 2.5rem); }
+html :is(.hero--wide, .hero--type) .hero__media { width: 100vw; max-width: none; margin-inline: calc(50% - 50vw); margin-block-end: 0; }
+html :is(.hero--wide, .hero--type) .hero__media img { width: 100%; height: clamp(20rem, 56svh, 44rem) !important; max-height: none; aspect-ratio: auto; border-radius: 0; box-shadow: none; object-fit: cover; }
+@media (min-width: 860px) {
+  .hero--wide .hero__content { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: none; column-gap: clamp(2rem, 6vw, 6rem); row-gap: var(--space-2); align-items: end; }
+  .hero--wide .hero__content > * { grid-column: 1; margin-top: 0; }
+  .hero--wide .hero__content > h1 { grid-column: 1 / -1; grid-row: auto; }
+  .hero--wide .hero__content > .actions { grid-column: 2; }
+  .hero--wide .hero__content > .fact-row { grid-column: 1 / -1; grid-row: auto; }
+}
+/* Phones: the photo of every first screen runs from edge to edge, tall enough to be a picture. */
+@media (max-width: 859px) {
+  html .hero.hero--split { padding-block-end: 0 !important; }
+  html .hero.hero--split > .container { padding-block-end: 0 !important; }
+  html .hero.hero--split .hero__media { margin-inline: calc(50% - 50vw); width: 100vw; max-width: none; padding: 0; }
+  html .hero.hero--split .hero__media::before { display: none; }
+  html .hero.hero--split .hero__media img { width: 100%; max-height: none; aspect-ratio: 5 / 4 !important; border-radius: 0; box-shadow: none; }
+}
+@media (max-width: 640px) {
+  html .hero :is(.lead, p) { font-size: 1.0625rem; }
+  html .hero .actions .button { min-height: 50px; }
+  html :is(.hero--wide, .hero--type) .hero__media img { height: auto !important; aspect-ratio: 5 / 4 !important; }
+  html .hero.hero--wide > .container { gap: var(--space-3); }
+}
+
+/* ---- Photos. The same pair of words and photo never twice in one shape: agent/look.py hands the shapes out in turn. ---- */
+.split { gap: clamp(2rem, 5vw, 5rem); }
+@media (min-width: 860px) {
+  /* bleed: the photo runs off the side of the screen, larger than its words. */
+  .split.split--bleed { --out: max(1.25rem, (100vw - var(--max)) / 2); }
+  .split.split--bleed img { max-width: none !important; width: calc(100% + var(--out)) !important; aspect-ratio: auto; height: clamp(26rem, 44vw, 40rem) !important; border-radius: 0 !important; box-shadow: none !important; }
+  .split.split--bleed > :first-child:is(img, picture, :has(img)) img, .split.split--bleed > img:first-child { margin-inline-start: calc(var(--out) * -1); }
+  /* tall: a narrow upright photo beside a wide column of words. */
+  .split.split--tall { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
+  .split.split--tall:has(> :last-child:is(img, picture)), .split.split--tall:has(> :last-child img) { grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); }
+  .split.split--tall.split--reverse { grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); }
+  .split.split--tall.split--reverse:has(> :last-child img), .split.split--tall.split--reverse:has(> img:last-child) { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
+  .split.split--tall img { aspect-ratio: 4 / 5; }
+}
+/* over: a wide photo across the page, its words in a panel that rises into it. */
+.split.split--over { display: block !important; }
+.split.split--over > :is(img, picture, :has(> img:only-child)) { width: 100%; }
+.split.split--over img { width: 100%; aspect-ratio: 21 / 10; border-radius: var(--radius); box-shadow: none; }
+.split.split--over > :not(img, picture):not(:has(> img:only-child)) { background: var(--surface); color: var(--ink); border-radius: var(--radius); width: min(100% - 2rem, 44rem); max-width: none;
+  margin: clamp(-9rem, -10vw, -3.5rem) auto 0; padding: clamp(1.5rem, 4vw, 3.25rem); box-shadow: var(--shadow); z-index: 1; }
+.split.split--over > :not(img, picture):not(:has(> img:only-child)) :is(h2, h3) { color: var(--ink); }
+.split.split--over > :not(img, picture):not(:has(> img:only-child)) :is(p, li) { color: var(--copy); }
+/* One photo between two sections, and two of different height side by side. */
+html body .photo-band { margin: 0; max-height: none; line-height: 0; }
+html body .photo-band img { width: 100%; max-height: none; height: clamp(16rem, 46vw, 36rem) !important; object-fit: cover; }
+.photo-pair { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: clamp(.75rem, 2vw, 1.5rem); align-items: end; }
+.photo-pair img { width: 100%; height: auto; object-fit: cover; border-radius: var(--radius); aspect-ratio: 5 / 4; }
+.photo-pair > :last-child:is(img), .photo-pair > :last-child img { aspect-ratio: 4 / 5; }
+.section--accent { background: var(--accent); color: var(--on-accent); }
+.section--accent :is(h2, h3, p, .lead, dt, dd, li), .section--accent a:not(.button) { color: var(--on-accent); }
+.section--accent .button { background: var(--surface); border-color: var(--surface); color: var(--ink); }
+
+/* ---- The menu, the price list: names and prices large enough to be the design. ---- */
+.menu { max-width: none; }
+.menu > li { padding-block: clamp(1rem, 2vw, 1.5rem); border-bottom: 0; border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+:is(h3, h4, .eyebrow) + .menu > li:first-child { border-top: 0; }
+.menu > li:last-child { border-bottom: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
+.menu__line { align-items: baseline; gap: 1rem; justify-content: space-between; }
+.menu__dots { display: none; }
+.menu__name { font-size: clamp(1.3rem, 2.1vw, 1.75rem); font-weight: 600; line-height: 1.2; overflow-wrap: break-word; }
+.menu__price { font-family: var(--font-heading); font-size: clamp(1.3rem, 2.1vw, 1.75rem); font-weight: 600; line-height: 1.2; color: var(--accent); margin-inline-start: auto; }
+.section--dark .menu__price { color: var(--on-dark); }
+.menu__note { max-width: 44ch; margin-top: .35rem; }
+/* Few items with the page to themselves: one line each, very large, the words in the middle. */
+@media (min-width: 860px) {
+  .section > .container > .menu:not(:has(> :nth-child(6))) > li:has(> .menu__note) { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto; column-gap: clamp(1.5rem, 4vw, 4rem); align-items: baseline; }
+  .section > .container > .menu:not(:has(> :nth-child(6))) > li:has(> .menu__note) > .menu__line { display: contents; }
+  .section > .container > .menu:not(:has(> :nth-child(6))) > li > .menu__note { grid-column: 2; grid-row: 1; margin: 0; }
+  .section > .container > .menu:not(:has(> :nth-child(6))) > li:has(> .menu__note) .menu__price { grid-column: 3; grid-row: 1; }
+  .section > .container > .menu:not(:has(> :nth-child(6))) :is(.menu__name, .menu__price) { font-size: clamp(1.6rem, 2.9vw, 2.6rem); }
+}
+/* The list beside an upright photo that stays while the list scrolls past. */
+html body .menu-show { display: grid; gap: clamp(2rem, 5vw, 5rem); align-items: start; }
+.menu-show > * { min-width: 0; }
+.menu-show > :is(img, picture), .menu-show > :has(> img:only-child) { width: 100%; }
+html body .menu-show img { width: 100%; height: auto; max-height: none; aspect-ratio: 4 / 5; object-fit: cover; border-radius: var(--radius); }
+.menu-show .section__head, .split .section__head, .split .section__head.center { text-align: start; margin-inline: 0; }
+.split .section__head :is(p, .lead) { margin-inline: 0; }
+@media (min-width: 860px) { html body .menu-show { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); } .menu-show > :first-child { position: sticky; top: 2rem; } }
+@media (max-width: 859px) { html body .menu-show { grid-template-columns: minmax(0, 1fr); } html body .menu-show img { aspect-ratio: 5 / 4; } }
+.example-note { font-size: .95rem; color: var(--copy); margin: 0 0 var(--space-2); }
+.section--dark .example-note { color: var(--on-dark-copy); }
+.section__head.center + .example-note { text-align: center; }
+/* One fact alone, and the buttons under a centred heading, stand in the middle too. */
+.actions.center, .section > .container:has(> .section__head.center) > .actions { justify-content: center; }
+.section > .container > .fact-row:has(> :only-child) { display: block; max-width: 24rem; margin-inline: auto; text-align: center; }
+.big-words + :is(h2, h3, .section__head) { margin-top: var(--space-4); }
+.big-words + .button, .big-words + .actions { margin-top: var(--space-3); }
+/* An hour or an address is read, not admired: never as large as a headline. */
+.fact-row dd { font-size: clamp(1.15rem, 1.7vw, 1.45rem); overflow-wrap: break-word; }
+
+/* ---- Motion: slow, tied to the scroll, never hiding a word; still for people who asked for less of it and in browsers
+   that can't do it without a script. ---- */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    /* A section moves as one: parts moving on their own would touch each other on the way. */
+    .section > .container > :is(.split, .grid, .rows, .steps, .menu, .products, .tiles, .gallery, .feature-list) { animation: none; }
+    .section > .container { animation: settle linear both; animation-timeline: view(); animation-range: entry 0% entry 90%; }
+    :is(.split, .photo-band, .photo-pair, .menu-show) img { animation: breathe linear both; animation-timeline: view(); animation-range: cover 0% cover 100%; }
+    .hero__bg { animation: drift linear both; animation-timeline: scroll(); animation-range: 0 100svh; }
+  }
+}
+.photo-band { overflow: hidden; }
+@keyframes settle { from { translate: 0 2.5rem; } to { translate: 0 0; } }
+@keyframes breathe { from { object-position: 50% 38%; } to { object-position: 50% 62%; } }
+@keyframes drift { from { scale: 1; } to { scale: 1.08; } }
+/* One ground under the whole first screen: a tint behind the words alone stops half-way beside a tall photo. */
+.hero.hero--split .hero__content:not(.hero__panel) { background: none !important; }
+.big-words.center, .center > .big-words, .section--dark .big-words[style*="center"] { margin-inline: auto; }
+/* A few words right under a centred heading stay centred with it. */
+.section > .container:has(> .section__head.center) > p:not(.example-note) { margin-inline: auto; text-align: center; }

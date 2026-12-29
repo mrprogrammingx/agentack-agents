@@ -4,9 +4,11 @@ Words taken out in code (invented claims, requests nobody can answer, repeats) c
 had a photo beside nothing, and its name beside a photo. A photo left alone joins the words next to it; what has
 nothing to join goes, with the menu links to it."""
 
+import html as html_lib
 import re
 
 from agent import quality, structure
+from agent.checks import extension, resolve
 
 _TEXT = ("p", "li", "dd", "td", "blockquote", "figcaption", "address", "summary", "label")
 _LONE = re.compile(r"^[^.!?]{1,40}:$")
@@ -74,6 +76,84 @@ def notes(html: str) -> str:
         if n.tag in ("p", "span", "div", "figcaption", "small", "em", "li") and not n.children and quality.is_placeholder(structure.text_of(html, n)):
             edits.append((n.start, n.end, ""))
     return structure.splice(html, edits)
+
+
+_NOTHING = re.compile(
+    r"[\s\-–—−_.…·•:/|?*]*|n/?a|n\.a\.|tb[dac]|none|null|undefined|(?:to be|not yet) (?:confirmed|announced|added|decided|provided)|not (?:given|provided|specified|available)|coming soon|"
+    r"уточняется|уточнюється|не указан[оаы]?|не вказан[оаі]?|нет данных|նշված չէ|կճշտվի|غير محدد|غير متوفر|لم يحدد|نامشخص|تعیین نشده|"
+    r"por confirmar|sin especificar|a confirmar|não informado|à confirmer|non précisé|da confermare|non specificato|wird noch bekannt gegeben|nicht angegeben|belirtilmemiş", re.I)
+_LABELLED = re.compile(r"[^.!?:]{1,40}(?:\s*:\s*|\s+(?=[-–—]+$))(.*)", re.S)
+_SHOWS = ("img", "svg", "video", "picture", "iframe", "input", "a", "button", "form")
+
+
+def nothing(text: str) -> bool:
+    """No value at all: a dash, "TBD", "not given"."""
+    return bool(_NOTHING.fullmatch(" ".join(html_lib.unescape(text or "").split())))
+
+
+def _hollow(html: str, n) -> bool:
+    """A box that should hold a value and holds a dash or nothing. An icon alone ("Parking ✓") is a value."""
+    text = structure.text_of(html, n)
+    if text:
+        return nothing(text) and n.find("img", "picture", "video") is None
+    return n.find(*_SHOWS) is None and not any("icon" in c.classes for c in n.walk())
+
+
+def whole(html: str, n):
+    """`n`, or the box that holds nothing but it and its own heading."""
+    while (up := n.parent) is not None and up.tag in ("li", "div", "article", "figure", "td", "tr") and not {"container", "hero__content", "split", "hero"} & set(up.classes):
+        others = [c for c in up.children if c is not n]
+        if any(c.tag not in ("h3", "h4", "h5", "strong", "dt", "br") for c in others) or [c for c in others if c.start > n.start] \
+                or re.sub(r"<[^>]+>|\s", "", html[up.inner:n.start] if not others else "") or re.sub(r"<[^>]+>|\s", "", html[n.end:up.close]):
+            break
+        n = up
+    return n
+
+
+def empty_values(html: str) -> str:
+    """The page with no label that has only a dash after it ("Opening hours —"): the label goes too."""
+    for _ in range(4):
+        edits = []
+        for n in structure.tree(html).walk():
+            if n.end <= n.inner:
+                continue
+            if n.tag == "dl":
+                for box in [c for c in n.children if c.tag == "div"] or [n]:
+                    group: list = []  # dt+ dd+: one label (or a few) with its values
+                    groups = [group]
+                    for c in box.children:
+                        if c.tag == "dt" and group and group[-1].tag == "dd":
+                            group = []
+                            groups.append(group)
+                        if c.tag in ("dt", "dd"):
+                            group.append(c)
+                    for g in groups:
+                        values = [c for c in g if c.tag == "dd"]
+                        if values and all(_hollow(html, v) for v in values):
+                            edits.append((box.start, box.end, "") if len(groups) == 1 else (g[0].start, g[-1].end, ""))
+            elif n.tag == "tr":
+                cells = [c for c in n.children if c.tag == "td"]
+                named = any(c.tag == "th" for c in n.children)
+                values = cells if named else cells[1:]
+                if values and all(_hollow(html, v) and structure.text_of(html, v) for v in values):
+                    edits.append((n.start, n.end, ""))
+            elif n.tag in ("p", "li", "address", "h3", "h4") and n.find("ul", "ol", "dl", "p", "div", *_SHOWS) is None and (text := structure.text_of(html, n)):
+                m = _LABELLED.fullmatch(html_lib.unescape(text))
+                last = n.children[-1] if len(n.children) > 1 else None
+                if nothing(text) and len(text) < 40 and "icon" not in html[n.start:n.end] or m and m[1] and nothing(m[1]) or last is not None and n.tag == "li" and structure.text_of(html, last) \
+                        and _hollow(html, last) and not re.search(r"\S", re.sub(r"<[^>]+>", "", html[last.end:n.close])):
+                    box = whole(html, n)
+                    edits.append((box.start, box.end, ""))
+            elif "menu__price" in n.classes and structure.text_of(html, n) and _hollow(html, n):
+                edits += [(c.start, c.end, "") for c in n.parent.children if c is n or "menu__dots" in c.classes]
+        apart = []
+        for e in sorted(set(edits), key=lambda e: (e[0], -e[1])):
+            if not apart or e[0] >= apart[-1][1]:
+                apart.append(e)
+        if not apart:
+            return html
+        html = structure.splice(html, apart)
+    return html
 
 
 def labels(html: str) -> str:
@@ -161,3 +241,85 @@ def _unlink(html: str, sid: str) -> str:
             n = a.parent if a.parent is not None and a.parent.tag == "li" and len(a.parent.children) == 1 else a
             edits.append((n.start, n.end, ""))
     return structure.splice(html, edits)
+
+
+_MAP_HREF = re.compile(r"^https?://(?:[\w.-]*google\.[a-z.]+/maps|maps\.|goo\.gl/maps|(?:www\.)?openstreetmap|(?:www\.)?waze|yandex\.[a-z]+/maps|[\w.]*2gis)", re.I)
+_WHERE_ID = re.compile(r"find|visit|where|locat|contact|address", re.I)
+
+
+def no_made_up_map(files: list, given: str, addressed: bool) -> list:
+    """A new site without a map link when the person gave no address: a search for the shop's name finds somebody else's shop.
+    The button leads to the page's own section instead. `addressed`: they gave one."""
+    if addressed or _MAP_HREF.search(given) or re.search(r"https?://[^\s]*maps", given):
+        return files
+    numbers = set(re.findall(r"\d+", quality.plain(given)))
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or extension(f.path) != "html" or "http" not in f.content:
+            out.append(f)
+            continue
+        html, edits = f.content, []
+        root = structure.tree(html)
+        for a in root.walk():
+            href = html_lib.unescape(a.attrs.get("href") or "")
+            if a.tag != "a" or not _MAP_HREF.match(href) or set(re.findall(r"\d+", href)) & numbers:
+                continue
+            bar = next((p for p in structure._ancestors(a) if "action-bar" in p.classes), None)
+            if bar is not None:
+                box = bar if len([x for x in bar.walk() if x.tag == "a"]) == 1 else a
+                edits.append((box.start, box.end, ""))
+                continue
+            own = next((p.attrs["id"] for p in structure._ancestors(a) if p.tag == "section" and p.attrs.get("id")), "")
+            sid = own or next((n.attrs["id"] for n in root.walk() if n.tag == "section" and _WHERE_ID.search(n.attrs.get("id") or "")), "")
+            if sid:
+                name = structure.text_of(html, next(n for n in root.walk() if n.attrs.get("id") == sid).find("h1", "h2", "h3") or a) or structure.text_of(html, a)
+                classes = f' class="{" ".join(a.classes)}"' if a.classes else ""
+                edits.append((a.start, a.end, f'<a{classes} href="#{sid}">{" ".join(name.split())}</a>'))
+            else:
+                edits.append((a.start, a.end, ""))
+        out.append(f.model_copy(update={"content": structure.splice(html, sorted(set(edits)))}) if edits else f)
+    return out
+
+
+def working_links(files: list, before: dict[str, str] | None = None) -> list:
+    """No link to a section that isn't there, and no button that leads to where it stands already ("Find us" inside
+    #find-us): that one goes to the first screen. A menu entry goes whole, words in a sentence stay as words.
+    `before`: a live site's pages; a page is only looked at when it changed."""
+    pages = {f.path: f.content for f in files if f.encoding == "utf8" and extension(f.path) == "html"}
+    ids = {path: set(re.findall(r"""\sid\s*=\s*["']([^"']+)""", html)) for path, html in pages.items()}
+    out = []
+    for f in files:
+        if f.path not in pages or (before or {}).get(f.path) == f.content:
+            out.append(f)
+            continue
+        html = f.content
+        root = structure.tree(html)
+        hero = next((n for n in root.walk() if "hero" in n.classes), None)
+        actions = next((n for n in hero.walk() if "actions" in n.classes and n.find("a") is not None), None) if hero is not None else None
+        moved, edits = [], []
+        for a in root.walk():
+            page, _, sid = (a.attrs.get("href") or "").partition("#")
+            if a.tag != "a" or not sid or sid == "top" or "skip-link" in a.classes or "://" in page:
+                continue
+            target = resolve(f.path, page) if page else f.path
+            if target not in pages:
+                continue
+            up = list(structure._ancestors(a))
+            if sid not in ids[target]:
+                row = a.parent if a.parent is not None and a.parent.tag == "li" and len(a.parent.children) == 1 else a
+                alone = row is not a or "button" in a.classes or any(p.tag == "nav" for p in up)
+                edits.append((row.start, row.end, "") if alone else (a.start, a.end, html[a.inner:a.close]))
+            elif target == f.path and "button" in a.classes and any(p.attrs.get("id") == sid for p in up) and "hero" not in {c for p in up for c in p.classes}:
+                box = a
+                while box.parent is not None and box.parent.tag == "div" and len(box.parent.children) == 1 \
+                        and not structure.text_of(html, box.parent).replace(structure.text_of(html, a), "", 1).strip():
+                    box = box.parent
+                edits.append((box.start, box.end, ""))
+                if actions is not None and not moved and not any((x.attrs.get("href") or "") == f"#{sid}" for x in actions.walk()) \
+                        and sum(x.tag == "a" for x in actions.walk()) < 2:
+                    moved.append(f' <a class="button button--ghost" href="#{sid}">{html[a.inner:a.close]}</a>')
+        if moved:
+            edits.append((actions.close, actions.close, moved[0]))
+        html = structure.splice(html, sorted(edits))
+        out.append(f if html == f.content else f.model_copy(update={"content": html}))
+    return out

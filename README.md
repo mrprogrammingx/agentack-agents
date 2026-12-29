@@ -114,7 +114,8 @@ agent/
   keep.py         a change that would harm a live site (something lost unasked, a new serious fault) is not published
   owner_edits.py  what the owner changed on the live site by hand: found, told to the agents, put back if lost
   mend.py         what a check finds and code can put right, put right for free: a paid fix round is only for writing
-  bare.py         no section with only a title or a photo, no empty column, no label with nothing under it
+  orders.py       what the person asks of us (design, buttons, "no reviews") never stands on the site, in 12 languages; quoted words stay
+  bare.py         no section with only a title or a photo, no empty column, no label with nothing or only a dash after it
   wording.py      words put right in code: empty headlines, invented claims, the Reviewer's corrections, hours once
   mood.py         a cafe or a home party gets a light, warm page unless the person asks for dark
   finish.py       free design touches on a new site: readable text, fewer labels, varied sections, drawn first screens
@@ -125,6 +126,9 @@ agent/
   quality.py      final check before publishing: empty picture slots, logos not uploaded, wrong year, no web font
   share.py        share tags (Open Graph, Twitter) and the generated SVG icon, written in code by autofix
   action_bar.py   the phone-only quick-contact bar, built from the contact links a page already has
+  examples.py     sample hours, address, prices or menu on a new site, marked "Example", until the owner sends real ones
+  invented.py     the fact check: every sentence is held against the owner's words; invented services, rooms, features and "free" go
+  look.py         a new site's own look: first screen by business and photo, headline sizes, photo sections (styles/look2.css)
   jsonld.py       schema.org JSON-LD for a local business, only from facts the site's text states
   publisher.py    AgenTack API client: verify_key, create_site, replace_site, rename_site
   pipeline.py     orchestrator, yields events
@@ -161,7 +165,7 @@ cp .env.example .env   # then fill in the values
 | `LLM_PLANNER_PROVIDER`, `LLM_BUILDER_PROVIDER`, `LLM_REVIEWER_PROVIDER`, `LLM_BUILDER_FALLBACK_PROVIDER` | optional per-agent provider; empty = `LLM_PROVIDER` |
 | `LLM_BEDROCK_REGION` | region of the Bedrock client; empty = `AWS_REGION` |
 | `LLM_PLANNER_EFFORT`, `LLM_BUILDER_EFFORT`, `LLM_REVIEWER_EFFORT` | Bedrock only: `low`, `medium` or `high`; empty = the model's default |
-| `LLM_PLANNER_MAX_TOKENS`, `LLM_BUILDER_MAX_TOKENS`, `LLM_REVIEWER_MAX_TOKENS` | Bedrock only: output-token cap, default 16000 / 64000 / 8000 (the Builder fallback uses the Builder's) |
+| `LLM_PLANNER_MAX_TOKENS`, `LLM_BUILDER_MAX_TOKENS`, `LLM_REVIEWER_MAX_TOKENS` | Bedrock only: output-token cap, default 16000 / 64000 / 4000 (the Builder fallback uses the Builder's) |
 | `PIXABAY_API_KEY`, `PEXELS_API_KEY` | optional; stock photos for new sites whose person sent no photos of their own (Pixabay first). Empty = none |
 
 Switching LLM providers is a config change only: point `LLM_BASE_URL`, `LLM_API_KEY` and the model names at any

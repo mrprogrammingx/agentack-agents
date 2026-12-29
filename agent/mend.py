@@ -6,6 +6,7 @@ notes, a section about something they never mentioned, a first screen without it
 or Free site. Taking a small wrong thing out is always right; whatever still needs new words goes to the Builder.
 `fit_phone` answers the drawn-page complaints that a line of CSS settles."""
 
+import html as html_lib
 import json
 import re
 from datetime import date
@@ -71,15 +72,50 @@ def _without(html: str, words: str) -> str:
     return bare.labels(structure.splice(html, edits))
 
 
-def _no_relative_dates(html: str) -> str:
-    def words(m: re.Match) -> str:
-        text = m[0]
-        for word in quality.relative_dates(text):
-            text = re.sub(rf"\s*,?\s*{re.escape(word)}(?:['’]s)?(?!\w)", "", text)
-        return text if text == m[0] else re.sub(r"^(\s*)\W*(\w)", lambda k: k[1] + k[2].upper(), text)
+def _no_relative_dates(html: str, said: str = "", headline: str = "", name: str = "") -> str:
+    """The page without "tonight" and the like. Words the person put in quotes stay. A headline is never cut in half: the
+    first one is said anew (the plan's `headline`, else the site's `name`), another one goes whole."""
+    root, edits, kept = structure.tree(html), [], []
+    for n in root.walk():
+        if n.tag not in (*_LEAF, "h1", "a", "button", "summary") or any(p in kept or p.tag in ("title", "head") for p in structure._ancestors(n)):
+            continue
+        heading = n.tag in ("h1", "h2", "h3", "h4")
+        if not heading and any(c.tag not in _INSIDE for c in n.walk() if c is not n):
+            continue
+        text = html_lib.unescape(structure.text_of(html, n))
+        if quality.relative_dates(text) and not quality.relative_dates(text, said):
+            kept.append(n)  # the person's own quoted words
+        elif heading and quality.relative_dates(text, said):
+            kept.append(n)
+            new = next((w for w in (headline, name) if w.strip() and not quality.relative_dates(w, said)), "") if n.tag == "h1" else ""
+            if new:
+                edits.append((n.inner, n.close, html_lib.escape(new, quote=False)))
+            elif n.tag != "h1":  # an <h1> with nothing to say instead is for the Builder
+                edits.append((n.start, n.end, ""))
+        elif n.tag == "p" and not n.children and quality.relative_dates(text, said):
+            kept.append(n)
+            left = []
+            for s in _SENTENCE.split(text):
+                cut = _cut_dates(s, said)
+                if cut == s or len(re.findall(r"\w+", cut)) > 2:  # "Baked." is no sentence
+                    left.append(cut)
+            edits.append((n.inner, n.close, html_lib.escape(" ".join(left), quote=False)) if left else (n.start, n.end, ""))
+    spans = [(n.start, n.end) for n in kept]
+    at = m.end() if (m := re.search(r"<body[^>]*>", html, re.I)) else 0
+    for m in re.finditer(r"(?<=>)[^<]+(?=<)", html):
+        if m.start() >= at and not any(a <= m.start() < b for a, b in spans) and (new := _cut_dates(m[0], said)) != m[0]:
+            edits.append((m.start(), m.end(), new))
+    return structure.splice(html, sorted(edits)) if edits else html
 
-    head, body = re.match(r"(.*?<body[^>]*>)?(.*)", html, re.S).groups()
-    return (head or "") + re.sub(r"(?<=>)[^<]+(?=<)", words, body)
+
+_INSIDE = ("br", "span", "strong", "em", "b", "i", "small", "bdi", "time")
+
+
+def _cut_dates(text: str, said: str) -> str:
+    out = text
+    for word in quality.relative_dates(text, said):
+        out = re.sub(rf"\s*,?\s*{re.escape(word)}(?:['’]s)?(?!\w)", "", out, flags=re.I)
+    return text if out == text else re.sub(r"^(\s*)\W*(\w)", lambda k: k[1] + k[2].upper(), out)
 
 
 def _refs(html: str, page: str, paths: set[str], allowed: frozenset[str], planned: frozenset[str]) -> str:
@@ -140,7 +176,7 @@ def _photo_in_hero(html: str, page: str, files: list[SiteFile], photos: list[str
 
 
 def _page(html: str, f: SiteFile, files: list[SiteFile], issues: list[Issue], *, logos: set[str], photos: list[str],
-          given: str | None, allowed: frozenset[str], trial: bool, planned: frozenset[str]) -> str:
+          given: str | None, allowed: frozenset[str], trial: bool, planned: frozenset[str], headline: str = "", name: str = "") -> str:
     paths = {x.path for x in files}
     told = " ".join(i.detail for i in issues)
     root = structure.tree(html)
@@ -172,11 +208,11 @@ def _page(html: str, f: SiteFile, files: list[SiteFile], issues: list[Issue], *,
                 and quality._PICTURE_WORD.search(" ".join([*n.classes, n.attrs.get("id", "")])) and "url(" not in n.attrs.get("style", "")]
     brand = next((n for n in root.walk() if "brand" in n.classes), None)
     if brand is not None and brand in {p for n in out for p in structure._ancestors(n)} and not structure.text_of(html, brand):
-        name = next((n.attrs.get("alt", "") for n in out if n.tag == "img"), "")
+        site, brand_name = name, next((n.attrs.get("alt", "") for n in out if n.tag == "img"), "")
         out = [n for n in out if brand not in list(structure._ancestors(n))]
-        html = html[:brand.inner] + re.sub(r"\s*logo\s*$", "", name, flags=re.I).replace("<", "") + html[brand.close:]
+        html = html[:brand.inner] + re.sub(r"\s*logo\s*$", "", brand_name, flags=re.I).replace("<", "") + html[brand.close:]
         return _page(html, f, files, issues, logos=logos, photos=photos, given=given, allowed=allowed, trial=trial,
-                     planned=planned) if name else html
+                     planned=planned, headline=headline, name=site) if brand_name else html
     html = _cut(html, out)
     if "more than once" in told:
         seen, twice = set(), []
@@ -196,7 +232,7 @@ def _page(html: str, f: SiteFile, files: list[SiteFile], issues: list[Issue], *,
         html = _without(html, m[0])
     if given is not None:
         if "wrong the day after" in told:
-            html = _no_relative_dates(html)
+            html = _no_relative_dates(html, given, headline, name)
         scan = quality._Scan()
         scan.feed(html)
         for _kind, found in quality._made_up_facts(f'{scan.text} {" ".join(scan.hrefs)}', given):
@@ -217,7 +253,7 @@ def _page(html: str, f: SiteFile, files: list[SiteFile], issues: list[Issue], *,
 
 def mend(files: list[SiteFile], issues: list[Issue], *, logos: set[str] = frozenset(), uploaded: set[str] = frozenset(),
          not_hero: set[str] = frozenset(), given: str | None = None, allowed: frozenset[str] = frozenset(),
-         trial: bool = False, planned: frozenset[str] = frozenset()) -> tuple[list[SiteFile], bool]:
+         trial: bool = False, planned: frozenset[str] = frozenset(), headline: str = "", name: str = "") -> tuple[list[SiteFile], bool]:
     """The files with what these issues are about put right where code can, and whether a form or embed was left out."""
     named = {i.path for i in issues}
     files = [f for f in files if not any(i.path == f.path and i.detail.startswith("a logo file") for i in issues)]
@@ -228,7 +264,7 @@ def mend(files: list[SiteFile], issues: list[Issue], *, logos: set[str] = frozen
     for f in files:
         if _is_page(f) and f.path in named:
             html = _page(f.content, f, files, [i for i in issues if i.path == f.path], logos=logos, photos=photos, given=given,
-                         allowed=allowed, trial=trial, planned=planned)
+                         allowed=allowed, trial=trial, planned=planned, headline=headline, name=name)
             if html != f.content and 0 < _words(f.content) and _words(html) <= _words(f.content) / 2:
                 html = f.content  # most of the page went with it: that is a page to write, not to mend
             left_out = left_out or trial and any(f"<{t}" in f.content and f"<{t}" not in html for t in _TRIAL_TAGS)
