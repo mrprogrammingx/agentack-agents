@@ -64,6 +64,9 @@ def _books(fact: OwnerFact) -> bool:
     return fact.kind in ("feature", "service") and bool(_BOOKS.search(fact.said)) and bool(_OWNERS_VOICE.search(fact.said))
 
 
+_A_CONTROL = re.compile(r"(?i)\b(?:button|link)s?\W*$")
+
+
 def for_visitors(fact: OwnerFact, language: str = "en", talk: str = "", sites: bool = False) -> OwnerFact | None:
     """The fact as the site says it to its visitors, or None when code has no such words for it. `sites`: the owner makes
     sites, so "logo and colour palette" may be a service (orders.makes_sites)."""
@@ -71,6 +74,8 @@ def for_visitors(fact: OwnerFact, language: str = "en", talk: str = "", sites: b
     if fact.kind in ("feature", "service") and (orders.is_instruction(fact.label, sites) or orders.is_instruction(fact.said, sites)) \
             or not fact.value and orders.is_topic(fact.label):
         return None  # how the site should look, or what not to put on it
+    if fact.kind in ("feature", "contact") and not fact.value and (_A_CONTROL.search(fact.label) or _A_CONTROL.search(fact.said.strip(" .\"'”»"))):
+        return None  # "a 'Find us' button": how to build it, nothing to tell a visitor
     if _books(fact):
         return fact.model_copy(update={"label": APPOINTMENT[code], "value": ""}) if code in APPOINTMENT else None
     if fact.kind in ("contact", "date") and fact.label in _LABELS["en"]:
@@ -335,7 +340,7 @@ def restore(files: list[SiteFile], facts: list[OwnerFact], language: str = "en",
                 continue
         if fact.value:
             rows.append(f"<div><dt>{_esc(fact.label)}</dt><dd>{_value(fact)}</dd></div>")
-        else:
+        elif _esc(fact.label.rstrip(".") + ".") not in html:  # put back once, however often this runs
             words.append(fact.label.rstrip(".") + ".")
     root = structure.tree(html)
     row = next((n for n in root.walk() if n.tag == "dl" and "fact-row" in n.classes

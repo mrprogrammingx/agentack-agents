@@ -11,7 +11,7 @@ Only for sites with look 2 (styles.look_of); free, no model."""
 import html as html_lib
 import re
 
-from agent import quality, structure
+from agent import action_bar, quality, structure
 
 FIRST_SCREENS = ("photo", "beside", "bold", "wide", "words")
 _FALLBACK = {"local": "beside", "clinic": "beside", "portfolio": "wide", "event": "photo"}
@@ -243,23 +243,124 @@ def one_number(html: str) -> str:
     return structure.splice(html, sorted(edits)) if edits else html
 
 
-def header_button(html: str) -> str:
-    """A header without a button gets the first screen's main one, shown on computers only (phones keep their header)."""
+_ACTIONS = (("WhatsApp", _WHATSAPP), ("call", re.compile(r"^tel:")), ("book", re.compile(r"book|reserv", re.I)),
+            ("map", re.compile(r"google\.[a-z.]+/maps|maps\.google|maps\.app\.goo|maps\.apple|yandex\.[a-z]+/maps|openstreetmap")))
+
+
+def _text(html: str, n) -> str:
+    return " ".join(html_lib.unescape(re.sub(r"<[^>]*>", " ", html[n.inner:n.close])).split())
+
+
+def header_button(html: str, add: bool = True) -> str:
+    """The header's one button never repeats a link beside it: it offers the most useful other way (write, call, book,
+    find us), or there is none. `add`: a header without a button gets one (the first screen's, if it repeats nothing)."""
     nodes = list(structure.tree(html).walk())
     header = next((n for n in nodes if "site-header" in n.classes), None)
+    box = next((c for c in header.children if "container" in c.classes), None) if header is not None else None
+    if box is None:
+        return html
+    own = [n for n in header.walk() if "button" in n.classes and n.tag == "a"]
+    if not own and (not add or header.find("button") is not None):
+        return html
+    links = [a for li in header.walk() if li.tag == "li" for a in li.walk() if a.tag == "a"]
+    hrefs, labels = {a.attrs.get("href") for a in links}, {_text(html, a).lower() for a in links}
+    repeats = lambda href, text: href in hrefs or text.lower() in labels or not href  # noqa: E731
+    if own and not any(repeats(b.attrs.get("href") or "", _text(html, b)) for b in own):
+        return html
     hero = next((n for n in nodes if "hero" in n.classes), None)
-    if header is None or hero is None or header.find("button") is not None or any("button" in n.classes for n in header.walk()):
-        return html
-    main = next((n for n in hero.walk() if n.tag == "a" and "button" in n.classes and "button--ghost" not in n.classes), None)
-    box = next((c for c in header.children if "container" in c.classes), None)
-    if main is None or box is None:
-        return html
-    label, href = " ".join(html_lib.unescape(structure.text_of(html, main)).split()), main.attrs.get("href") or ""
-    if not href or not 0 < len(label) <= 24:
-        return html
-    button = f'<a class="button button--header" href="{html_lib.escape(href, quote=True)}">{html_lib.escape(label, quote=False)}</a>'
-    edits = [(box.close, box.close, button)]
-    for li in (n for n in header.walk() if n.tag == "li"):  # not the same way twice on one row
-        if (a := li.find("a")) is not None and a.attrs.get("href") == href:
-            edits.append((li.start, li.inner, structure._with_class(html[li.start:li.inner], " ".join([*li.classes, "in-button"]))))
-    return structure.splice(html, sorted(edits))
+    main = next((n for n in hero.walk() if n.tag == "a" and "button" in n.classes and "button--ghost" not in n.classes), None) if hero is not None else None
+    found = None
+    if main is not None and not repeats(main.attrs.get("href") or "", _text(html, main)) and 0 < len(_text(html, main)) <= 24:
+        found = (main.attrs["href"], _text(html, main))
+    lang = m[1] if (m := re.search(r'<html[^>]*\blang="([^"]*)"', html)) else "en"
+    for kind, pattern in _ACTIONS if found is None else ():
+        for a in (n for n in nodes if n.tag == "a" and pattern.search(n.attrs.get("href") or "") and n.attrs.get("href") not in hrefs):
+            if kind == "book":
+                text = _text(html, a)
+            elif kind == "map":
+                text = "Find us" if lang.lower().startswith("en") else action_bar.label("map", lang)
+            else:
+                text = action_bar.label(kind, lang)
+            if 0 < len(text) <= 24 and text.lower() not in labels:
+                found = (a.attrs["href"], text)
+                break
+        if found:
+            break
+    button = f'<a class="button button--header" href="{html_lib.escape(found[0], quote=True)}">{html_lib.escape(found[1], quote=False)}</a>' if found else ""
+    if own:
+        return structure.splice(html, sorted([(own[0].start, own[0].end, button), *((b.start, b.end, "") for b in own[1:])]))
+    return structure.splice(html, [(box.close, box.close, button)]) if button else html
+
+
+# ---- a large photo with big words on it --------------------------------------------------------------------------------
+
+_LAID_OUT = re.compile(r"split|menu-show|photo-pair|gallery|grid|card|tiles|products|rows|menu\b|feature|photo-words|hero")
+
+
+def _rules_without(css: str, gone: set[str]) -> str:
+    names = re.compile(r"\.(?:%s)(?![\w-])" % "|".join(map(re.escape, sorted(gone))))
+
+    def rule(m: re.Match) -> str:
+        head = re.sub(r"/\*.*?\*/", "", m[1], flags=re.S).strip()
+        return "" if head and not head.startswith("@") and all(names.search(s) for s in head.split(",")) else m[0]
+
+    return re.sub(r"@media[^{]*\{\s*\}\n?", "", re.sub(r"([^{}]+)\{[^{}]*\}[ \t]*\n?", rule, css))
+
+
+def ready_photo_sections(files: list, force: dict[str, frozenset[int]] | None = None) -> tuple[list, bool]:
+    """ready_photo_words on every page of a site, with its styles.css."""
+    sheet = next((f for f in files if f.path == "styles.css" and f.encoding == "utf8"), None)
+    pages = {f.path: f.content for f in files if f.encoding == "utf8" and f.path.endswith(".html")}
+    css, new = sheet.content if sheet else "", {}
+    for path, html in pages.items():
+        others = "".join(v for k, v in {**pages, **new}.items() if k != path)
+        after, css = ready_photo_words(html, css, others, (force or {}).get(path, frozenset()))
+        if after != html:
+            new[path] = after
+    if not new:
+        return files, False
+    if sheet:
+        new[sheet.path] = css
+    return [f.model_copy(update={"content": new[f.path]}) if f.path in new else f for f in files], True
+
+
+def ready_photo_words(html: str, css: str, others: str = "", force: frozenset[int] = frozenset()) -> tuple[str, str]:
+    """A section the builder made itself to lay words over a photo, remade with `.photo-words`, and its rules taken out.
+    Meant: one picture, a few words, and the styles place the picture or a box around it absolutely. `force`: which
+    of main's sections (counted from 1) the drawn page showed broken. `others`: the other pages, whose classes stay."""
+    nodes = list(structure.tree(html).walk())
+    main = next((n for n in nodes if n.tag == "main"), None)
+    sections = [c for c in main.children if c.tag == "section"] if main is not None else []
+    absolute = [m[1] for m in re.finditer(r"([^{}]+)\{[^{}]*position\s*:\s*absolute[^{}]*\}", css)]
+    edits, gone = [], set()
+    for at, section in enumerate(sections, 1):
+        inside = list(section.walk())
+        classes = {c for n in [section, *inside] for c in n.classes}
+        images = [n for n in inside if n.tag == "img"]
+        if len(images) != 1 or any(_LAID_OUT.fullmatch(c.split("__")[0].split("--")[0]) for c in classes):
+            continue
+        words = [n for n in inside if n.tag in ("h2", "h3", "p")]
+        text = " ".join(_text(html, n) for n in words)
+        if not 0 < len(text) <= 200 or any(n.tag in ("a", "form", "ul", "ol", "dl", "table", "iframe", "button") for n in inside):
+            continue
+        image = images[0]
+        chain = {c for n in inside if n.start <= image.start and n.end >= image.end for c in n.classes}
+        placed = any(re.search(r"\.%s(?![\w-])" % re.escape(c), s) for s in absolute for c in chain)
+        if not (placed or at in force):
+            continue
+        keep = "".join(f' {k}="{html_lib.escape(section.attrs[k], quote=True)}"' for k in ("id", "aria-label", "aria-labelledby") if section.attrs.get(k))
+        tag = re.sub(r'\s(?:class|style)="[^"]*"', "", html[image.start:image.end])
+        heading = any(n.tag != "p" for n in words)
+        said = ""
+        for i, n in enumerate(words):
+            label = f' id="{html_lib.escape(n.attrs["id"], quote=True)}"' if n.attrs.get("id") else ""
+            big = ' class="big-words"' if n.tag == "p" and not heading and i == 0 else ""
+            said += f"<{n.tag}{label}{big}>{html[n.inner:n.close]}</{n.tag}>"
+        edits.append((section.start, section.end, f'<section class="photo-words"{keep}>{tag}<div class="container">{said}</div></section>'))
+        gone |= classes - {"section", "container"}
+    if not edits:
+        return html, css
+    html = structure.splice(html, edits)
+    used = {c for m in re.finditer(r'class="([^"]*)"', html + others) for c in m[1].split()}
+    gone -= used
+    return html, _rules_without(css, gone) if gone else css
