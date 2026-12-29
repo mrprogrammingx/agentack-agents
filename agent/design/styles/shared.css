@@ -54,3 +54,10 @@ html .hero.hero--photo > .container { text-align: start; padding-block: 14rem va
   background: linear-gradient(0deg, color-mix(in srgb, var(--dark) 55%, rgba(0, 0, 0, .74)) calc(100% - 9rem), transparent); }
 html .hero.hero--photo :is(h1, .lead) { margin-inline: 0; }
 html .hero.hero--photo :is(.actions, .fact-row) { justify-content: flex-start; }
+
+.photo-words { display: grid; grid-template-columns: 100%; margin: 0; }
+.photo-words>*{grid-area:1/1}
+.photo-words > img { width: 100%; height: 100%; min-height: clamp(24rem,40vw,36rem); max-height: 42rem; object-fit: cover; }
+html .photo-words > .container { width: 100%; max-width: none; position: relative; display: flex; flex-direction: column; justify-content: flex-end;
+  padding: 6rem max(1.25rem,(100% - var(--max))/2) 3rem; background: linear-gradient(to top,#000c,#0009 45%,#0006); }
+html .photo-words>.container>*{color:#fff;max-width:24ch;margin-inline:0;text-align:start}

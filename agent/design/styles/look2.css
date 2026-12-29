@@ -164,7 +164,9 @@ html body .menu-show img { width: 100%; height: auto; max-height: none; aspect-r
   @media (prefers-reduced-motion: no-preference) {
     /* A section moves as one: parts moving on their own would touch each other on the way. */
     .section > .container > :is(.split, .grid, .rows, .steps, .menu, .products, .tiles, .gallery, .feature-list) { animation: none; }
-    .section > .container { animation: settle linear both; animation-timeline: view(); animation-range: entry 0% entry 90%; }
+    /* Its children move, by the container's own timeline: a moving box becomes the frame of anything placed absolutely in it. */
+    .section > .container { view-timeline-name: --section; }
+    .section > .container > * { animation: settle linear both !important; animation-timeline: --section !important; animation-range: entry 0% entry 90% !important; }
     :is(.split, .photo-band, .photo-pair, .menu-show) img { animation: breathe linear both; animation-timeline: view(); animation-range: cover 0% cover 100%; }
     .hero__bg { animation: drift linear both; animation-timeline: scroll(); animation-range: 0 100svh; }
   }

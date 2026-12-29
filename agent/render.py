@@ -68,7 +68,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agent import contrast_fix, quality
+from agent import contrast_fix, look, quality
 from agent.checks import extension
 from agent.design import styles
 from agent.preview import CONTENT_TYPES
@@ -162,6 +162,10 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
     fitted = fit_words(base, first)
     if fitted is not base:
         base = fitted
+        first = _measure(base, chosen, deadline)
+    shaped = put_in_shape(base, first)
+    if shaped is not base:
+        base = shaped
         first = _measure(base, chosen, deadline)
     files = base
     base, first = contrast_fix.add_hooks(base, first)  # a stable data-ac hook for an element with no id or class
@@ -498,6 +502,12 @@ def problems(data: dict, size: str) -> list[str]:
             f"a question row runs left to right on a right-to-left page: {t['where']} (\"{t['text']}\") is drawn to "
             f"the left of its icon {at}; use base.css's .faq (<details><summary>) and no row-reverse or direction: ltr"
         )
+    for t in data.get("strips", []):
+        out.append(f"a photo is squeezed into a thin strip {at}: section {t['at']} shows it {t['w']}×{t['h']} px; use "
+                   '<section class="photo-words"><img><div class="container"><p class="big-words"> or a .photo-band, and no CSS of your own on the photo')
+    for t in data.get("hollow", []):
+        out.append(f"a section is mostly empty {at}: section {t['at']} is {t['px']} px high with {t['gap']} px of nothing in it; "
+                   "give it no height of its own and no absolutely placed boxes")
     for c in data.get("footer", []):
         out.append(
             f"footer columns are misaligned {at}: {c['low']} starts {c['dy']} px lower than {c['high']}; use the "
@@ -550,6 +560,7 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
                             data["width"] = width
                             data["black"] = _black_unstyled(page, width, height)
                             _measure_opened(page, data)
+                            data.update(_shapes(page))
                         finally:
                             page.close()
                         out.append((path, size, data))
@@ -558,6 +569,69 @@ def _draw(files: list[SiteFile], pages: list[str]) -> list[tuple[str, str, dict]
         finally:
             browser.close()
     return out
+
+
+# Read with motion on: what a moving box does to the things placed in it shows only then.
+_SHAPES = """() => {
+  const sections = [...document.querySelectorAll('main > section')].filter((s) => !s.classList.contains('hero'));
+  const at = (s) => [...s.parentElement.children].filter((c) => c.tagName === 'SECTION').indexOf(s) + 1;
+  const seen = (e) => !e.checkVisibility || e.checkVisibility({ visibilityProperty: true });
+  const strips = [], hollow = [];
+  for (const s of sections) {
+    const box = s.getBoundingClientRect(), spans = [];
+    if (!seen(s) || box.height < 1) continue;
+    for (const i of s.querySelectorAll('img')) {
+      const r = i.getBoundingClientRect();
+      if (seen(i) && r.width >= 200 && r.height > 1 && r.width / r.height >= 4.5 && !i.closest('[class*="logo"], figure figcaption'))
+        strips.push({ at: at(s), w: Math.round(r.width), h: Math.round(r.height) });
+    }
+    if (box.height < 360) continue;
+    for (const e of s.querySelectorAll('img, video, iframe, input, textarea, select, .button, svg, .tile, .card, .product')) {
+      const r = e.getBoundingClientRect();
+      if (seen(e) && r.width >= 24 && r.height >= 24) spans.push([r.top, r.bottom]);
+    }
+    const walker = document.createTreeWalker(s, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.textContent.trim() || !seen(n.parentElement)) continue;
+      const range = document.createRange(); range.selectNodeContents(n);
+      for (const r of range.getClientRects()) if (r.width > 1) spans.push([r.top, r.bottom]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    let end = box.top, gap = 0;
+    for (const [top, bottom] of spans) { gap = Math.max(gap, Math.min(top, box.bottom) - end); end = Math.max(end, bottom); }
+    gap = Math.max(gap, box.bottom - end);
+    if (gap >= Math.max(300, .45 * box.height)) hollow.push({ at: at(s), gap: Math.round(gap), px: Math.round(box.height) });
+  }
+  return { strips, hollow };
+}"""
+
+
+def _shapes(page) -> dict:
+    """Measured at 1440 and 390 px."""
+    page.set_viewport_size({"width": 1440 if page.viewport_size["width"] > 640 else 390, "height": page.viewport_size["height"]})
+    page.emulate_media(reduced_motion="no-preference")
+    return page.evaluate(_SHAPES)
+
+
+def put_in_shape(files: list[SiteFile], measured: list[tuple[str, str, dict]]) -> list[SiteFile]:
+    """Code's repair of a photo squeezed into a strip and of a mostly empty section: the ready photo section where the
+    section is a photo with a few words, else no forced height and a full-sized photo."""
+    bad = {}
+    for page, _size, data in measured:
+        for found in (*data.get("strips", []), *data.get("hollow", [])):
+            bad.setdefault(page, set()).add(found["at"])
+    if not bad or not any(f.path == contrast_fix.STYLES for f in files):
+        return files
+    out, _ = look.ready_photo_sections(files, {p: frozenset(v) for p, v in bad.items()})
+    rules = []
+    for page, size, data in measured:
+        for found in data.get("hollow", []):
+            rules.append(f"html body main > section:nth-of-type({found['at']}):not(.photo-words) {{ min-height: 0 !important; height: auto !important; }}")
+        for found in data.get("strips", []):
+            rules.append(f"html body main > section:nth-of-type({found['at']}):not(.photo-words) img "
+                         "{ width: 100%; height: clamp(16rem, 40vw, 36rem) !important; max-height: none !important; object-fit: cover; }")
+    block = "/* agentack:shape */\n" + "\n".join(dict.fromkeys(rules)) + "\n/* end agentack:shape */\n"
+    return [f.model_copy(update={"content": f.content.rstrip() + "\n" + block}) if f.path == contrast_fix.STYLES else f for f in out]
 
 
 def _serve(route, served: dict[str, SiteFile]) -> None:

@@ -230,7 +230,7 @@ TEXT = ('<main><section class="section"><div class="container"><h1>Dark studio</
 
 def test_real_a_readable_dark_page_is_not_a_black_screen(real_browser):
     found = render.check_pages(simple(TEXT, DARK))
-    assert [i.detail for i in found] == []
+    assert [i.detail for i in found if "mostly empty" not in i.detail] == []  # its 900 px section holds one word
 
 
 def test_real_an_unstyled_black_shape_is_still_caught_on_light_and_dark_pages(real_browser):

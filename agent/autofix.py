@@ -106,8 +106,7 @@ def _shape(f: SiteFile, first_screen: str, version: int = 2) -> str:
         html = look.open_page(html, first_screen) if f.path == "index.html" else html
     if version >= 3:
         html = look.one_number(look.one_sentence_large(html))
-        if first_screen and f.path == "index.html":
-            html = look.header_button(html)
+        html = look.header_button(html, add=bool(first_screen) and f.path == "index.html")
     return html
 
 
@@ -384,6 +383,9 @@ def autofix(
             notes += finished
         if style and styles.look_of(out) >= 2:
             out = shown_at_once(out)
+            out, remade = look.ready_photo_sections(out)
+            if remade:
+                notes.append("gave a hand-made photo section the ready one")
             shaped = [f.model_copy(update={"content": _shape(f, first_screen if said is not None else "", styles.look_of(out))})
                       if f.encoding == "utf8" and extension(f.path) == "html" else f for f in out]
             if shaped != out:
