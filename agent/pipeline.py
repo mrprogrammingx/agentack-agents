@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, bare, checks, claims_fix, dead_ends, details, facts, i18n, keep, mend, mood, orders, owner_edits, pages, quality, render, reword, share, structure, usage, wording
+from agent import autofix, bare, checks, claims_fix, dead_ends, details, examples, facts, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, reword, share, structure, usage, wording
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -324,7 +324,7 @@ def _run(
             kinds = plan.photo_queries[:stock_photos.MAX_STOCK] if shop else []
             fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, categories=kinds,
                                  language=plan.language, mood=plan.tone)
-            queries = plan.photo_queries[:stock_photos.MAX_STOCK if shop else 3]
+            queries = plan.photo_queries[:stock_photos.MAX_STOCK if shop else stock_photos.MAX_SITE]
             roles: list[str] = []
             if shop and len(queries) < stock_photos.MAX_STOCK and any(_ABOUT_PAGE.search(p.path) for p in plan.pages):
                 # One more search for the About page's first section, within the limit: the store's search again
@@ -332,7 +332,8 @@ def _run(
                 roles = [""] * len(queries) + ["stock photo for the About page's first section"]
                 queries = [*queries, queries[0]]
             images = [*images, *stock.photos(queries, limits, [f for f, _ in images], fits=fits, categories=kinds,
-                                             summary=plan.summary, roles=roles, shop=shop)]
+                                             summary=plan.summary, roles=roles, shop=shop, workers=4,
+                                             bright=plan.style != "event" and not _dark_page(plan))]
 
     # A change to a live site: what the person said may go, and what they changed there by hand and this doesn't touch.
     asked = keep.Asked(request, plan)
@@ -352,7 +353,7 @@ def _run(
     if own_base is not None and not restyle:  # the owner changed it: theirs stays
         carry = [f for f in carry if f.path != autofix.BASE_CSS] + [own_base]
     elif not follow_up or any(f.path == autofix.BASE_CSS for f in current_files or []):
-        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css(plan.style)]
+        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css(plan.style, 2 if not follow_up or restyle else styles.look_of(current_files or []))]
     carry_paths = {f.path for f in carry}
     # Our own sites (with base.css) are drawn in a browser before publishing; the person's own uploaded
     # sites are theirs, so only the static checks look at those.
@@ -363,6 +364,10 @@ def _run(
     # Stock photos whose own search was not the first screen's, when that one found nothing that fits.
     not_first = {n.path for n in notes if stock_photos.NOT_FIRST in n.role}
     alts = {n.path: n.alt for n in notes if n.alt}
+    if not follow_up:  # settled now that the photos are known (agent/look.py)
+        opening = [n for n in notes if n.role.strip().lower() != "logo" and n.path not in heavy | off | not_first and not n.small]
+        plan = plan.model_copy(update={"first_screen": look.choose_first_screen(plan.first_screen, plan.style, opening)})
+        log.info("pipeline.first_screen opens=%s photos=%d", plan.first_screen, len(notes))
     wanting = False  # the Builder's pages asked visitors to get in touch, or promised a contact, and there is none
 
     def drawn_issues(attempt: "_Attempt") -> list[Issue]:
@@ -432,6 +437,13 @@ def _run(
     def no_empty_values(files: list[SiteFile]) -> list[SiteFile]:
         return [f.model_copy(update={"content": bare.empty_values(f.content)}) if f.encoding == "utf8" and checks.extension(f.path) == "html"
                 and bare.empty_values(before.get(f.path, "")) == before.get(f.path, "") else f for f in files]  # a live page's own dashes stay
+
+    def working_links(files: list[SiteFile]) -> list[SiteFile]:
+        if not ours:
+            return files
+        if not follow_up:
+            files = bare.no_made_up_map(files, given, any(f.kind.strip().lower() == "address" for f in first_plan.owner_facts))
+        return bare.working_links(files, before if follow_up else None)
 
     def put_back_facts(files: list[SiteFile]) -> list[SiteFile]:
         return facts.restore(files, owner, plan.language, plan.request_language or plan.language, orders.makes_sites(given))[0]
@@ -557,6 +569,20 @@ def _run(
         by_owner = [("fact", w.text) if what == "gone" else ("back", w.was) for what, w in guard.missing(attempt.files)]
         return [*by_owner, *keep.lost(live, attempt.files, asked, guarded)], bad
 
+    checker = invented.Checker(llms.builder, models.builder, f"{history}\n{known}".strip(), plan.site_name, before,
+                               menu=not follow_up and "menu" in examples.wanted(plan, given, []), backup=(llms.reviewer, models.reviewer), readings=1 if follow_up else 2)
+
+    def only_theirs(files: list[SiteFile], round_: int) -> list[SiteFile]:
+        """The site without what the owner never said (agent/invented.py): each sentence read once per build."""
+        if not ours:
+            return files
+        with _timed("fact_check"):
+            clean, n = checker.clean(files)
+        if n:
+            log.info("pipeline.invented round=%d texts=%d", round_, n)
+            clean = whole(clean, files)
+        return clean
+
     attempts: list[_Attempt] = []
     issues: list[Issue] = []
     # The language the person writes in: the checks and the review reach them as a plain line in it.
@@ -586,8 +612,9 @@ def _run(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions and share.FAVICON not in by_hand.gone, allow_scripts=not limits.trial_rules, whatsapp_green=green,
             heavy=heavy, given=given, off=off, said=said, not_first=not_first, no_contact="contact" in lacks,
-            headline=plan.headline, alts=alts, keep_fonts=their_fonts,
+            headline=plan.headline, alts=alts, keep_fonts=their_fonts, first_screen=plan.first_screen,
         )
+        files = working_links(files)  # after the clean-up, which names sections of its own
         files = guard.restore(guard.uncleaned(files, start)) if by_hand else files
         wanting = wanting or bool({autofix.NOTES_OUT, autofix.REQUESTS_OUT} & set(fixed))
         if not follow_up:
@@ -621,6 +648,7 @@ def _run(
         doubts: list[str] = []
         lessons: list[Issue] = []
         if ours:
+            files = files if cut_off else only_theirs(files, rounds)
             claims = quality.unprovided_claims(files, given, before)
             if claims:  # a sentence or two: reworded by the small model, not by rewriting the site
                 with _timed("rewording"):
@@ -667,7 +695,13 @@ def _run(
         yield Event("checks", progress("problems", attempt.check_issues, talk_language))
         if not attempt.check_issues:
             yield Event("reviewing")
-            attempt.review = do_review(attempt)
+            try:
+                attempt.review = do_review(attempt)
+            except LLMError as exc:  # it answered with nonsense twice: one fresh try before a finished site is thrown away
+                if exc.code != "llm_invalid_output":
+                    raise
+                log.warning("pipeline.review_again round=%d", attempt.round)
+                attempt.review = do_review(attempt)
             if safety_refused(attempt):
                 yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
                 return
@@ -743,7 +777,7 @@ def _run(
                 removed_pages += thin
         if ours:
             # Whatever a round or a review brought back: no promise the owner never made is published.
-            was = chosen.files
+            was = chosen.files = only_theirs(chosen.files, chosen.round)  # only what is new since: a correction, a headline
             chosen.files, cut = wording.strip_claims(chosen.files, known, headings=True)
             chosen.files = [f.model_copy(update={"content": wording.arranged_once(f.content)})
                             if f.encoding == "utf8" and checks.extension(f.path) == "html" and before.get(f.path) != f.content else f
@@ -756,9 +790,21 @@ def _run(
                 log.info("pipeline.claims_cut texts=%d left=%d", cut, len(still))
         # The last look at the words: no instruction to us, no label with only a dash.
         was = chosen.files
-        chosen.files = no_empty_values(for_visitors_only(was))
+        chosen.files = working_links(no_empty_values(for_visitors_only(was)))
         if chosen.files != was:
             chosen.files = whole(chosen.files, was)
+        # Samples of what a new site still lacks, clearly marked; on a change, the real detail in place of its sample.
+        if ours and not follow_up:
+            chosen.files, samples = examples.add(chosen.files, plan, given)
+            if samples:
+                log.info("pipeline.examples kinds=%s", ",".join(samples))
+            chosen.files = [f.model_copy(update={"content": look.main_button(f.content)}) if f.encoding == "utf8" and checks.extension(f.path) == "html" else f for f in chosen.files]
+        elif follow_up and ours and not restyle and not images and (alone := examples.only_details(chosen.files, before, request)):
+            log.info("pipeline.only_details")
+            chosen.files = alone
+            chosen.built = chosen.built.model_copy(update={"summary": examples.now_told(alone, before) or chosen.built.summary})
+        elif follow_up:
+            chosen.files = settled if (settled := examples.settle(chosen.files, before, request)) == chosen.files else working_links(settled)
         chosen.files = guard.restore(chosen.files)
         # The files exactly as they are about to be sent: colours, trimmed lists and dropped pages came after the checks.
         final = checks.check_site(chosen.files, limits, allowed_urls)
@@ -816,19 +862,28 @@ def _run(
         talk = plan.request_language or plan.language
         if wanting and "contact" not in lacks and not autofix.reachable(f"{request}\n{given}"):
             lacks = ["contact", *lacks]  # the pages wanted one: visitors no longer read so, the owner does
-        short = details.still_needed(lacks, chosen.files) if ours else []
+        samples = examples.on_site(chosen.files)  # asked for in one line of their own, on every change until they are real
+        real = examples.real_words(chosen.files)
+        short = [k for k in details.still_needed(lacks, real) if k not in samples] if ours else []
         told, ready = details.needed_line(short, talk)
-        also = details.missing(plan.useful_details, chosen.files, given, products=no_products) if ours else []
+        also = [k for k in details.missing(plan.useful_details, real, given, products=no_products) if k not in samples] if ours else []
         if short:  # what the site can't do without comes first, in full; two more at most
             also = [k for k in also if k not in short][:2]
-        add = details.line(also, talk)
+        add = ""
         if left_out:
-            add = " ".join(filter(None, [structure.ask_for_work(talk), add]))
+            add = structure.ask_for_work(talk)
         unshown = sum(1 for f in chosen.files if f.path in off)  # never dropped: kept in the files, named here
         add = " ".join(filter(None, [details.picture_line(unshown, talk), add]))
         add = " ".join(filter(None, [details.left_out_line(left_out_count, over_limit, talk, unchecked), add]))
         built = chosen.built
-        add = " ".join(filter(None, [told, details.no_form_line(talk) if form_left_out else "", add]))
+        shown, sender = examples.line(samples, talk, plan.language)
+        ready = [*ready, *sender]
+        add = " ".join(filter(None, [told, shown, details.no_form_line(talk) if form_left_out else "", add]))
+        while samples and also and len(f"{add} {details.line(also, talk)}") > 355:
+            also = also[:-1]  # the examples say most of it: the rest only as far as there is room
+        add = " ".join(filter(None, [add, details.line(also, talk)]))
+        kept = [m for m in built.made_up if not examples.marked(m.value)]
+        built = built.model_copy(update={"made_up": [*examples.told(samples, talk, plan.language), *kept]}) if samples or len(kept) < len(built.made_up) else built
         # What the owner gave and the site doesn't show comes before everything else, with a message that adds it.
         absent, adders = details.not_shown([f.said for f in lost], talk)
         add, ready = " ".join(filter(None, [absent, add])), [*adders, *ready]
@@ -837,6 +892,7 @@ def _run(
             built = built.model_copy(update={"summary": pages.without_pages(built.summary, titles)})
         yield Event("summary", summary_event(
             built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add, ready=ready,
+            first=details.own_work_line(given, talk) if not follow_up and not own_photos and any(n.role.startswith("stock photo") for n in notes) else "",
         ))
         yield Event("preview", {"url": result.url, "round": chosen.round})
         yield Event(
@@ -846,6 +902,12 @@ def _run(
             internal={} if base_version is None else {"owner_edits": by_hand.after(chosen.files).as_dict()},
         )
         return
+
+
+def _dark_page(plan: MasterPlan) -> bool:
+    """The page itself is dark, so a dark photo belongs there."""
+    m = next((m for c in plan.color_palette if "background" in c.lower() and (m := re.search(r"#([0-9a-f]{6})\b", c, re.I))), None)
+    return bool(m) and sum(int(m[1][i:i + 2], 16) for i in (0, 2, 4)) < 3 * 110
 
 
 def _static_issues(files: list[SiteFile], limits: checks.Limits, allowed: frozenset[str], logos: set[str], uploaded: set[str]) -> list[Issue]:
@@ -922,9 +984,9 @@ def _answers(answers: list[dict] | None) -> list[dict]:
     return [a for a in answers or [] if not (a.get("own") and about_the_questions(a["answer"]))]
 
 
-def base_css(style: str = "") -> SiteFile:
-    """The base.css of a site in `style` (agent/design/styles); "" is the core alone."""
-    return SiteFile(path=autofix.BASE_CSS, content=styles.css(style), encoding="utf8")
+def base_css(style: str = "", look: int = 1) -> SiteFile:
+    """The base.css of a site in `style` (agent/design/styles); "" is the core alone. `look`: 2 for a new site."""
+    return SiteFile(path=autofix.BASE_CSS, content=styles.css(style, look), encoding="utf8")
 
 
 def _build_streaming(call: Callable, round_: int):
@@ -1012,11 +1074,11 @@ def whole_sentences(text: str, room: int) -> str:
 
 def summary_event(
     built: SiteFiles, plan: MasterPlan, files: list[SiteFile], *, ask_photos: bool = False, add: str = "",
-    ready: list[dict] | None = None,
+    ready: list[dict] | None = None, first: str = "",
 ) -> dict:
     """The honest summary: the Builder's words and made_up list, cut to the contract's limits. `add` (the
     details still missing, agent/details.py) ends the text and is never cut off. `ready`: our own follow-ups for what the
-    site can't do without, shown first."""
+    site can't do without, shown first. `first`: asked before anything else is said."""
     made_up = []
     for m in built.made_up:
         what, value = clip(m.what, 60), clip(m.value, 200)
@@ -1026,6 +1088,9 @@ def summary_event(
     ready = ready or []
     no_contact = any(_ABOUT_CONTACT.search(r["label"]) for r in ready)
     summary = plain_words(built.summary)
+    if add and summary and not re.search(r"[.!?؟։۔。…:)\]\"'”»]$", summary):  # cut off by a quotation mark of its own: "..., headline"
+        whole = re.match(r".*[.!?؟։۔。](?=\s)", summary, re.S)
+        summary = whole[0] if whole else "" if no_contact and _ABOUT_CONTACT.search(plan.summary) else plan.summary
     if _FIX_REPORT.search(summary) or no_contact and (dead_ends.asks(summary) or _ABOUT_CONTACT.search(summary)):
         # What a fix round changed, or a booking page that was taken out: not what the site is.
         summary = "" if no_contact and (dead_ends.asks(plan.summary) or _ABOUT_CONTACT.search(plan.summary)) else plan.summary
@@ -1041,6 +1106,12 @@ def summary_event(
     if add:
         add = clip(add, 360)
         text = f"{whole_sentences(text, 399 - len(add))} {add}"
+    if first:  # then what is still missing, then as much of the description as fits
+        said = text[:len(text) - len(add)].strip() if add else text
+        add = whole_sentences(add, 399 - len(first)) if add else ""
+        room = 400 - len(first) - len(add) - 2
+        said = whole_sentences(said, room) if room > 40 else ""
+        text = clip(" ".join(filter(None, [first, "" if said.endswith("…") else said, add])), 400)
     suggestions = []
     for s in built.suggestions:
         label, message = clip(s.label, 40), clip(s.message, 200)
@@ -1057,6 +1128,8 @@ def summary_event(
         # Real photos make the biggest difference: ask for them right after the most useful follow-up.
         suggestions.insert(min(1, len(suggestions)), dict(OWN_PHOTOS))
     suggestions = [*ready, *suggestions]
+    if first:
+        suggestions = [dict(OWN_PHOTOS), *(s for s in suggestions if s["label"] != OWN_PHOTOS["label"])]
     return {"text": text, "made_up": made_up, "suggestions": suggestions[:3]}
 
 

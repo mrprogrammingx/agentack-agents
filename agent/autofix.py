@@ -54,7 +54,7 @@ from datetime import date
 from html import escape
 from urllib.parse import quote_plus, urlparse
 
-from agent import action_bar, claims_fix, dead_css, dead_ends, finish, i18n, jsonld, quality, rtl_fix, share, structure, wording
+from agent import action_bar, claims_fix, dead_css, dead_ends, finish, i18n, jsonld, look, quality, rtl_fix, share, structure, wording
 from agent.checks import FONT_HOSTS, extension, resolve
 from agent.design import styles
 from agent.design.fonts import covers, script_for
@@ -98,12 +98,21 @@ def reachable(said: str) -> bool:
     return gives_contact(said) or bool(re.search(r"https?://|\bwww\.|\binstagram\b|\bfacebook\b|\btelegram\b|\bwhatsapp\b", said, re.I))
 
 
+def _shape(f: SiteFile, first_screen: str) -> str:
+    """A page of a site with look 2. `first_screen`: only on a new site; a change keeps the shapes the page has."""
+    html = look.fit_headlines(f.content)
+    if first_screen:
+        html = look.vary_splits(look.no_echoes(html))
+        html = look.open_page(html, first_screen) if f.path == "index.html" else html
+    return html
+
+
 def autofix(
     files: list[SiteFile], *, site_name: str, logos: set[str], uploaded: set[str], today: date | None = None,
     language: str = "en", allow_svg: bool = True, allow_scripts: bool = True, site_url: str | None = None,
     whatsapp_green: bool = False, heavy: set[str] | None = None, given: str = "", off: set[str] | None = None,
     said: str | None = None, not_first: set[str] = frozenset(), no_contact: bool = False, headline: str = "",
-    alts: dict[str, str] | None = None, keep_fonts: bool = False,
+    alts: dict[str, str] | None = None, keep_fonts: bool = False, first_screen: str = "",
 ) -> tuple[list[SiteFile], list[str]]:
     """The fixed files and one line per kind of fix made (for the log). `heavy`: the pictures that are mostly
     text (quality.heavy_images; found here when not given). `given`: the person's own words, for the number a
@@ -316,6 +325,10 @@ def autofix(
     out, pruned = dead_css.remove_dead_css(out)
     if pruned:
         notes.append("removed CSS rules no page uses")
+    seen = seen_without_motion(out) if has_base else out
+    if seen != out:
+        notes.append("showed what fades in to people who turned animation off")
+        out = seen
     if has_base:
         heavy = quality.heavy_images(out) if heavy is None else heavy
         out, moved = out_of_hero(out, heavy, off or set())
@@ -365,6 +378,13 @@ def autofix(
         if style and said is not None:  # a new site
             out, finished = finish.finish(out, style, said)
             notes += finished
+        if style and styles.look_of(out) == 2:
+            out = shown_at_once(out)
+            shaped = [f.model_copy(update={"content": _shape(f, first_screen if said is not None else "")})
+                      if f.encoding == "utf8" and extension(f.path) == "html" else f for f in out]
+            if shaped != out:
+                notes.append("fitted the headlines and gave each photo section its own shape")
+                out = shaped
         out, whole = show_whole(out, heavy)
         if whole:
             notes.append("showed pictures with text in them whole")
@@ -1458,6 +1478,55 @@ def even_headline(html: str) -> str:
     if all(len(p) <= _LINE for p in parts) and (len(set(len(p.split()) > 1 for p in parts)) == 1):
         return html
     return html[:head.inner] + _BREAK.sub(" ", inner).strip() + html[head.close:]
+
+
+_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_HIDDEN = re.compile(r"(?:^|;)\s*(?:opacity\s*:\s*0(?:\.0+)?|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?=;|$)", re.I)
+_ANIMATED = re.compile(r"(?:^|;)\s*animation(?:-name)?\s*:\s*(?!none\b)[^;\s]", re.I)
+
+
+_REVEAL = re.compile(r"\.[\w-]*(?:reveal|fade|stagger|appear|animate|slide-up|rise)[\w-]*", re.I)
+
+
+def shown_at_once(files: list[SiteFile]) -> list[SiteFile]:
+    """Sections that wait for a script to appear stay blank where it is late, blocked or off (a live bakery's opening hours).
+    look2.css moves every section by itself, so what a `.reveal` rule hides is simply shown."""
+    out = []
+    for f in files:
+        if f.encoding == "utf8" and extension(f.path) == "css" and f.path != BASE_CSS:
+            css = re.sub(r"/\*.*?\*/", "", f.content, flags=re.S)
+            css = re.sub(r"@(?:-\w+-)?keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}", "", css)
+            hidden = {" ".join(s.split()): None for m in _RULE.finditer(css) if _HIDDEN.search(m[2]) and not _ANIMATED.search(m[2])
+                      for s in m[1].split(";")[-1].split(",") if _REVEAL.search(s) and ":" not in s}
+            rule = ", ".join(hidden) + " { opacity: 1 !important; visibility: visible !important; transform: none !important; }"
+            if hidden and rule not in f.content:
+                f = f.model_copy(update={"content": f"{f.content.rstrip()}\n{rule}\n"})
+        out.append(f)
+    return out
+
+
+def seen_without_motion(files: list[SiteFile]) -> list[SiteFile]:
+    """What starts invisible and fades in is simply there for a person who turned animation off: base.css stops every
+    animation for them, so a headline that waits for one would never show."""
+    out = []
+    for f in files:
+        if f.encoding == "utf8" and extension(f.path) == "css" and f.path != BASE_CSS:
+            css = re.sub(r"/\*.*?\*/", "", f.content, flags=re.S)
+            css = re.sub(r"@(?:-\w+-)?keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}", "", css)
+            hidden, animated, seen = {}, set(), set()
+            for m in _RULE.finditer(css):
+                names = [" ".join(s.split()) for s in m[1].split(";")[-1].split(",")]
+                if re.search(r"(?:^|;)\s*opacity\s*:\s*1\s*!important", m[2]):
+                    seen.update(names)
+                if _HIDDEN.search(m[2]):
+                    hidden.update(dict.fromkeys(names))
+                if _ANIMATED.search(m[2]):
+                    animated.update(names)
+            if late := [n for n in hidden if n in animated and n not in seen]:
+                f = f.model_copy(update={"content": f.content.rstrip() + "\n@media (prefers-reduced-motion: reduce) { "
+                                         + ", ".join(late) + " { opacity: 1 !important; transform: none !important; } }\n"})
+        out.append(f)
+    return out
 
 
 def drop_empty_boxes(html: str) -> str:

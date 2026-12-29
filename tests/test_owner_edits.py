@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from agent import autofix, keep, share
+from agent import autofix, keep, look, share
 from agent.config import Settings
 from agent.owner_edits import Edits, Guard, _pattern, _times, as_ours, compare, note, only_cleaned, runs, said
 from agent.pipeline import SITE_CHANGED, base_css
@@ -53,6 +53,7 @@ class Shop:
         self.env, self.credits = make(tmp_path, llm_fix_mode="full", **settings)
         self.script(first or files())
         _, events = self.env.build(FACTS)
+        events = [e for e in events if e[0] != "ping"]
         assert events[-1][0] == "published", events[-1]
         self.chat = events[0][1]["chat_id"]
         self.runs = 1
@@ -73,6 +74,7 @@ class Shop:
         """The owner saves one file: AgenTack makes the next version."""
         now = self.live
         if swap:
+            swap = [look.fit_headlines(s) for s in swap]  # as a new site writes its headings
             assert swap[0] in now[path], swap[0]
             content = now[path].replace(*swap)
         left = [f for f in self.site["files"] if f["path"] != path]
@@ -83,7 +85,7 @@ class Shop:
         self.script(new, **kw)
         resp, events = self.env.build(message, chat_id=self.chat)
         self.runs += 1
-        return events[-1]
+        return [e for e in events if e[0] != "ping"][-1]  # on a busy computer a keep-alive can follow the last event
 
 
 @pytest.fixture
@@ -265,7 +267,7 @@ def test_the_update_names_the_version_it_started_from(shop):
 
 def test_words_with_no_place_left_go_back_to_the_ai_then_nothing_is_published(shop):
     note_ = '<section class="section" id="x"><div class="container"><p>Closed on 7 January.</p></div></section>'
-    shop.by_hand("index.html", swap=(HOURS, note_ + HOURS))
+    shop.by_hand("index.html", swap=('<section class="section" id="hours">', note_ + '<section class="section" id="hours">'))
     new = files(html(f'<div class="hero">{HERO}</div>', f"<div>{PRICES}</div>", f"<div>{TEAM}</div>", f"<div>{HOURS}</div>"))
     last = shop.change("make it blue", new, rounds=3)
     assert last[0] == "refused" and "Closed on 7 January" in last[1]["reason"] and shop.site["version"] == 2
@@ -314,7 +316,7 @@ def test_our_clean_up_does_not_undo_the_owners_changes(tmp_path):
 def test_a_logo_the_owner_added_as_svg_stays(tmp_path):
     shop = Shop(tmp_path, first=OURS)
     shop.by_hand("logo.svg", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><circle cx="4" cy="4" r="4"/></svg>')
-    shop.by_hand("index.html", swap=("<h1>", '<img src="logo.svg" alt="North Chair logo" width="90" height="90"><h1>'))
+    shop.by_hand("index.html", swap=("<h1", '<img src="logo.svg" alt="North Chair logo" width="90" height="90"><h1'))
     home = shop.live["index.html"]
     assert shop.change("make it blue", files(home, css="body{color:#00c}"))[0] == "published"
     assert "logo.svg" in shop.live and 'src="logo.svg"' in shop.live["index.html"]

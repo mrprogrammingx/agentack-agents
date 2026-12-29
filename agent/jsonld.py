@@ -26,6 +26,7 @@ import unicodedata
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
+from agent import examples
 from agent.checks import extension
 from agent.schemas import SiteFile
 
@@ -39,7 +40,7 @@ _BLOCKS = {
     "header", "footer", "nav", "ul", "ol", "table", "main", "aside", "details", "summary", "blockquote", "figure",
     "figcaption", "body", "hr",
 }
-_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+_HEADINGS = {"dt", "h1", "h2", "h3", "h4", "h5", "h6"}
 _SKIP = {"script", "style", "svg", "title", "head", "noscript", "template"}
 _DENTIST = re.compile(
     r"(?<!\w)(?:dentists?|dentistry|dental|dentiste|dentaire|dentista|zahnarzt|zahnmedizin|zahnärzt\w*|odontolog\w*|diş\s?hekimi|"
@@ -66,6 +67,7 @@ class _Lines(HTMLParser):
         self._skip = 0
         self._heading: list[str] | None = None
         self._last_heading = ""
+        self._leads = ""
         self._addr_depth = 0
         self._addr_parts: list[str] = []
 
@@ -86,7 +88,9 @@ class _Lines(HTMLParser):
             number = re.sub(r"[^\d+]", "", unquote(a["href"][4:]).split(";")[0].split("?")[0])
             if sum(c.isdigit() for c in number) >= 5:
                 self.tel = number
-        if a.get("data-icon", "").lower() == "map-pin":
+        if tag == "a":
+            self._leads = a.get("href", "").lower()
+        if a.get("data-icon", "").lower() == "map-pin" and (not self._leads or self._leads.startswith(("http", "geo:"))):  # not a "Find us" button
             self._flags.add("pin")
         if a.get("data-icon", "").lower() == _CLOCK:
             self._flags.add("clock")
@@ -101,6 +105,8 @@ class _Lines(HTMLParser):
         if tag in _SKIP:
             self._skip = max(0, self._skip - 1)
             return
+        if tag == "a":
+            self._leads = ""
         if tag in _BLOCKS:
             self._flush()
         if tag == "address" and self._addr_depth:
@@ -261,9 +267,9 @@ def facts(files: list[SiteFile], site_name: str) -> dict | None:
         scan = _Lines()
         scan.feed(_OURS.sub("", f.content))
         scan.close()
-        lines += scan.lines
+        lines += [x for x in scan.lines if not examples.marked(x["text"])]  # a sample is never told to Google
         tel = tel or scan.tel
-        addresses += scan.address_tag
+        addresses += [a for a in scan.address_tag if not examples.marked(a)]
         if f.path == "index.html":
             description = " ".join(scan.description.split())
     name = " ".join((site_name or "").split())

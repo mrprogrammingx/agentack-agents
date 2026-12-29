@@ -52,7 +52,7 @@ class MasterPlan(BaseModel):
     )
     summary: str = ""
     headline: str = Field(default="", description="The first screen's headline, 3 to 9 words, about this business or event (see \"headline\")")
-    first_screen: str = Field(default="", description="How the page opens: beside, wide, photo or words (see \"first_screen\")")
+    first_screen: str = Field(default="", description="How the page opens: photo, beside, bold, wide or words (see \"first_screen\")")
     audience: str = ""
     language: str = Field(default="en", description="Language of the site content, e.g. en, pt")
     tone: str = ""
@@ -206,6 +206,11 @@ class PhotoFit(BaseModel):
     season: bool = Field(default=True, description="false if its season, occasion or time of day contradicts the site's")
     mood: bool = Field(default=True, description="false if its mood or colours work against the site's")
     others_work: bool = Field(default=False, description="true if someone else's recognisable work or brand is plainly in it: a book cover or magazine with its title, a painting or illustration, a named product, a cup or bottle with a brand")
+    trade: str = Field(default="", description="What kind of business a passer-by would take this photo for, in at most 5 words")
+    same_trade: bool = Field(default=True, description="false if that is another kind of business than this one")
+    welcoming: bool = Field(default=True, description="false if a new customer would not feel invited: gloomy, painful, dirty, empty or shabby")
+    harsh: bool = Field(default=False, description="true for a hard close-up of a tool, instrument, machine or body part with neither a face nor the place to be seen")
+    look: str = Field(default="fine", description="strong, fine or weak: how good the photo itself is, whatever it shows")
     fits: bool = Field(description="true only if the photo plainly shows something this business and topic is about")
 
 
@@ -218,6 +223,21 @@ class Rewordings(BaseModel):
     """Sentences without a claim the person never made (agent/reword.py)."""
 
     texts: list[Reworded] = Field(default_factory=list)
+
+
+class Verdict(BaseModel):
+    id: int
+    states: str = Field(default="-", description="What it tells a customer that they could check, at most 8 words; - for none")
+    owner: str = Field(default="-", description="The owner's words that say so, copied; - for none")
+    kind: str = Field(description="ok, free, service, room, feature, number, rule, promise, making or people")
+    adds: str = Field(default="", description="Only when kind is not ok: the invented words, copied")
+    instead: str = Field(default="", description="Only when kind is not ok: the text without them; empty to take it out")
+
+
+class FactCheck(BaseModel):
+    """One verdict for every text of a page (agent/invented.py)."""
+
+    texts: list[Verdict] = Field(default_factory=list)
 
 
 class NotGiven(BaseModel):

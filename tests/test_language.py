@@ -135,7 +135,7 @@ def test_the_whole_build_talks_english_to_the_english_request():
     shown = next(e.data for e in events if e.type == "plan")
     text = next(e.data["text"] for e in events if e.type == "summary")
     assert not PERSIAN.search(str(shown)) and not PERSIAN.search(text)
-    assert text.startswith("A two-page shop site.") and "Details you can add: your Telegram username or number, opening hours." in text
+    assert text.startswith("A two-page shop site.") and "marked on the site: opening hours. Send me the real ones. Details you can add: your Telegram username or number." in text
     assert "#8c3e28" not in text and "4.5:1" not in text
     assert "## The person's language\n`en`" in llm.calls[2].prompt
 
@@ -146,7 +146,7 @@ def test_a_persian_site_for_an_english_person_ends_with_english_messages():
     events = list(run_pipeline("Make my shop site in Persian please", llm=llm, agentack=FakeAgenTack().client(),
                                models=MODELS))
     text = next(e.data["text"] for e in events if e.type == "summary")
-    assert "Details you can add: opening hours." in text
+    assert "These are examples, marked on the site: opening hours. Send me the real ones." in text
     assert "(the site itself is in `fa`)" in llm.calls[2].prompt
 
 

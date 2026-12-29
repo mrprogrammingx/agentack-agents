@@ -358,7 +358,7 @@ def test_make_llms_bedrock_everywhere_with_per_agent_limits():
     fake = object()
     llms = make_llms(_settings(llm_provider="bedrock", llm_builder_effort="high"), bedrock_client=fake)
     assert all(type(c) is BedrockClient and c._client is fake for c in (llms.planner, llms.builder, llms.reviewer))
-    assert (llms.planner._max_tokens, llms.builder._max_tokens, llms.reviewer._max_tokens) == (16000, 64000, 8000)
+    assert (llms.planner._max_tokens, llms.builder._max_tokens, llms.reviewer._max_tokens) == (16000, 64000, 4000)
     assert (llms.planner._effort, llms.builder._effort, llms.reviewer._effort) == ("", "high", "")
     llms = make_llms(_settings(llm_provider="bedrock", llm_structured_output="none"), bedrock_client=fake)
     assert llms.builder._structured is False

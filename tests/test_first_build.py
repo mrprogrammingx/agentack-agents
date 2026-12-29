@@ -1,9 +1,10 @@
 """The bakery that failed: "Baked this morning" cut to "Baked", the request's own instructions printed on the page, and
 opening hours that were only a dash. Free: no model."""
 
+import re
 import pytest
 
-from agent import bare, facts, mend, orders, quality
+from agent import autofix, bare, facts, mend, orders, quality
 from agent.pipeline import Models, run_pipeline
 from agent.schemas import Issue, MasterPlan, OwnerFact, Review, SiteFile, SiteFiles
 from tests.fakes import FakeAgenTack, FakeLLM, plan, review, site
@@ -44,6 +45,10 @@ HERO = '<section class="hero"><div class="container"><h1>{}</h1><p class="lead">
 BREAD = section("<h2>Bread</h2><p>Rye and wheat loaves, and a bench by the window to sit and eat.</p>")
 
 
+def _h1(html):
+    return re.search(r"<h1[^>]*>(.*?)</h1>", html, re.S)[1]
+
+
 # ---- a) the headline ------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("h1", ["Baked this morning", "Baked <em>this morning</em>", "Baked<br>this morning"])
@@ -53,7 +58,7 @@ def test_quoted_words_stay_exactly_as_written(h1):
 
 
 def test_a_headline_someone_shortened_is_the_one_asked_for_again():
-    assert "<h1>Baked this morning</h1>" in _build(BAKERY, HERO.format("Baked") + BREAD)
+    assert _h1(_build(BAKERY, HERO.format("Baked") + BREAD)) == "Baked this morning"
 
 
 @pytest.mark.parametrize("request_,h1", [
@@ -75,7 +80,7 @@ def test_an_event_never_says_tonight_by_itself_and_its_headline_is_never_cut():
     html = _build(request, HERO.format("Dinner under the trees tonight") + section("<h2>Food</h2><p>Join us tonight at the long table. Bring a chair.</p>"),
                   planned=plan(headline="Dinner under the garden trees"))
     text = facts.page_words(html)
-    assert "tonight" not in text and "<h1>Dinner under the garden trees</h1>" in html and "Bring a chair" in text
+    assert "tonight" not in text and _h1(html) == "Dinner under the garden trees" and "Bring a chair" in text
 
 
 def test_a_headline_with_no_other_words_for_it_takes_the_sites_name_not_half_a_line():
@@ -302,3 +307,83 @@ def test_the_last_check_works_in_every_language(language, text):
         return  # "Opening hours" is a heading like any other
     out = orders.clean([page(f"<p>{FACTS[language][0]}.</p><p>{text}.</p>")], f"{text}. {FACTS[language][0]}.", [])[0].content
     assert text not in out and FACTS[language][0] in out
+
+
+# ---- what the first real bakery build still got wrong ----------------------------------------------------------------
+
+FADE = (".hero-fade { opacity: 0; transform: translateY(2rem); animation: rise-in 1.4s ease .3s forwards; }\n"
+        "@keyframes rise-in { to { opacity: 1; transform: none; } }")
+
+
+def css(text):
+    return SiteFile(path="styles.css", content=text)
+
+
+@pytest.mark.parametrize("rules", [
+    FADE,
+    ".hero-fade { opacity:0 } .hero-fade { animation: rise-in 1s forwards }",
+    "@media (min-width: 40em) { .hero-fade { opacity: 0.0; animation: rise-in 1s both } }",
+])
+def test_what_fades_in_is_seen_by_people_who_turned_animation_off(rules):
+    """The real page's headline and button never appeared for them."""
+    out = autofix.seen_without_motion([css(rules)])[0].content
+    assert "@media (prefers-reduced-motion: reduce) { .hero-fade { opacity: 1 !important; transform: none !important; } }" in out
+    assert autofix.seen_without_motion([css(out)])[0].content == out  # once
+
+
+@pytest.mark.parametrize("rules", [
+    ".tip { opacity: 0 } .tip:hover { opacity: 1 }", ".a { opacity: .5; animation: x 1s }", "@keyframes x { from { opacity: 0; animation: none } }",
+    ".box { opacity: 0; animation: none }",
+])
+def test_what_is_hidden_on_purpose_stays_hidden(rules):
+    assert autofix.seen_without_motion([css(rules)])[0].content == rules
+
+
+FIND = ('<header class="site-header"><nav class="site-nav"><ul><li><a href="#menu">Menu</a></li><li><a href="#hours">Hours</a></li>'
+        '<li><a href="#find-us">Find us</a></li></ul></nav></header>')
+SELF = ('<section class="hero"><div class="container"><h1>Baked this morning</h1><div class="actions"><a class="button" href="#menu">See the menu</a></div></div></section>'
+        '<section class="section" id="menu"><div class="container"><h2>Menu</h2><p>Rye <a href="#hours">and when</a>.</p></div></section>'
+        '<section class="section" id="find-us"><div class="container"><h2>Find us</h2><p>On the corner.</p><div class="center">\n'
+        '<a class="button" href="#find-us"><span class="icon" data-icon="map-pin"></span>Find us</a></div></div></section>')
+
+
+def test_no_link_to_a_section_that_is_gone_and_no_button_to_where_it_stands():
+    html = bare.working_links([page(FIND + SELF)])[0].content
+    assert "#hours" not in html and "Hours" not in html and "Rye and when." in html
+    hero, rest = html.split('id="menu"')
+    assert hero.count('href="#find-us"') == 2 and 'button--ghost' in hero  # the menu, and the button they asked for
+    assert 'href="#find-us"' not in rest and "On the corner." in rest and '<div class="center">' not in rest
+
+
+def test_links_that_work_stay_and_a_live_pages_own_are_left_alone():
+    good = page('<a class="skip-link" href="#main">Skip</a><div id="main"></div><a href="#">Top</a><a href="#top">Top</a><a href="menu.html#bread">Bread</a>')
+    menu = page('<h2 id="bread">Bread</h2><a href="index.html#nowhere">Home</a>', "menu.html")
+    out = bare.working_links([good, menu])
+    assert out[0].content == good.content and "Home" in out[1].content and "#nowhere" not in out[1].content
+    assert bare.working_links([menu, good], {"menu.html": menu.content})[0].content == menu.content
+
+
+def test_a_button_beside_a_pin_is_no_address():
+    from agent import jsonld
+    html = page(SELF + "<p>Crumb</p>")
+    assert jsonld.facts([html], "Crumb") is None
+    where = page("<p>Crumb</p><p><span data-icon='map-pin'></span><a href='https://maps.example/x'>4 Mill Lane, York</a></p>")
+    assert jsonld.facts([where], "Crumb")["address"]["streetAddress"] == "4 Mill Lane, York"
+
+
+@pytest.mark.parametrize("told,shown", [
+    ('A page for the bakery. It has a big photo, headline ', "A page for the bakery. Send a phone number."),
+    ('One-page site with a photo hero, headline', "A bakery that bakes. Send a phone number."),
+    ("A page for the bakery with a menu.", "A page for the bakery with a menu. Send a phone number."),
+])
+def test_the_answer_never_stops_in_the_middle_of_a_sentence(told, shown):
+    from agent.pipeline import summary_event
+    planned = MasterPlan(**{**plan(), "summary": "A bakery that bakes."})
+    built = SiteFiles(**{**site(), "summary": told})
+    assert summary_event(built, planned, [], add="Send a phone number.")["text"] == shown
+
+
+def test_the_real_bakery_page_comes_out_whole():
+    html = _build(BAKERY, FIND + SELF.replace("On the corner.", "On the corner, with a bench by the window to sit and eat."))
+    ids = set(__import__("re").findall(r'id="([^"]+)"', html))
+    assert all(h in ids for h in __import__("re").findall(r'href="#([^"]+)"', html))

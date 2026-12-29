@@ -151,13 +151,35 @@ def told_once(html: str) -> str:
     return structure.splice(html, edits)
 
 
+def sure_accent(css: str) -> str:
+    """The accent a shade darker (or lighter) when the words on its buttons miss 4.5:1 by a little: free here, two paid
+    rounds in the fix loop (a live build: 4.48)."""
+    root = _ROOT.search(css)
+    own = {m.group(1): m.group(2) for m in _TOKEN.finditer(root.group(1))} if root else {}
+    if not {"accent", "on-accent"} <= own.keys() or not 3 <= ratio(own["accent"], own["on-accent"]) < 4.55:
+        return css
+    hexes = own["accent"].lstrip("#")
+    rgb = [int(c * 2 if len(hexes) == 3 else c, 16) for c in (hexes if len(hexes) == 3 else re.findall("..", hexes))]
+    for step in range(1, 40):
+        for to in (0, 255):
+            new = "#" + "".join(f"{round(c + (to - c) * step / 60):02x}" for c in rgb)
+            if ratio(new, own["on-accent"]) >= 4.6:
+                changed = re.sub(r"(--accent\s*:\s*)" + re.escape(own["accent"]) + r"(?![0-9a-fA-F])", rf"\g<1>{new}", root.group(0), count=1)
+                return css.replace(root.group(0), changed, 1)
+    return css
+
+
+# Sections with a background of the site's own: they don't stand on the page colour, so nothing runs together.
+_OWN_GROUND = re.compile(r"(?:^|[},;\s])\.section(?![\w-])[^{},]*\{[^}]*\bbackground", re.I)
+
+
 def join_dark(css: str) -> str:
     """For a site whose dark bands have (nearly) its page colour."""
     root = _ROOT.search(css)
     own = {**_DEFAULTS, **{m.group(1): m.group(2) for m in _TOKEN.finditer(root.group(1))}} if root else _DEFAULTS
     rule = (".section:not([class*='section--']) + .section--dark, .section--dark + .section:not([class*='section--']) "
             "{ padding-block-start: 0; }")
-    if ratio(own["bg"], own["dark"]) > 1.15 or rule in css:
+    if ratio(own["bg"], own["dark"]) > 1.15 or rule in css or _OWN_GROUND.search(css):
         return css
     return f"{css.rstrip()}\n{rule}\n"
 
@@ -183,7 +205,7 @@ def finish(files: list[SiteFile], style: str, said: str = "") -> tuple[list[Site
     for f in files:
         content = f.content
         if f.encoding == "utf8" and extension(f.path) == "css" and f.path != "base.css":
-            content = join_dark(clear_text(content))
+            content = join_dark(clear_text(sure_accent(content)))
             if content != f.content:
                 notes.append("made secondary text easier to read")
         elif f.encoding == "utf8" and extension(f.path) == "html":

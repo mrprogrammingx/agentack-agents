@@ -122,7 +122,7 @@ def test_make_it_nicer_and_change_the_colour_keep_the_published_style(request_):
 
 def test_asking_for_another_look_changes_it_and_tells_the_builder_and_reviewer():
     css, llm = build("give it a different look", style="portfolio", current=old_site("local"), site_id="site_9")
-    assert css == styles.css("portfolio")
+    assert css == styles.css("portfolio", 2)
     assert "## New design style" in next(c.prompt for c in llm.calls if c.schema == "SiteFiles")
     assert "asked for this new look" in llm.calls[-1].prompt
 
@@ -135,7 +135,7 @@ def test_a_site_from_before_styles_keeps_exactly_its_look():
 
 def test_a_site_from_before_styles_can_be_given_one():
     css, _ = build("redesign it", style="shop", current=old_site(), site_id="site_9")
-    assert css == styles.css("shop")
+    assert css == styles.css("shop", 2)
 
 
 def test_the_persons_own_site_gets_no_base_css_and_no_style():

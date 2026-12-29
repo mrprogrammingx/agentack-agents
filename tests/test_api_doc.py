@@ -107,7 +107,7 @@ def test_real_streams_send_every_documented_event_and_conform(tmp_path, caplog):
         (Review, review()),
     )
     resp, events_ = answer(env, chat_id, {"name": "b"}, script=False)
-    seen += events_
+    seen += [e for e in events_ if e[0] != "ping"]  # a busy computer gets a keep-alive line in between
 
     # A rename, a refusal, a failure.
     seen += collect(env.client.post("/v1/build", json={"message": "call it forno-azul", "chat_id": chat_id}, headers=AUTH))

@@ -96,7 +96,7 @@ class Settings(BaseSettings):
     llm_reviewer_effort: Effort = ""
     llm_planner_max_tokens: int = 16000
     llm_builder_max_tokens: int = 64000
-    llm_reviewer_max_tokens: int = 8000
+    llm_reviewer_max_tokens: int = 4000  # real reviews took at most 1,300; the rest is a model going round in circles
 
     # Service (Milestone 2)
     agent_host: str = "127.0.0.1"

@@ -287,7 +287,7 @@ def test_a_label_never_stands_without_its_fact():
 
 def test_plain_description_stays_and_a_page_is_never_stripped_bare():
     from agent.schemas import NotGiven
-    lines = ["A clean cut shaped to suit you.", "Marko cuts your hair himself.", "A slow shave with a warm towel.", "Parking is behind the shop."]
+    lines = ["A clean cut shaped to suit you.", "Marko cuts your hair himself.", "A slow shave with a warm towel.", "Coats hang on the hooks by the door."]
     files = [page("<h2>What we do</h2>" + "".join(f"<p>{x}</p>" for x in lines) + "<p>" + "Take a seat and stay a while. " * 6 + "</p>")]
     out, n = wording.take_out(files, [NotGiven(kind="description", words=lines[0]), NotGiven(kind="name", words=lines[1])], "a barber")
     assert n == 1 and lines[0] in body(out) and "Marko" not in body(out)

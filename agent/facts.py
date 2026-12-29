@@ -260,7 +260,9 @@ def collect(plan: MasterPlan, said: str) -> list[OwnerFact]:
         if kind in ("feature", "service") and (orders.is_instruction(f.said, sites) or orders.is_instruction(f.label, sites)):
             continue  # how the site should look is not for its visitors
         if quality.unprovided_claims([SiteFile(path="x.html", content=f"<p>{f.label} {f.value}</p>")], said):
-            continue
+            if kind not in ("feature", "service") or len(f.said) > 80:
+                continue
+            f = f.model_copy(update={"label": f.said[0].upper() + f.said[1:], "value": ""})  # the claim is the Planner's: their own words stay
         value = _plain(f.value)
         if kind in ("feature", "service") and re.search(r"[a-z]", value, re.I) and _bare(value) not in known:
             value = ""  # "On the shelf, free to borrow": the second half is the Planner's own

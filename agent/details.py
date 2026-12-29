@@ -22,7 +22,7 @@ _L = r"(?<![^\W\d_])"  # no letter before: "بعد." is not "د.", "гул." is 
 _PRESENT = {
     "person": r"\bdr\.? |\bdoctor (?-i:[A-Z])|" + _L + r"(?:دکتر |الدکتور|د\. |доктор |բժիշկ )",
     # پلاک alone is dental plaque; خیابانی is "street" as in street food.
-    "address": r"\b(?:street|avenue|road|boulevard|square)\b|\b(?:st|ave|rd)\.|" + _L +
+    "address": r"\b(?:street|avenue|road|boulevard|square|lane)\b|\b(?:st|ave|rd)\.|\b\d+[a-z]? (?-i:[A-Z])\w+ (?:way|drive|close|court|place|row|hill|quay|crescent)\b|" + _L +
                r"(?:خیابان(?!ی)|کوچه|پلاک ?\d|بلوار|و?ب?(?:ال)?شارع(?!\w)|ул\.|улиц\w|проспект|փողոց(?!ային)|պողոտա)",
     "hours": r"(?<!\d)\d{1,2}[:٫]\d{2}(?!\d)|\b\d{1,2} ?(?:am|pm)\b|" + _L +
              r"(?:opening hours|ساعات? (?:کاری|کار)|ساعت|ساعات العمل|часы работы|աշխատանքային ժամ)\D{0,30}\d",
@@ -231,6 +231,30 @@ _OVER_LIMIT = {
     "it": "Non tutte le foto dei tuoi screenshot sono entrate nel sito.",
     "tr": "Ekran görüntülerinizdeki fotoğrafların tümü siteye sığmadı.",
 }
+
+
+# A photographer's site with stock photos shows someone else's work: asked for before anything else.
+_OWN_WORK = {
+    "en": "First, please send your own photos: the ones on the site now are stock photos, not your work.",
+    "fa": "پیش از هر چیز عکس‌های خودتان را بفرستید: عکس‌های فعلی سایت آماده‌اند و کار شما نیستند.",
+    "ar": "أولًا، أرسل صورك أنت من فضلك: الصور الموجودة الآن في الموقع صور جاهزة وليست من أعمالك.",
+    "ru": "Прежде всего пришлите свои фотографии: сейчас на сайте стоковые снимки, а не ваши работы.",
+    "uk": "Насамперед надішліть свої фотографії: зараз на сайті стокові знімки, а не ваші роботи.",
+    "hy": "Նախ ուղարկեք ձեր սեփական լուսանկարները․ կայքի ներկայիս նկարները պատրաստի են, ձեր աշխատանքը չեն։",
+    "es": "Primero, envía tus propias fotos: las que hay ahora en el sitio son de archivo, no tu trabajo.",
+    "fr": "D’abord, envoyez vos propres photos : celles du site viennent d’une banque d’images, ce n’est pas votre travail.",
+    "de": "Schicken Sie bitte zuerst Ihre eigenen Fotos: Auf der Website stehen jetzt Archivbilder, nicht Ihre Arbeiten.",
+    "pt": "Primeiro, envie suas próprias fotos: as que estão no site agora são de banco de imagens, não o seu trabalho.",
+    "it": "Per prima cosa invia le tue foto: quelle ora sul sito sono d’archivio, non il tuo lavoro.",
+    "tr": "Önce lütfen kendi fotoğraflarınızı gönderin: şu an sitedekiler stok fotoğraf, sizin işiniz değil.",
+}
+_PHOTOGRAPHER = re.compile(r"\bphotographers?\b|\bI (?:photograph|shoot|take (?:photos|pictures|portraits))\b|\bphotography (?:studio|business|site|website|portfolio)\b|фотограф(?!и)\w*|"
+                           r"լուսանկարիչ|լուսանկարչ(?:ի|ուհի|ու)|عکاس|مصو[ّ]?ر(?:ة)?(?!\w)|fotógraf[oa]|\bphotographes?\b|\bfotograf(?:in|en|a|o|ım|çı\w*)?\b", re.I)
+
+
+def own_work_line(given: str, language: str) -> str:
+    """The request for a photographer's own photos; empty for anybody else."""
+    return _OWN_WORK.get(_short(language), _OWN_WORK["en"]) if _PHOTOGRAPHER.search(given) else ""
 
 
 def left_out_line(count: int, over_limit: int, language: str, unchecked: int = 0) -> str:

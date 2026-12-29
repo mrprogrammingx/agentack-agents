@@ -24,11 +24,14 @@ Off when no key is set. Any failure means fewer photos, never a failed build.
 """
 
 import base64
+import contextvars
 import hashlib
 import logging
 import io
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from urllib.parse import urlparse
 
 import httpx
@@ -42,7 +45,8 @@ log = logging.getLogger(__name__)
 
 MAX_STOCK = 8  # a shop with no products named: the store, then the photo grid (one per kind, or general shop photos)
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
-MAX_FIT_CHECKS = 12  # photos shown to the vision model per build; after that, only the tags are judged
+MAX_SITE = 6  # any other new site: the first screen and its sections
+MAX_FIT_CHECKS = 18  # photos shown to the vision model per build; after that no more photos are taken
 MAX_PER_SEARCH = 5  # of those, for one search: a hard one never uses up the checks of the others
 NOT_FIRST = "; for a section, not the first screen"  # in a photo's role, when the first screen's own search found none
 CHECK_PX = 512  # the photo is shown to the vision model this large (longest side)
@@ -73,6 +77,18 @@ _KINDS = {
     "toys": r"toys?|teddy",
     "books": r"books?|bookshop|bookstore|library",
     "flowers": r"flowers?|bouquets?|florist",
+}
+# Trades a photo's tags can name that look alike to a search and never to a customer: a hair salon for women opened with a
+# comb in close-up and a dark barber shop. Each: the words in the tags, and the words of a business that is one.
+_TRADES = {
+    "barber": (r"barbers?|barber ?shop|beards?|shav(?:e|es|ing)|razors?|mustaches?", r"barbers?|barber ?shops?|beards?|shav(?:e|es|ing)|m[ea]n['’]?s|gentlem[ea]n"),
+    "tattoo": (r"tattoos?|tattooing|tattooist", r"tattoos?|tattooing"),
+    "surgery": (r"surgery|surgeons?|surgical|operating (?:room|theatre)", r"surgery|surgeons?|surgical|hospital"),
+    "electrician": (r"electricians?|electrical wiring|fuse ?box", r"electric\w*"),
+    "mechanic": (r"mechanics?|car repair|auto repair|engine repair", r"mechanics?|cars?|autos?|garage|motor\w*|bikes?|bicycles?"),
+    "butcher": (r"butchers?|butchery|slaughter\w*", r"butchers?|butchery|meat"),
+    "nightclub": (r"night ?clubs?|disco|rave|festival crowd", r"night ?clubs?|disco|clubs?|festivals?|dj"),
+    "pole dance": (r"striptease|lingerie|bikini", r"lingerie|bikinis?|swimwear"),
 }
 # A shop's first screen shows the shop or its goods: never a computer, a desk or an online-shopping concept.
 DESK = re.compile(
@@ -169,6 +185,14 @@ def off_kind(tags: str, categories: list[str] | tuple[str, ...], summary: str = 
     return None
 
 
+def other_trade(tags: str, business: str) -> str | None:
+    """The trade a photo's tags name that this business is not, or None."""
+    for trade, (named, own) in _TRADES.items():
+        if re.search(rf"\b(?:{named})\b", tags, re.I) and not re.search(rf"\b(?:{own})\b", business, re.I):
+            return trade
+    return None
+
+
 def _alike(one: str, other: str) -> bool:
     """Two photos with mostly the same library tags."""
     a, b = (set(re.findall(r"\w+", t.lower())) for t in (one, other))
@@ -191,6 +215,7 @@ class Stock:
     def photos(
         self, queries: list[str], limits: Limits, existing: list[SiteFile] | None = None, fits: Fits | None = None,
         categories: list[str] | None = None, summary: str = "", roles: list[str] | None = None, shop: bool = False,
+        workers: int = 1, bright: bool = False,
     ) -> list[tuple[SiteFile, ImageNote]]:
         """Up to MAX_STOCK photos, one per query, as images/stock-<query>.webp within the images budget.
         With `fits`, a photo it turns down is skipped for the query's next candidate. Before that, in code: a
@@ -199,7 +224,7 @@ class Stock:
         screen, so a photo tagged as a computer, a desk or online shopping (DESK) is skipped for it. A photo whose
         tags don't name the goods searched for is skipped; only a shop's first screen may show it, and then its file is
         named after its tags, since the Builder and autofix.fill_tiles go by that name. `roles`: the role a query's photo is given
-        instead of "stock photo of …" (the About page's extra search), by position; empty keeps the default."""
+        instead of "stock photo of …" (the About page's extra search), by position; empty keeps the default. `bright`: a light site, where no photo may be dark, not only the first."""
         roles = roles or []
         kept = [(q.strip()[:60], roles[n] if n < len(roles) else "") for n, q in enumerate(queries)
                 if q.strip() and not _BLOCKED.search(q)][:MAX_STOCK]
@@ -211,17 +236,35 @@ class Stock:
         used_alts: list[str] = []
         used_data: set[str] = set()  # the same picture can sit at two addresses
         first_found = False
+        lock = Lock()
+
+        def look(i: int, share: int):
+            try:
+                return self._one(queries[i], share, used_urls, used_data, fits, categories or [], summary,
+                                 hero=shop and i == 0, used_alts=used_alts, first=i == 0, lock=lock, bright=bright)
+            except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
+                log.info("stock.skip reason=%s", type(exc).__name__)
+                return None
+
+        # The first screen's photo first, on its own: it has the pick. The others are looked for side by side (`workers`).
+        ahead: dict[int, object] = {}
+        if workers > 1 and len(queries) > 2 and budget // len(queries) >= 10_000:
+            share = min(limits.max_image_bytes, budget // len(queries))
+            ahead[0] = look(0, share)
+            if ahead[0]:
+                used_alts.append(ahead[0][2])
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                jobs = {i: pool.submit(contextvars.copy_context().run, look, i, share) for i in range(1, len(queries))}
+                ahead.update({i: job.result() for i, job in jobs.items()})
         for i, query in enumerate(queries):
             share = min(limits.max_image_bytes, budget // (len(queries) - i)) if budget > 0 else 0
             if share < 10_000:
                 break
-            try:
-                found = self._one(query, share, used_urls, used_data, fits, categories or [], summary,
-                                  hero=shop and i == 0, used_alts=used_alts, first=i == 0)
-            except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
-                log.info("stock.skip reason=%s", type(exc).__name__)
-                continue
+            found = ahead[i] if ahead else look(i, share)
             if found is None:
+                continue
+            if ahead and not shop and i and len(out) >= 2 and any(_alike(found[2], used) for used in (n.role for _, n in out)):
+                log.info("stock.alike")  # one scene twice: fewer photos are better
                 continue
             data, (width, height), alt = found
             first_found = first_found or i == 0
@@ -240,7 +283,8 @@ class Stock:
             out.append(
                 (
                     SiteFile(path=path, content=base64.b64encode(data).decode(), encoding="base64"),
-                    ImageNote(path=path, width=width, height=height, bytes=len(data), role=role, alt=seen),
+                    ImageNote(path=path, width=width, height=height, bytes=len(data), role=role, alt=seen,
+                              strong=getattr(fits, "strong", {}).get(hashlib.sha256(data).hexdigest())),
                 )
             )
         if out and not first_found and not shop:
@@ -250,7 +294,7 @@ class Stock:
 
     def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None,
              categories: list[str] | None = None, summary: str = "", hero: bool = False,
-             used_alts: list[str] | None = None, first: bool = False):
+             used_alts: list[str] | None = None, first: bool = False, lock=None, bright: bool = False):
         wanted, looked = f"{query} {summary}", 0
         # A photographer's series shares its tags: a photo tagged like one already used comes after the others, so
         # two sections don't show the same scene. Only the order changes: with nothing else it is still used.
@@ -259,11 +303,16 @@ class Stock:
         for url, alt in found:
             if url in used_urls:
                 continue
+            if lock is None:
+                lock = Lock()
             if _LETTERING.search(alt) or off_kind(alt, categories or [], summary) or (hero and DESK.search(alt)):
                 log.info("stock.off_tags")
                 continue
             if _OTHERS_WORK.search(alt) and not _OTHERS_WORK.search(query):
                 log.info("stock.others_work")
+                continue
+            if trade := other_trade(alt, wanted):
+                log.info("stock.other_trade trade=%s", trade.replace(" ", "_"))
                 continue
             if off_season(alt, wanted):
                 log.info("stock.off_season")
@@ -273,7 +322,10 @@ class Stock:
                 continue
             if urlparse(url).scheme != "https" or urlparse(url).hostname not in self.PHOTO_HOSTS:
                 continue
-            used_urls.add(url)
+            with lock:
+                if url in used_urls:  # another search took it meanwhile
+                    continue
+                used_urls.add(url)
             with self._http.stream("GET", url) as img:
                 img.raise_for_status()
                 chunks, size = [], 0
@@ -285,18 +337,21 @@ class Stock:
                 else:
                     raw = b"".join(chunks)
                     digest = hashlib.sha256(raw).hexdigest()
-                    if digest in used_data:
-                        continue
-                    used_data.add(digest)
+                    with lock:
+                        if digest in used_data:
+                            continue
+                        used_data.add(digest)
                     data, dims = _encode(raw, "photo", max_bytes)
                     if text_heavy(data):  # signs, labels, a poster: cheap, so before the vision question
                         log.info("stock.text_heavy")
                         continue
-                    if first and too_dark(data):
+                    if (first or bright) and too_dark(data):
                         log.info("stock.too_dark")
                         continue
                     if fits is not None:
-                        answer = fits(data, query) if looked < MAX_PER_SEARCH else None
+                        if looked >= MAX_PER_SEARCH:  # so many refused: this search finds nothing good, and none is taken unseen
+                            return None
+                        answer = fits(data, query)
                         looked += 1
                         if answer is None:  # nobody looked at it: its tags decide, and never for a first screen
                             answer = not first and tags_name(query, alt)
@@ -334,15 +389,26 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
         "cold or clinical picture does not suit a celebration. On the site of a person or studio who makes things, a photo that "
         "shows someone else's finished work (book covers with titles, a named artwork) does not fit: visitors would take it for "
         "theirs. Someone who sees only this photo must be able to tell the trade: a room or lamp that could be any bar or "
-        "restaurant does not show a hair salon (subject: false). A cafe, a salon or a home needs warm light: a cold blue-grey or very dark picture works against it. "
+        "restaurant does not show a hair salon (subject: false). An empty room, an office, a wardrobe or a bridge does not show a plumber or any other trade (subject: false). A cafe, a salon or a home needs warm light: a cold blue-grey or very dark picture works against it. "
+        "trade: what kind of business a passer-by would take this photo for, and same_trade: is that this business? A barber's (men, beards, razors, dark leather "
+        "chairs) is not a hair salon for women or everybody; a mechanic or a plasterer is not a plumber; a massage or spa chair is not a hair salon; an office, a dining room or a flat is no practice at all; a hospital's operating room is not a family dentist. "
+        "welcoming: would a new customer feel invited by it? People at ease, a bright tidy room, good food, hands at careful work: yes. Pain, blood, needles, dirt, "
+        "gloom, an empty or shabby room: no. harsh: is it a hard close-up of a tool, an instrument or a machine (a comb pulled through hair, scissors, a drill, a needle), or of a "
+        "body part, with neither a face nor the place to be seen? Hands with dough, food or flowers are not harsh. "
         "others_work, for any site: is a book cover or magazine with its title, somebody's painting or illustration, or a "
-        "product with its brand plainly to be seen? fits is true only when the three are true and others_work is false."
+        "product with its brand plainly to be seen? fits is true only when the three are true and others_work is false. "
+        "look: judge the photo itself as an art director who must show it very large. strong: sharp, well lit, natural colours, one "
+        "clear subject, looks current, and at once tells the trade (people at work, the place, the thing itself; an extreme close-up of a detail is fine at most). weak: blurred, washed out, a heavy yellow, sepia or neon filter, harsh flash, so dark that little is seen, cluttered, a person who looks bored, sad or annoyed, plainly "
+        "staged, dated, or a cliche that says nothing of this business (an alarm clock beside a cup, a couple as a silhouette at "
+        "sunset, a festival crowd with raised hands, a handshake). fine: anything between. Be strict: a page is better without a weak photo."
     )
     state = {"asked": 0, "off": False}
 
     def fits(data: bytes, query: str) -> bool:
-        if state["off"] or state["asked"] >= MAX_FIT_CHECKS:
+        if state["off"]:
             return None
+        if state["asked"] >= MAX_FIT_CHECKS:
+            return False
         state["asked"] += 1
         try:
             from PIL import Image
@@ -364,6 +430,14 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
             content = [{"text": question}, image_block(buffer.getvalue(), "jpeg")]
             answer = llm.chat(model, system, [{"role": "user", "content": content}], PhotoFit)
             fits.seen[hashlib.sha256(data).hexdigest()] = " ".join(str(answer.get("alt") or "").split()).strip(" .")[:120]
+            look = str(answer.get("look") or "fine").strip().lower()
+            fits.strong[hashlib.sha256(data).hexdigest()] = look == "strong"
+            if look == "weak":
+                log.info("stock.weak")
+                return False
+            if answer.get("harsh") or not answer.get("welcoming", True) or not answer.get("same_trade", True):
+                log.info("stock.not_welcoming harsh=%s same_trade=%s", bool(answer.get("harsh")), bool(answer.get("same_trade", True)))
+                return False
             return all(answer.get(k, True) for k in ("subject", "season", "mood")) and not answer.get("others_work") \
                 and bool(answer.get("fits"))
         except Exception as exc:  # never a failed build, never a site without photos
@@ -372,6 +446,7 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
             log.warning("stock.fit_off")
             return None
 
+    fits.strong = {}  # photo -> good enough to fill a screen
     fits.seen = {}  # photo -> its alt text, from the same answer
     return fits
 
@@ -430,7 +505,7 @@ class Pixabay(Stock):
             "https://pixabay.com/api/",
             params={
                 "key": self._key, "q": query[:100], "image_type": "photo", "orientation": "horizontal",
-                "safesearch": "true", "per_page": 10,
+                "safesearch": "true", "per_page": 15, "min_width": 1600,
             },
         )
         resp.raise_for_status()

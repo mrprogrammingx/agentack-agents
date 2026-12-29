@@ -7,7 +7,7 @@ of its one answer, in whatever language they write)."""
 
 import re
 
-from agent import facts, orders, quality, structure
+from agent import examples, facts, orders, quality, structure
 from agent.checks import extension
 from agent.schemas import Issue, MasterPlan, OwnerFact, SiteFile
 
@@ -150,8 +150,8 @@ class _Part:
 
 
 def _parts(files: list[SiteFile]) -> list[_Part]:
-    return [p for f in _pages(files) for n in structure.top_sections(structure.tree(f.content))
-            if (p := _Part(f.path, f.content, n)).words or p.pictures]
+    return [p for f in _pages(files) for ours in [examples.sample_sections(f.content)] for n in structure.top_sections(structure.tree(f.content))
+            if n.start not in ours and ((p := _Part(f.path, f.content, n)).words or p.pictures)]
 
 
 def _title(f: SiteFile) -> str:

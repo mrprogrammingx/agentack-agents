@@ -51,6 +51,9 @@ class FakeLLM:
             # The same for rewording unproven claims (agent/reword.py): unless scripted, nothing is reworded.
             if schema.__name__ == "Rewordings" and not (self.script and self.script[0][0].__name__ == "Rewordings"):
                 return {"texts": []}
+            # And for the check of every sentence (agent/invented.py): unless scripted, nothing is invented.
+            if schema.__name__ == "FactCheck" and not (self.script and self.script[0][0].__name__ == "FactCheck"):
+                return {"texts": [{"id": i, "kind": "ok"} for i in range(1, 400)]}
             self.calls.append(Call(model, schema.__name__, messages[-1]["content"]))
             assert self.script, f"unexpected LLM call for {schema.__name__}"
             expected, response = self.script.pop(0)

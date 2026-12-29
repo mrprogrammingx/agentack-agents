@@ -14,6 +14,7 @@ the code checks. A site that still has a "broken" issue after the last round is 
 
 import base64
 import binascii
+import html as html_lib
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -583,11 +584,17 @@ _CLAIMS = {
         _L + r"استاندارد(?:های)? ?(?:بین ?المللی|جهانی|روز دنیا)", r"المعایی?ر (?:الدولیة|العالمیة)",
         _L + r"международн\w+ стандарт\w*", r"միջազգային (?:չափանիշ|ստանդարտ)\w*"),
     "something free": (
-        # not "toll-free quote" or "gluten-free delivery"
-        r"(?<![\w-])free (?:consultation|check-?up|estimate|quote|visit|delivery|trial|assessment)s?\b",
-        r"\bfor free\b|\bfree of charge\b", _L + r"رایگان(?:ی)?" + _E,
+        # "free" beside what a business gives, never "feel free", "gluten-free", "runs freely" or "keep an evening free"
+        r"(?<![\w-])free (?:of charge|for (?:all|every|our|guests|members|children|kids|new)|to (?:use|join|borrow|hire|enter|attend|try)|with (?:every|each|any|your))\b",
+        r"(?<![\w-])(?<!feel )(?<!feels )(?<!be )(?<!are )free (?:\w+[- ]){0,2}?(?:consultation|check-?up|estimate|quote|visit|delivery|shipping|trial|assessment|parking|wi-?fi|entry|"
+        r"admission|breakfast|coffee|tea|drinks?|boats?|bikes?|bicycles?|canoes?|kayaks?|trim|cuts?|class(?:es)?|lessons?|sessions?|samples?|gifts?|returns|refills?|call-?outs?|"
+        r"advice|pick-?up|transfers?|towels?|tasting|tour|cancellation|inspection|survey|use|access|gallery|album|prints?)(?:e?s)?\b",
+        r"\b(?:is|are|comes?|stays?|always|completely|totally|absolutely) free(?! (?:of|from)\b(?! charge))(?=[\s.,!;)]*$|[.,!;)]| (?:for|to|with|on)\b)",
+        r"\bfor free\b|\bfree of charge\b|\bcomplimentary\b|\bon the house\b|\bat no (?:extra |additional )?(?:cost|charge)\b|\bno (?:call-?out|extra|booking|hidden) (?:charges?|fees?|costs?)\b|"
+        r"\bincluded in (?:the|your) (?:price|stay|room rate)\b",
+        _L + r"رایگان(?:ی)?" + _E,
         _AR + r"مجان(?:ا|ی|یة|یه)" + _E,  # not مجانین
-        _L + r"бесплатн\w+", _L + r"անվճար(?!ունակ)"),  # անվճարունակ is "insolvent"
+        _L + r"бесплатн\w+|" + _L + r"в подарок" + _E + "|" + _L + r"безкоштовн\w+", _L + r"անվճար(?!ունակ)"),  # անվճարունակ is "insolvent"
     "painless": (
         r"\bpainless(?:ly)?\b|\bpain[- ]free\b",
         _L + r"(?:بدون|بی) ?درد(?:ی|انه)?(?! ?سر)" + _E,  # دردسر is "trouble", not pain
@@ -662,8 +669,25 @@ _CLAIMS = {
         r"\b(?:around|about|approximately|roughly|allow|takes?|up to) (?:an? |\d+ ?(?:[-–] ?\d+ ?)?)(?:min(?:ute)?s?|hours?)\b|\bno rush between\b",
         _L + r"(?:около|примерно) \d+ (?:минут|час)\w*", _L + r"մոտ \d+ (?:րոպե|ժամ)\w*"),
     "a service or drink": (
-        r"\bbalayage\b|\blowlights\b|\bhighlights,? (?:and|or|balayage|toner)\b|\b(?:colou?r|cuts?),? (?:and )?highlights\b|\btoner\b|\btonal change\b|"
+        r"\bbalayage\b|\blowlights\b|\bcolou?rs? or highlights\b|\bhighlights (?:or|and) colou?rs?\b|\bhighlights,? (?:and|or|balayage|toner)\b|\b(?:colou?r|cuts?),? (?:and )?highlights\b|\btoner\b|\btonal change\b|"
         r"\bmulled wine\b|\bgood wine\b|\bprosecco\b|\bchampagne\b|\bcanap[eé]s\b|\bfestive drinks\b|\bwelcome drinks?\b|\bdrinks (?:&|and) (?:arriv\w+|welcome)\b",),
+    # What a place has, each a kind of its own: "parking" said by the owner never allows "Wi-Fi".
+    "wi-fi": (r"\bwi-?fi\b", _L + r"вай-?фай", _L + r"վայֆայ", _L + r"(?:وای ?فای|واي فاي)"),
+    "parking": (r"\bparking\b|\bcar park\b|\bpark (?:at|by|outside|behind) the (?:door|house|shop|building)\b", _L + r"(?:парковк|автостоянк)\w*", _L + r"(?:ավտո)?կայանատեղ\w*", r"پارکینگ|موقف سیارات|مواقف"),
+    "air conditioning": (r"\bair[- ]?condition\w*", _L + r"кондиционер\w*", _L + r"(?:օդորակիչ|կոնդիցիոներ)\w*", r"کولر|تهویه مطبوع|مکیف"),
+    "private bathrooms": (r"\bprivate (?:\w+ )?(?:bath\w*|shower\w*|balcon\w+|terraces?|beach|jett(?:y|ies)|garden)\b|\ben[- ]?suites?\b", _L + r"собственн\w+ (?:ванн|душ|балкон|пляж)\w*", _L + r"(?:առանձին|սեփական) (?:լոգարան|լողասենյակ|պատշգամբ)\w*",
+        r"حمام خاص|(?:حمام|سرویس) (?:اختصاصی|خصوصی)"),
+    "a view": (r"\b(?:sea|lake|lakeside|mountain|garden|river|forest|city|water|tree)[- ](?:views?|facing|front)\b|\b(?:overlook\w*|look\w* (?:straight )?(?:out )?(?:on ?to|over)|views? (?:of|over|across)) (?:the|our) (?:\w+ )?(?:lake|sea|mountains?|garden|river|forest|water|lawn)\b",
+        _L + r"вид(?:ом|ы|ами)? на \w+", _L + r"(?:լճի|ծովի|լեռների|սարերի|այգու) տեսարան\w*", _L + r"(?:مطل(?:ة)? على|بإطلالة على|رو به (?:دریاچه|دریا|کوه|باغ)|چشم ?انداز (?:دریاچه|دریا|کوه))"),
+    "kinds of rooms": (
+        r"\b(?:family|double|twin|single|triple|deluxe|superior|standard|luxury|garden|lakeside|lake|tree|tree-side|sea|attic|loft|ground[- ]floor|upstairs|corner|courtyard|terrace) (?:bed)?rooms?\b|"
+        r"\b(?:\w+-(?:side|facing)) (?:bed)?rooms?\b|\b(?:junior|family|honeymoon|bridal) suites?\b|\bking-?size\b|\bfour-poster\b",
+        _L + r"(?:семейн|двухместн|одноместн|трехместн)\w+ (?:номер|комнат)\w*|номер\w* (?:люкс|делюкс)", _L + r"(?:ընտանեկան|երկտեղանոց|միատեղանոց) (?:սենյակ|համար)\w*",
+        r"غرف(?:ة)? (?:عائلیة|مزدوجة|مفردة|فردیة)|اتاق(?:‌| )?(?:های)? ?(?:خانوادگی|دو ?تخته|یک ?تخته)"),
+    "wheelchair access": (r"\bwheelchair\w*|\bstep-free\b|\bdisabled access\b", _L + r"(?:инвалидн\w+ коляс|пандус)\w*", _L + r"անվասայլակ\w*", r"کرسی متحرك|کرسی متحرک|ویلچر|صندلی چرخدار"),
+    "special diets": (r"\b(?:vegan|vegetarian|halal|kosher)\b", _L + r"(?:веган|вегетариан|халял|кошер)\w*", _L + r"(?:վեգան|բուսակեր|հալալ)\w*", r"نباتی|وگان|گیاهخوار"),
+    "a jetty": (r"\b(?:jett(?:y|ies)|piers?|pontoons?|boat ?houses?|docks?)\b", _L + r"(?:причал|пирс|пристан)\w*", _L + r"(?:նավամատույց|կառանամատույց)\w*", r"اسکله|رصيف"),
+    "a spa or pool": (r"\b(?:sauna|jacuzzi|hot tub|swimming pool|spa)\b", _L + r"(?:саун|джакузи|бассейн)\w*", _L + r"(?:սաունա|լողավազան|ջակուզի)\w*", r"سونا|ساونا|جکوزی|جاکوزی|استخر|مسبح"),
     "its history": (
         r"\bfamily[- ](?:run|owned)\b|\bfor generations\b|\bsince (?:19|20)\d\d\b|\bestablished in\b|\bour regulars have\b",
         _L + r"семейн\w+ (?:бизнес|дел|кафе|салон)\w*", _L + r"ընտանեկան (?:բիզնես|գործ)\w*"),
@@ -725,6 +749,18 @@ def page_text(html: str) -> str:
     return plain(" ".join([scan.text, *meta]))
 
 
+_BLOCK_TAG = re.compile(r"</?(?!(?:a|b|i|em|strong|span|small|mark|time|bdi|u|sup|sub|abbr)\b)[a-z][^>]*>|<br\b[^>]*>", re.I)
+# Kinds whose words are ordinary ones: "by the lake" above "Rooms" is no lake room.
+_IN_ONE_PIECE = {"something free", "wi-fi", "parking", "air conditioning", "private bathrooms", "a view", "kinds of rooms", "wheelchair access", "special diets", "a jetty", "a spa or pool"}
+
+
+def _in_one_piece(kind: str, html: str) -> str | None:
+    """The claim when one element makes it, or a text attribute; never words of two that only stand side by side."""
+    body = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.I | re.S)
+    parts = [re.sub(r"<[^>]+>", " ", x) for x in _BLOCK_TAG.split(body)] + [m[2] for m in re.finditer(r"""\b(?:content|alt|title)\s*=\s*(["'])(.*?)\1""", body, re.I | re.S)]
+    return next((c for x in parts if x.strip() and (c := claim(kind, plain(html_lib.unescape(x))))), None)
+
+
 def claim(kind: str, text: str) -> str | None:
     """The words in `text` (already plain()) that make this claim, or None."""
     m = _CLAIMS[kind].search(_NOT_CLAIMS.sub(" ", text))
@@ -751,7 +787,7 @@ def unprovided_claims(files: list[SiteFile], given: str, before: dict[str, str] 
             continue
         text = page_text(f.content)
         for kind in _CLAIMS:
-            if (found := claim(kind, text)) and not gave(kind, said):
+            if (found := claim(kind, text)) and not gave(kind, said) and (kind not in _IN_ONE_PIECE or (found := _in_one_piece(kind, f.content))):
                 out.append(Issue(category="quality", path=f.path, detail=(
                     f'claims {kind} ("{found}"), which the person did not say; remove it or reword it '
                     "without the claim")))

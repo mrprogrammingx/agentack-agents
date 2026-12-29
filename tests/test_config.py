@@ -176,4 +176,4 @@ def test_bad_provider_effort_or_max_tokens_stop_the_service():
     assert problems(llm_builder_max_tokens=0) == ["LLM_BUILDER_MAX_TOKENS must be a positive whole number"]
     assert Settings(**GOOD).llm_planner_max_tokens == 16000
     assert Settings(**GOOD).llm_builder_max_tokens == 64000
-    assert Settings(**GOOD).llm_reviewer_max_tokens == 8000
+    assert Settings(**GOOD).llm_reviewer_max_tokens == 4000
