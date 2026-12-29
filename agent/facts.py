@@ -4,6 +4,7 @@ The Planner lists each fact with the person's own words (MasterPlan.owner_facts,
 only those whose words really are the person's, and adds the prices, hours, dates and contacts it finds itself.
 - missing: the facts the finished pages don't show;
 - restore: puts them back, free, where such a fact belongs: a price in the price list, hours in the row of facts.
+- what the person asks of us (design, buttons, photos, "no reviews") is no fact, in any language (agent/orders.py);
 - for_visitors: says it to the visitor: "Customers book a time" is "By appointment". A fact that can't be said so is not
   put back; the owner's own instructions never stand on the site.
 The pipeline does this last. A fact still missing never stops publishing: the owner is told which, with a ready message to
@@ -15,7 +16,7 @@ import logging
 import math
 import re
 
-from agent import quality, structure
+from agent import bare, orders, quality, structure
 from agent.checks import extension
 from agent.schemas import MasterPlan, OwnerFact, SiteFile
 
@@ -34,7 +35,6 @@ _SMALL = frozenset("the and for with from our your are who can has have its all 
 _WINDOW = 180
 _COMING = re.compile(r"\b(?:tell|let|know|reply|rsvp)\b[^.!?]{0,40}\bcoming\b|\brsvp\b", re.I)
 _CLOCK = re.compile(r"\b(?:from |at )?\d{1,2}:\d{2}\b")
-_ABOUT_SITE = re.compile(r"\b(?:web ?sites?|web ?pages?|one[- ]page|colou?rs?|palette|fonts?|logo|design|layout|style|background|language|sections?)\b", re.I)
 
 
 # How the owner told us that people book, and how visitors read it, by the site's language.
@@ -64,9 +64,13 @@ def _books(fact: OwnerFact) -> bool:
     return fact.kind in ("feature", "service") and bool(_BOOKS.search(fact.said)) and bool(_OWNERS_VOICE.search(fact.said))
 
 
-def for_visitors(fact: OwnerFact, language: str = "en", talk: str = "") -> OwnerFact | None:
-    """The fact as the site says it to its visitors, or None when code has no such words for it."""
+def for_visitors(fact: OwnerFact, language: str = "en", talk: str = "", sites: bool = False) -> OwnerFact | None:
+    """The fact as the site says it to its visitors, or None when code has no such words for it. `sites`: the owner makes
+    sites, so "logo and colour palette" may be a service (orders.makes_sites)."""
     code = _code(language)
+    if fact.kind in ("feature", "service") and (orders.is_instruction(fact.label, sites) or orders.is_instruction(fact.said, sites)) \
+            or not fact.value and orders.is_topic(fact.label):
+        return None  # how the site should look, or what not to put on it
     if _books(fact):
         return fact.model_copy(update={"label": APPOINTMENT[code], "value": ""}) if code in APPOINTMENT else None
     if fact.kind in ("contact", "date") and fact.label in _LABELS["en"]:
@@ -77,7 +81,7 @@ def for_visitors(fact: OwnerFact, language: str = "en", talk: str = "") -> Owner
     elif code == "en" and (m := re.match(r"\W*(?:guests?|customers?|clients?|visitors?|people) (?:should|must|need to|have to|can) (bring|wear|arrive|come|park|ring|call|pay)\b(.*)", label, re.I)) \
             and not re.search(r"\b(?:they|them|their)\b", m[2]):
         label = f"Please {m[1].lower()}{m[2]}"
-    elif _OWNERS_VOICE.search(label):
+    elif _OWNERS_VOICE.search(label) or orders.is_order(label):
         return None
     if talk and _code(talk) != code and _bare(label) in _bare(fact.said) and re.search(r"[^\W\d_]", label):
         return None  # the owner's words in another language than the site's
@@ -233,7 +237,7 @@ def _own(said: str) -> list[OwnerFact]:
             out.append(OwnerFact(kind="date", said=whole, label="Date", value=whole))
         if not dates and not _hours(sentence):
             for part in re.split(r",\s+|\s+and\s+", sentence):
-                if _CLOCK.search(part) and _stems(part):
+                if _CLOCK.search(part) and _stems(part) and not orders.is_instruction(part):
                     part = part.strip(" .!?")
                     out.append(OwnerFact(kind="feature", said=part, label=part[0].upper() + part[1:]))
     return out
@@ -241,13 +245,19 @@ def _own(said: str) -> list[OwnerFact]:
 
 def collect(plan: MasterPlan, said: str) -> list[OwnerFact]:
     """The Planner's facts that are truly the person's, and those code finds that it left out."""
-    known, out = _bare(said), []
+    known, out, sites = _bare(said), [], orders.makes_sites(said)
     for f in plan.owner_facts[:MAX]:
+        if bare.nothing(f.value):  # "Opening hours", "—": the person gave none
+            f = f.model_copy(update={"value": ""})
+        if not f.value and orders.is_topic(f.label):
+            if orders.is_topic(f.said) or not f.said.strip():
+                continue
+            f = f.model_copy(update={"label": f.said[0].upper() + f.said[1:]})
         kind = f.kind.strip().lower()
         if kind not in KINDS or not _bare(f.said) or _bare(f.said) not in known or not f.label.strip() \
                 or re.search(r"[<>]", f.label + f.value) or not _amounts(f"{f.label} {f.value}") <= _amounts(said) | {0.0}:
             continue
-        if kind in ("feature", "service") and _ABOUT_SITE.search(f"{f.said} {f.label}"):
+        if kind in ("feature", "service") and (orders.is_instruction(f.said, sites) or orders.is_instruction(f.label, sites)):
             continue  # how the site should look is not for its visitors
         if quality.unprovided_claims([SiteFile(path="x.html", content=f"<p>{f.label} {f.value}</p>")], said):
             continue
@@ -256,9 +266,12 @@ def collect(plan: MasterPlan, said: str) -> list[OwnerFact]:
             value = ""  # "On the shelf, free to borrow": the second half is the Planner's own
         label = _plain(f.label) if value or not f.value or kind not in ("feature", "service") else f.said[0].upper() + f.said[1:]
         out.append(f.model_copy(update={"kind": kind, "label": label, "value": value}))
-    listed = [_plain(m).strip(" .") for m in getattr(plan, "must_include", [])]
+    # In a language code can't read, an instruction looks like a fact: there only the Planner's own list counts.
+    readable = orders.reads(getattr(plan, "request_language", "") or getattr(plan, "language", ""))
+    listed = [_plain(m).strip(" .") for m in getattr(plan, "must_include", [])] if readable else []
     for text in listed:  # a second net: what the Planner put only among the things to include
-        if _bare(text) and _bare(text) in known and len(text.split()) > 1 and not re.search(r"\d", text) and not _ABOUT_SITE.search(text) \
+        if _bare(text) and _bare(text) in known and len(text.split()) > 1 and not re.search(r"\d", text) \
+                and not orders.is_instruction(text, sites) and not orders.is_topic(text) \
                 and not any(set(_stems(text)) <= set(_stems(f"{o.said} {o.label}")) for o in out):
             out.append(OwnerFact(kind="feature", said=text, label=text[0].upper() + text[1:]))
     for f in _own(said):
@@ -298,11 +311,11 @@ def _value(fact: OwnerFact) -> str:
     return text
 
 
-def restore(files: list[SiteFile], facts: list[OwnerFact], language: str = "en", talk: str = "") -> tuple[list[SiteFile], list[OwnerFact]]:
+def restore(files: list[SiteFile], facts: list[OwnerFact], language: str = "en", talk: str = "", sites: bool = False) -> tuple[list[SiteFile], list[OwnerFact]]:
     """The files with every missing fact put back in words for visitors, in the site's `language`, and the facts put
     back. `talk`: the language the owner writes in."""
     files = speak_to_visitors(files, facts, language)
-    gone = [v for f in missing(facts, files) if (v := for_visitors(f, language, talk)) is not None]
+    gone = [v for f in missing(facts, files) if (v := for_visitors(f, language, talk, sites)) is not None]
     index = next((f for f in files if f.path == "index.html" and f.encoding == "utf8"), None)
     if not gone or index is None:
         return files, gone

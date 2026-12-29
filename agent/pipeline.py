@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, bare, checks, claims_fix, dead_ends, details, facts, i18n, keep, mend, mood, owner_edits, pages, quality, render, reword, share, structure, usage, wording
+from agent import autofix, bare, checks, claims_fix, dead_ends, details, facts, i18n, keep, mend, mood, orders, owner_edits, pages, quality, render, reword, share, structure, usage, wording
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -417,12 +417,24 @@ def _run(
     live = list(current_files or []) if follow_up else []
     guarded = keep.owner_facts(history, live, asked) if live else owner
     if not follow_up:
-        plan = plan.model_copy(update={"headline": wording.true_headline(plan.headline, given)})
-    for_site = [v for f in owner if (v := facts.for_visitors(f, plan.language, plan.request_language or plan.language)) is not None]
+        plan = plan.model_copy(update={"headline": orders.asked_headline(given) or wording.true_headline(plan.headline, given)})
+    for_site = [v for f in owner if (v := facts.for_visitors(f, plan.language, plan.request_language or plan.language, orders.makes_sites(given))) is not None]
     plan = plan.model_copy(update={"owner_facts": for_site})
 
+    asked_headline = "" if follow_up else orders.asked_headline(given)
+    # The plan's own wording of the request: what of it is an instruction never stands on a page (agent/orders.py).
+    told_us = [*plan.must_include, *(s for p in plan.pages for s in p.sections), *(f"{f.said} {f.label}" for f in (plan if follow_up else first_plan).owner_facts)]
+
+    def for_visitors_only(files: list[SiteFile]) -> list[SiteFile]:
+        """No instruction from the request, and the headline the person quoted, word for word."""
+        return orders.keep_headline(orders.clean(files, given, told_us, before, plan.site_name), asked_headline)
+
+    def no_empty_values(files: list[SiteFile]) -> list[SiteFile]:
+        return [f.model_copy(update={"content": bare.empty_values(f.content)}) if f.encoding == "utf8" and checks.extension(f.path) == "html"
+                and bare.empty_values(before.get(f.path, "")) == before.get(f.path, "") else f for f in files]  # a live page's own dashes stay
+
     def put_back_facts(files: list[SiteFile]) -> list[SiteFile]:
-        return facts.restore(files, owner, plan.language, plan.request_language or plan.language)[0]
+        return facts.restore(files, owner, plan.language, plan.request_language or plan.language, orders.makes_sites(given))[0]
 
     form_left_out = False
 
@@ -432,7 +444,7 @@ def _run(
         mine = [i for i in issues if i.path and before.get(i.path) != next((f.content for f in files if f.path == i.path), None)]
         files, form = mend.mend(files, mine, logos=logos, uploaded=uploaded, not_hero=heavy | off | not_first,
                                 given=None if follow_up else given, allowed=allowed_urls, trial=limits.trial_rules,
-                                planned=frozenset(p.path for p in plan.pages))
+                                planned=frozenset(p.path for p in plan.pages), headline=plan.headline, name=plan.site_name)
         form_left_out = form_left_out or form
         return files
 
@@ -472,6 +484,12 @@ def _run(
 
     def reworded(attempt: _Attempt) -> None:
         """What the Reviewer only wants said differently, said so here: free, and nothing else on the page moves."""
+        # Words the person put in quotes stay as they are, whatever the Reviewer thinks of them.
+        attempt.review.not_given = [n for n in attempt.review.not_given if not orders.spoils(n, given)]
+        theirs = [i for i in attempt.review.issues if i.category.strip().lower() != "safety" and orders.spoils(i, given)]
+        if theirs:
+            attempt.review.issues = [i for i in attempt.review.issues if i not in theirs]
+            attempt.review.passed = attempt.review.passed or not attempt.review.issues
         # What it found invented is corrected where it stands. One that can't be placed is never worth a round.
         found = [n for n in attempt.review.not_given[:12] if not dead_ends.may_stay(n.words)]
         shown = attempt.files
@@ -563,7 +581,7 @@ def _run(
             )
         # Before the clean-up as well, which writes the share card and the like from the pages' own words.
         start = guard.restore([f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry)
-        files = start
+        files = no_empty_values(for_visitors_only(start))
         files, fixed = autofix.autofix(
             files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
             allow_svg="svg" in limits.extensions and share.FAVICON not in by_hand.gone, allow_scripts=not limits.trial_rules, whatsapp_green=green,
@@ -573,7 +591,7 @@ def _run(
         files = guard.restore(guard.uncleaned(files, start)) if by_hand else files
         wanting = wanting or bool({autofix.NOTES_OUT, autofix.REQUESTS_OUT} & set(fixed))
         if not follow_up:
-            files = facts.by_appointment(wording.true_headlines(files, given), given)
+            files = orders.keep_headline(facts.by_appointment(wording.true_headlines(files, given), given), asked_headline)
         if fixed:
             log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
         yield Event("preview", {"round": rounds}, files=files)
@@ -736,6 +754,11 @@ def _run(
             still = quality.unprovided_claims(chosen.files, given, before)
             if cut or still:
                 log.info("pipeline.claims_cut texts=%d left=%d", cut, len(still))
+        # The last look at the words: no instruction to us, no label with only a dash.
+        was = chosen.files
+        chosen.files = no_empty_values(for_visitors_only(was))
+        if chosen.files != was:
+            chosen.files = whole(chosen.files, was)
         chosen.files = guard.restore(chosen.files)
         # The files exactly as they are about to be sent: colours, trimmed lists and dropped pages came after the checks.
         final = checks.check_site(chosen.files, limits, allowed_urls)

@@ -4,6 +4,7 @@ Words taken out in code (invented claims, requests nobody can answer, repeats) c
 had a photo beside nothing, and its name beside a photo. A photo left alone joins the words next to it; what has
 nothing to join goes, with the menu links to it."""
 
+import html as html_lib
 import re
 
 from agent import quality, structure
@@ -74,6 +75,84 @@ def notes(html: str) -> str:
         if n.tag in ("p", "span", "div", "figcaption", "small", "em", "li") and not n.children and quality.is_placeholder(structure.text_of(html, n)):
             edits.append((n.start, n.end, ""))
     return structure.splice(html, edits)
+
+
+_NOTHING = re.compile(
+    r"[\s\-–—−_.…·•:/|?*]*|n/?a|n\.a\.|tb[dac]|none|null|undefined|(?:to be|not yet) (?:confirmed|announced|added|decided|provided)|not (?:given|provided|specified|available)|coming soon|"
+    r"уточняется|уточнюється|не указан[оаы]?|не вказан[оаі]?|нет данных|նշված չէ|կճշտվի|غير محدد|غير متوفر|لم يحدد|نامشخص|تعیین نشده|"
+    r"por confirmar|sin especificar|a confirmar|não informado|à confirmer|non précisé|da confermare|non specificato|wird noch bekannt gegeben|nicht angegeben|belirtilmemiş", re.I)
+_LABELLED = re.compile(r"[^.!?:]{1,40}(?:\s*:\s*|\s+(?=[-–—]+$))(.*)", re.S)
+_SHOWS = ("img", "svg", "video", "picture", "iframe", "input", "a", "button", "form")
+
+
+def nothing(text: str) -> bool:
+    """No value at all: a dash, "TBD", "not given"."""
+    return bool(_NOTHING.fullmatch(" ".join(html_lib.unescape(text or "").split())))
+
+
+def _hollow(html: str, n) -> bool:
+    """A box that should hold a value and holds a dash or nothing. An icon alone ("Parking ✓") is a value."""
+    text = structure.text_of(html, n)
+    if text:
+        return nothing(text) and n.find("img", "picture", "video") is None
+    return n.find(*_SHOWS) is None and not any("icon" in c.classes for c in n.walk())
+
+
+def whole(html: str, n):
+    """`n`, or the box that holds nothing but it and its own heading."""
+    while (up := n.parent) is not None and up.tag in ("li", "div", "article", "figure", "td", "tr") and not {"container", "hero__content", "split", "hero"} & set(up.classes):
+        others = [c for c in up.children if c is not n]
+        if any(c.tag not in ("h3", "h4", "h5", "strong", "dt", "br") for c in others) or [c for c in others if c.start > n.start] \
+                or re.sub(r"<[^>]+>|\s", "", html[up.inner:n.start] if not others else "") or re.sub(r"<[^>]+>|\s", "", html[n.end:up.close]):
+            break
+        n = up
+    return n
+
+
+def empty_values(html: str) -> str:
+    """The page with no label that has only a dash after it ("Opening hours —"): the label goes too."""
+    for _ in range(4):
+        edits = []
+        for n in structure.tree(html).walk():
+            if n.end <= n.inner:
+                continue
+            if n.tag == "dl":
+                for box in [c for c in n.children if c.tag == "div"] or [n]:
+                    group: list = []  # dt+ dd+: one label (or a few) with its values
+                    groups = [group]
+                    for c in box.children:
+                        if c.tag == "dt" and group and group[-1].tag == "dd":
+                            group = []
+                            groups.append(group)
+                        if c.tag in ("dt", "dd"):
+                            group.append(c)
+                    for g in groups:
+                        values = [c for c in g if c.tag == "dd"]
+                        if values and all(_hollow(html, v) for v in values):
+                            edits.append((box.start, box.end, "") if len(groups) == 1 else (g[0].start, g[-1].end, ""))
+            elif n.tag == "tr":
+                cells = [c for c in n.children if c.tag == "td"]
+                named = any(c.tag == "th" for c in n.children)
+                values = cells if named else cells[1:]
+                if values and all(_hollow(html, v) and structure.text_of(html, v) for v in values):
+                    edits.append((n.start, n.end, ""))
+            elif n.tag in ("p", "li", "address", "h3", "h4") and n.find("ul", "ol", "dl", "p", "div", *_SHOWS) is None and (text := structure.text_of(html, n)):
+                m = _LABELLED.fullmatch(html_lib.unescape(text))
+                last = n.children[-1] if len(n.children) > 1 else None
+                if nothing(text) and len(text) < 40 and "icon" not in html[n.start:n.end] or m and m[1] and nothing(m[1]) or last is not None and n.tag == "li" and structure.text_of(html, last) \
+                        and _hollow(html, last) and not re.search(r"\S", re.sub(r"<[^>]+>", "", html[last.end:n.close])):
+                    box = whole(html, n)
+                    edits.append((box.start, box.end, ""))
+            elif "menu__price" in n.classes and structure.text_of(html, n) and _hollow(html, n):
+                edits += [(c.start, c.end, "") for c in n.parent.children if c is n or "menu__dots" in c.classes]
+        apart = []
+        for e in sorted(set(edits), key=lambda e: (e[0], -e[1])):
+            if not apart or e[0] >= apart[-1][1]:
+                apart.append(e)
+        if not apart:
+            return html
+        html = structure.splice(html, apart)
+    return html
 
 
 def labels(html: str) -> str:

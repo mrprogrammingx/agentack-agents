@@ -114,7 +114,8 @@ agent/
   keep.py         a change that would harm a live site (something lost unasked, a new serious fault) is not published
   owner_edits.py  what the owner changed on the live site by hand: found, told to the agents, put back if lost
   mend.py         what a check finds and code can put right, put right for free: a paid fix round is only for writing
-  bare.py         no section with only a title or a photo, no empty column, no label with nothing under it
+  orders.py       what the person asks of us (design, buttons, "no reviews") never stands on the site, in 12 languages; quoted words stay
+  bare.py         no section with only a title or a photo, no empty column, no label with nothing or only a dash after it
   wording.py      words put right in code: empty headlines, invented claims, the Reviewer's corrections, hours once
   mood.py         a cafe or a home party gets a light, warm page unless the person asks for dark
   finish.py       free design touches on a new site: readable text, fewer labels, varied sections, drawn first screens

@@ -7,7 +7,7 @@ of its one answer, in whatever language they write)."""
 
 import re
 
-from agent import facts, quality, structure
+from agent import facts, orders, quality, structure
 from agent.checks import extension
 from agent.schemas import Issue, MasterPlan, OwnerFact, SiteFile
 
@@ -106,7 +106,7 @@ def owner_facts(history: str, live: list[SiteFile], asked: Asked) -> list[OwnerF
     found = facts._own(history)
     for clause in re.split(r"[.;!?\n]+(?:\s|$)|,\s|\s+and\s+", history):
         clause = re.sub(r"^\W*(?:(?:please|also|add|and|show|mention|say|that|we have|there (?:is|are)) )*", "", clause.strip(), flags=re.I)
-        if 1 < len(clause.split()) <= 9 and not re.search(r"\d", clause) and len(_stems(clause)) > 1 and not facts._ABOUT_SITE.search(clause):
+        if 1 < len(clause.split()) <= 9 and not re.search(r"\d", clause) and len(_stems(clause)) > 1 and not orders.is_instruction(clause) and not orders.is_topic(clause):
             found.append(OwnerFact(kind="feature", said=clause, label=clause))
     left = _without(live, asked)
     return [f for f in found if not asked.fact(f) and _here(f, left)]

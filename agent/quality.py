@@ -203,7 +203,7 @@ def check_quality(
             if found != year:
                 add(f.path, f"the copyright line says {found}; use {year} or leave the year out")
         if request is not None:
-            for word in relative_dates(scan.text):
+            for word in relative_dates(scan.text, request):
                 add(f.path, f'says "{word}", which is wrong the day after; write the real date ("Friday 26 December") '
                     "from the person's words, or leave the time out")
             for kind, found in _made_up_facts(scan.text + " " + " ".join(scan.hrefs), request):
@@ -234,9 +234,14 @@ _RELATIVE_DATE = re.compile(
     r"сегодня (?:вечером|ночью)|(?<!\w)завтра(?!\w)|сьогодні ввечері", re.I)
 
 
-def relative_dates(text: str) -> list[str]:
-    """The words of a page that name a day by when they were written."""
-    return sorted({m.group(0).lower() for m in _RELATIVE_DATE.finditer(text or "")})
+def relative_dates(text: str, said: str = "") -> list[str]:
+    """The words of a page that name a day by when they were written, but for those the person asked for in quotes."""
+    from agent import orders
+
+    text = " ".join((text or "").split())
+    for words in orders.quoted(said):
+        text = re.sub(re.escape(words), " ", text, flags=re.I)
+    return sorted({m.group(0).lower() for m in _RELATIVE_DATE.finditer(text)})
 
 
 def home_href(page: str) -> str:
