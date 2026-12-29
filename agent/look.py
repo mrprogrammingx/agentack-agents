@@ -198,3 +198,68 @@ def no_echoes(html: str) -> str:
         if said and said <= _stems(structure.text_of(html, name)):
             edits.append((note.start, note.end, ""))
     return structure.splice(html, edits) if edits else html
+
+
+# ---- look 3 ------------------------------------------------------------------------------------------------------------
+
+def one_sentence_large(html: str) -> str:
+    """One sentence alone beside a photo is said large, like a quote: small text in a big empty half looked unfinished."""
+    edits = []
+    for n in structure.tree(html).walk():
+        if "split" not in n.classes or len(n.children) != 2:
+            continue
+        for side in n.children:
+            if _is_photo(html, side) or len(side.children) != 1 or (p := side.children[0]).tag != "p" or "big-words" in p.classes:
+                continue
+            text = " ".join(html_lib.unescape(structure.text_of(html, p)).split())
+            outside = re.sub(r"<[^>]*>|<!--.*?-->", "", html[side.inner:p.start] + html[p.end:side.close], flags=re.S).strip()
+            if 0 < len(text) <= 200 and not outside:
+                edits.append((p.start, p.inner, structure._with_class(html[p.start:p.inner], " ".join([*p.classes, "big-words"]))))
+                edits.append((p.inner, p.close, re.sub(r" ([—–]) ", "\u00a0\\1 ", html[p.inner:p.close])))  # no line starts with a dash
+    return structure.splice(html, edits) if edits else html
+
+
+_WHATSAPP = re.compile(r"(?:wa\.me/|whatsapp\.com/send\?phone=)\+?(\d{7,15})")
+
+
+def one_number(html: str) -> str:
+    """The same number twice in the footer, once to write and once to call, stands once with both ways beside it."""
+    footer = next((n for n in structure.tree(html).walk() if "site-footer" in n.classes), None)
+    if footer is None:
+        return html
+    rows = [(li, a) for li in footer.walk() if li.tag == "li" for a in li.walk() if a.tag == "a"]
+    edits = []
+    for li, a in rows:
+        if not (m := _WHATSAPP.search(a.attrs.get("href") or "")) or len(re.sub(r"\D", "", structure.text_of(html, a))) < 7:
+            continue
+        call = next((o for o, b in rows if o is not li and (b.attrs.get("href") or "").startswith("tel:") and re.sub(r"\D", "", b.attrs["href"]) == m[1]), None)
+        if call is None:
+            continue
+        icon = li.find("svg")
+        svg = html[icon.start:icon.end] if icon is not None else ""
+        also = f'<a class="contact-also" href="{html_lib.escape(a.attrs["href"], quote=True)}" target="_blank" rel="noopener">{svg}<span>WhatsApp</span></a>'
+        edits += [(li.start, li.end, ""), (call.close, call.close, also)]
+        break
+    return structure.splice(html, sorted(edits)) if edits else html
+
+
+def header_button(html: str) -> str:
+    """A header without a button gets the first screen's main one, shown on computers only (phones keep their header)."""
+    nodes = list(structure.tree(html).walk())
+    header = next((n for n in nodes if "site-header" in n.classes), None)
+    hero = next((n for n in nodes if "hero" in n.classes), None)
+    if header is None or hero is None or header.find("button") is not None or any("button" in n.classes for n in header.walk()):
+        return html
+    main = next((n for n in hero.walk() if n.tag == "a" and "button" in n.classes and "button--ghost" not in n.classes), None)
+    box = next((c for c in header.children if "container" in c.classes), None)
+    if main is None or box is None:
+        return html
+    label, href = " ".join(html_lib.unescape(structure.text_of(html, main)).split()), main.attrs.get("href") or ""
+    if not href or not 0 < len(label) <= 24:
+        return html
+    button = f'<a class="button button--header" href="{html_lib.escape(href, quote=True)}">{html_lib.escape(label, quote=False)}</a>'
+    edits = [(box.close, box.close, button)]
+    for li in (n for n in header.walk() if n.tag == "li"):  # not the same way twice on one row
+        if (a := li.find("a")) is not None and a.attrs.get("href") == href:
+            edits.append((li.start, li.inner, structure._with_class(html[li.start:li.inner], " ".join([*li.classes, "in-button"]))))
+    return structure.splice(html, sorted(edits))

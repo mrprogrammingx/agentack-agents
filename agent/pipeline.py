@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, bare, checks, claims_fix, dead_ends, details, examples, facts, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, reword, share, structure, usage, wording
+from agent import autofix, bare, checks, claims_fix, dead_ends, details, examples, facts, hours, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, reword, share, structure, usage, wording
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -274,6 +274,7 @@ def _run(
     plan = plan.model_copy(update={"style": styles.choose(plan.style, request, current_style)})
     restyle = follow_up and plan.style != current_style
     lacks: list[str] = []  # what a new site needs and the person didn't give: "contact", "address"
+    no_hours = False  # a new site whose owner gave none: none is written, and nobody is sent back to write them
     said: str | None = None  # a new site's request and every answer: a shop's tiles name their kinds from these
     if not follow_up:
         said = "\n".join([request, *(a["answer"] for a in _answers(answers))])
@@ -293,6 +294,9 @@ def _run(
             plan = dead_ends.without_contact_pages(plan, said)
         if lacks_told:
             plan = plan.model_copy(update={"content_notes": f"{plan.content_notes}\n{_NOT_GIVEN[tuple(lacks_told)]}".strip()})
+        no_hours = not hours.gave(said)
+        if no_hours:
+            plan = plan.model_copy(update={"content_notes": f"{plan.content_notes}\n{_NO_HOURS}".strip()})
         if plan.style == "shop":
             skipped = kinds_skipped(_answers(answers))
             plan = pages.plan_shop_pages(plan, said, catalogue_of(plan, said, skipped))
@@ -353,7 +357,7 @@ def _run(
     if own_base is not None and not restyle:  # the owner changed it: theirs stays
         carry = [f for f in carry if f.path != autofix.BASE_CSS] + [own_base]
     elif not follow_up or any(f.path == autofix.BASE_CSS for f in current_files or []):
-        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css(plan.style, 2 if not follow_up or restyle else styles.look_of(current_files or []))]
+        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css(plan.style, 3 if not follow_up or restyle or styles.asks_new_look(request) else styles.look_of(current_files or []))]
     carry_paths = {f.path for f in carry}
     # Our own sites (with base.css) are drawn in a browser before publishing; the person's own uploaded
     # sites are theirs, so only the static checks look at those.
@@ -501,6 +505,9 @@ def _run(
         theirs = [i for i in attempt.review.issues if i.category.strip().lower() != "safety" and orders.spoils(i, given)]
         if theirs:
             attempt.review.issues = [i for i in attempt.review.issues if i not in theirs]
+            attempt.review.passed = attempt.review.passed or not attempt.review.issues
+        if no_hours and "hours" in plan.useful_details:  # code adds the marked example at the end (agent/examples.py): no paid round asks for hours
+            attempt.review.issues = [i for i in attempt.review.issues if i.category.strip().lower() == "safety" or not hours.about(i.detail)]
             attempt.review.passed = attempt.review.passed or not attempt.review.issues
         # What it found invented is corrected where it stands. One that can't be placed is never worth a round.
         found = [n for n in attempt.review.not_given[:12] if not dead_ends.may_stay(n.words)]
@@ -789,8 +796,12 @@ def _run(
             if cut or still:
                 log.info("pipeline.claims_cut texts=%d left=%d", cut, len(still))
         # The last look at the words: no instruction to us, no label with only a dash.
-        was = chosen.files
-        chosen.files = working_links(no_empty_values(for_visitors_only(was)))
+        was, unsaid = chosen.files, 0
+        if ours:  # opening hours nobody gave go; a new site gets the marked example instead
+            chosen.files, unsaid = hours.only_given(was, f"{history}\n{given}\n{said or ''}", before)
+            if unsaid:
+                log.info("pipeline.hours_not_given texts=%d", unsaid)
+        chosen.files = working_links(no_empty_values(for_visitors_only(chosen.files)))
         if chosen.files != was:
             chosen.files = whole(chosen.files, was)
         # Samples of what a new site still lacks, clearly marked; on a change, the real detail in place of its sample.
@@ -805,6 +816,8 @@ def _run(
             chosen.built = chosen.built.model_copy(update={"summary": examples.now_told(alone, before) or chosen.built.summary})
         elif follow_up:
             chosen.files = settled if (settled := examples.settle(chosen.files, before, request)) == chosen.files else working_links(settled)
+        if ours and unsaid:
+            chosen.files = working_links(hours.without_bare_sections(chosen.files))
         chosen.files = guard.restore(chosen.files)
         # The files exactly as they are about to be sent: colours, trimmed lists and dropped pages came after the checks.
         final = checks.check_site(chosen.files, limits, allowed_urls)
@@ -976,6 +989,8 @@ _NO_CONTACT = ("Missing: any contact. No sentence, heading or button may ask vis
                "order or RSVP, nor name a host to ask: they have no way to. Leave that part out, and say nothing about what is missing.")
 _NO_ADDRESS = "Missing: the address. Don't promise it or say to ask for it; name the place only as the person did."
 _NOT_GIVEN = {("contact",): _NO_CONTACT, ("address",): _NO_ADDRESS, ("contact", "address"): f"{_NO_CONTACT} {_NO_ADDRESS}"}
+_NO_HOURS = ("The owner gave no opening hours: write no days or times, and no section or list for them. A marked example is added in code; "
+             "its absence is no fault.")
 _ABOUT_PAGE = re.compile(r"(?:^|/)about(?:[-_]us)?\.html?$", re.IGNORECASE)
 
 

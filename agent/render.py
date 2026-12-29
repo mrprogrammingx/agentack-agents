@@ -170,7 +170,7 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
     written = {p: r for p, r in rules.items() if any(
         contrast_fix.rule(p, s, c) in f.content for f in fixed_files if f.path == contrast_fix.STYLES for s, c in r.items())}
     if not written:
-        return Drawn(fixed_files, _issues(first))
+        return Drawn(_steady(fixed_files, chosen), _issues(first))
     again = {(p, size): d for p, size, d in _measure(fixed_files, sorted(written, key=_page_order), deadline)}
     # Take back a colour that made its text, or text inside it, no easier to read.
     before = {(p, size, t["selector"]): t["ratio"] for p, size, d in first for t in d.get("contrast", [])}
@@ -200,7 +200,18 @@ def check_and_fix_pages(files: list[SiteFile], pages: list[str] | None = None) -
             t for t in d.get("contrast", []) if under(t.get("selector", ""))]
         final.append((p, size, d2))
     count = sum(len(r) for r in kept.values())
-    return Drawn(final_files, _issues(final), count)
+    return Drawn(_steady(final_files, chosen), _issues(final), count)
+
+
+def _steady(files: list[SiteFile], pages: list[str]) -> list[SiteFile]:
+    """Links and buttons that stay readable under the pointer, the keyboard and a press (agent/states.py)."""
+    from agent import states
+
+    try:
+        return states.fix(files, pages)
+    except Exception as exc:  # a finer check: the drawn page itself has passed
+        log.warning("render.states_failed error=%s", type(exc).__name__)
+        return files
 
 
 def fit_words(files: list[SiteFile], measured: list[tuple[str, str, dict]]) -> list[SiteFile]:

@@ -98,12 +98,16 @@ def reachable(said: str) -> bool:
     return gives_contact(said) or bool(re.search(r"https?://|\bwww\.|\binstagram\b|\bfacebook\b|\btelegram\b|\bwhatsapp\b", said, re.I))
 
 
-def _shape(f: SiteFile, first_screen: str) -> str:
-    """A page of a site with look 2. `first_screen`: only on a new site; a change keeps the shapes the page has."""
+def _shape(f: SiteFile, first_screen: str, version: int = 2) -> str:
+    """A page of a site with look 2 or 3. `first_screen`: only on a new site; a change keeps the shapes the page has."""
     html = look.fit_headlines(f.content)
     if first_screen:
         html = look.vary_splits(look.no_echoes(html))
         html = look.open_page(html, first_screen) if f.path == "index.html" else html
+    if version >= 3:
+        html = look.one_number(look.one_sentence_large(html))
+        if first_screen and f.path == "index.html":
+            html = look.header_button(html)
     return html
 
 
@@ -378,9 +382,9 @@ def autofix(
         if style and said is not None:  # a new site
             out, finished = finish.finish(out, style, said)
             notes += finished
-        if style and styles.look_of(out) == 2:
+        if style and styles.look_of(out) >= 2:
             out = shown_at_once(out)
-            shaped = [f.model_copy(update={"content": _shape(f, first_screen if said is not None else "")})
+            shaped = [f.model_copy(update={"content": _shape(f, first_screen if said is not None else "", styles.look_of(out))})
                       if f.encoding == "utf8" and extension(f.path) == "html" else f for f in out]
             if shaped != out:
                 notes.append("fitted the headlines and gave each photo section its own shape")
@@ -389,6 +393,10 @@ def autofix(
         if whole:
             notes.append("showed pictures with text in them whole")
     if has_base:
+        tinted = finish.sure_tint(out)
+        if tinted != out:
+            notes.append("kept the tint readable")
+            out = tinted
         out, share_notes = share.apply(
             out, site_name=site_name, language=language, uploaded=uploaded, allow_svg=allow_svg, site_url=site_url
         )

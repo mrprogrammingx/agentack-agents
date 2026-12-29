@@ -169,6 +169,28 @@ def sure_accent(css: str) -> str:
     return css
 
 
+def sure_tint(files: list[SiteFile]) -> list[SiteFile]:
+    """A --tint the text colour reads on. A live dark bakery got a cream tint under cream words: the header's
+    link vanished under the pointer. The page colour with a little of the text colour in it, else the page colour."""
+    css = "\n".join(f.content for f in sorted(files, key=lambda f: f.path != "base.css") if f.encoding == "utf8" and extension(f.path) == "css")
+    own = dict(_DEFAULTS)
+    for root in _ROOT.finditer(css):
+        own.update({m[1]: m[2] for m in _TOKEN.finditer(root[1])})
+    if ratio(own["tint"], own["ink"]) >= 4.5:
+        return files
+    bg, ink = _rgb(own["bg"]), _rgb(own["ink"])
+    new = next((c for t in (.08, .05, .03, 0) if ratio(c := _hex(tuple(a + (b - a) * t for a, b in zip(bg, ink))), own["ink"]) >= 4.5), None)
+    if new is None:  # the text does not read on the page either: the drawn check's job
+        return files
+    out = []
+    for f in files:
+        if f.path == "styles.css" and f.encoding == "utf8":
+            content, n = re.subn(r"(--tint\s*:\s*)[^;}]+", lambda m: m[1] + new, f.content)
+            f = f.model_copy(update={"content": content if n else f"{content.rstrip()}\n:root {{ --tint: {new}; }}\n"})
+        out.append(f)
+    return out
+
+
 # Sections with a background of the site's own: they don't stand on the page colour, so nothing runs together.
 _OWN_GROUND = re.compile(r"(?:^|[},;\s])\.section(?![\w-])[^{},]*\{[^}]*\bbackground", re.I)
 

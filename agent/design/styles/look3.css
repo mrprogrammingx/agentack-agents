@@ -1,0 +1,64 @@
+/* ==== look 3: the header and the buttons of every new site. Added only to those (styles.css(look=3)). ==== */
+
+/* ---- Header: one slim row on computers, the name at the start, the links and one button at the end. ---- */
+.site-header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(10px);
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 12%, transparent); box-shadow: none; }
+@media (min-width: 641px) {
+  html .site-header .container { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: .25rem 1rem; padding-block: .6rem; min-height: 4.25rem; }
+  html .site-header .brand { flex: 0 1 auto; justify-content: flex-start; max-width: min(20rem, 34%); margin-inline-end: auto; font-size: 1.3rem; line-height: 1.2; overflow-wrap: anywhere; }
+  html .site-header .site-nav { flex: 0 1 auto; min-width: 0; }
+  html .site-header .site-nav ul { flex-wrap: wrap; justify-content: flex-end; gap: 0 .125rem; }
+  html .site-header .site-nav a { white-space: nowrap; font-size: .95rem; padding: .6rem .75rem; }
+  html .site-header .button { flex: none; }
+}
+@media (min-width: 641px) and (max-width: 1100px) {
+  html .site-header .brand { font-size: 1.15rem; }
+  html .site-header .site-nav a { padding-inline: .5rem; font-size: .9rem; }
+}
+/* Five links or more: everything a size down, so long names and long words still share the one row. */
+@media (min-width: 1101px) {
+  html .site-header:has(.site-nav li:nth-child(5)) .container { column-gap: .5rem; width: min(100% - 2.5rem, 80rem); }
+  html .site-header:has(.site-nav li:nth-child(5)) .brand { max-width: 14rem; font-size: 1.1rem; }
+  html .site-header:has(.site-nav li:nth-child(5)) .site-nav a { padding-inline: .45rem; font-size: .86rem; }
+}
+.hero { scroll-margin-top: 5rem; }
+:is(.section, [id]) { scroll-margin-top: 4.5rem; }
+@media (min-width: 641px) { html .site-header .site-nav li.in-button { display: none; } }
+@media (max-width: 640px) { html .site-header .button { min-height: 44px !important; } .button--header { display: none !important; } }
+
+/* ---- Buttons: rounded, one shape on the whole site; they answer the pointer and a press, and rest otherwise. ---- */
+html .button, html .button:focus-visible { border-radius: var(--button-shape, 999px); }
+html .button { border-width: 2px; border-style: solid; box-shadow: none;
+  transition: background-color .2s ease, color .2s ease, border-color .2s ease, filter .2s ease, transform .15s ease, box-shadow .2s ease; }
+html .button:hover { transform: translateY(-1px); filter: brightness(.92) saturate(1.1); box-shadow: 0 8px 18px -10px rgb(0 0 0 / .45); }
+html .button:active { transform: translateY(1px) scale(.98); filter: brightness(.84); box-shadow: none; }
+html .hero .actions .button { min-height: 54px; padding: .85rem 1.9rem; font-size: 1.05rem; }
+@media (min-width: 641px) { html .site-header .button { min-height: 40px; padding: .4rem 1.15rem; font-size: .92rem; } }
+/* The second button: an outline in the colour of the words around it, clearly not the filled one. */
+html .button.button--ghost { background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 55%, transparent); }
+html .button.button--ghost:hover { background: color-mix(in srgb, currentColor 10%, transparent); border-color: currentColor; filter: none; }
+html .hero.hero--photo .button.button--ghost { color: var(--on-dark); }
+/* An arrow on the main way on, where the button has no icon of its own; it steps forward under the pointer. */
+html :is(.hero, .section) .actions .button:not(.button--ghost, :has(svg, .icon))::after { content: "\2192" / ""; transition: translate .2s ease; }
+html[dir="rtl"] :is(.hero, .section) .actions .button:not(.button--ghost, :has(svg, .icon))::after { content: "\2190" / ""; }
+html .button .icon { transition: translate .2s ease; }
+html .button:hover::after, html .button:hover .icon { translate: 3px 0; }
+html[dir="rtl"] .button:hover::after, html[dir="rtl"] .button:hover .icon { translate: -3px 0; }
+@media (prefers-reduced-motion: reduce) {
+  html .button, html .button:hover, html .button:active, html .button::after, html .button .icon { transition: none; transform: none; translate: none; }
+}
+
+/* ---- Room under a large headline: letters with tails ("g", "ֆ", "ج") never touch the line below. ---- */
+html .hero h1, html .hero h1.fit { margin-bottom: calc(.24em + .6rem) !important; }
+.section h2 { margin-bottom: calc(.22em + .5rem); }
+.big-words { padding-bottom: .12em; }
+@media (max-width: 640px) { html .hero h1, html .hero h1.fit { margin-bottom: calc(.2em + .5rem) !important; } }
+
+/* ---- The footer's one phone number with both ways beside it. ---- */
+.site-footer .contact-also { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; padding: .25rem .9rem; margin-inline-start: .25rem;
+  border: 1px solid color-mix(in srgb, var(--on-dark) 35%, transparent); border-radius: var(--button-shape, 999px); text-decoration: none; }
+.site-footer .contact-also:hover { background: color-mix(in srgb, var(--on-dark) 12%, transparent); }
+.site-footer .contact-also svg { width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.site-footer li:has(.contact-also) { flex-wrap: wrap; justify-content: center; }
+
+.split .big-words { font-size: clamp(1.8rem, 3.4vw, 3rem); max-width: 20ch; }

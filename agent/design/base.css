@@ -71,7 +71,7 @@ a:hover { text-decoration-thickness: 2px; }
 .brand img { height: 40px; width: auto; }
 .site-nav ul { display: flex; flex-wrap: wrap; gap: .25rem; list-style: none; margin: 0; padding: 0; }
 .site-nav a { display: inline-block; padding: .6rem .85rem; min-height: 44px; border-radius: 999px; color: var(--ink); text-decoration: none; font-weight: 600; font-size: .95rem; }
-.site-nav a:hover { background: var(--tint); }
+.site-nav a:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 /* The menu button (agent/autofix.menu_toggle writes it before nav.site-nav): a checkbox and its label, HTML and CSS
    only. Hidden on desktop, where the nav is the row above. */
 .nav-toggle, .nav-toggle__button { display: none; }
@@ -104,7 +104,7 @@ a:hover { text-decoration-thickness: 2px; }
   .site-header .nav-toggle__button { order: 3; display: inline-flex !important; align-items: center; justify-content: center;
     flex: none; width: 44px; height: 44px; margin: 0; margin-inline-end: -.5rem; padding: 0; border-radius: 8px;
     color: var(--ink); background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-  @media (hover: hover) { .site-header .nav-toggle__button:hover { background: var(--tint); } }  /* not stuck after a tap */
+  @media (hover: hover) { .site-header .nav-toggle__button:hover { background: color-mix(in srgb, currentColor 10%, transparent); } }  /* not stuck after a tap */
   .site-header .nav-toggle:focus-visible + .nav-toggle__button { outline: 3px solid var(--accent); outline-offset: 2px; }
   .nav-toggle__icon { width: 24px; height: 24px; overflow: visible; }
   .nav-toggle__line { transform-box: fill-box; transform-origin: center; transition: transform .2s ease, opacity .2s ease; }
@@ -130,11 +130,11 @@ a:hover { text-decoration-thickness: 2px; }
     padding: .75rem 1.25rem !important; font-size: 1rem; white-space: normal; border-radius: 0; box-shadow: none;
     border-inline-start: 3px solid transparent; }
   .site-header .site-nav .button { justify-content: flex-start; max-width: none; border-radius: 0; }
-  .site-header .site-nav a[aria-current="page"] { color: var(--accent); background: var(--tint); box-shadow: none;
-    border-inline-start-color: currentColor; }
+  .site-header .site-nav a[aria-current="page"] { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); box-shadow: none;
+    border-inline-start-color: var(--accent); }
 }
 /* The current page is underlined, not filled: it stays readable whatever colour a site gives its links. */
-.site-nav a[aria-current="page"] { color: var(--accent); box-shadow: inset 0 -3px 0 -1px currentColor; border-radius: 0; background: none; }
+.site-nav a[aria-current="page"] { color: var(--ink); box-shadow: inset 0 -3px 0 -1px var(--accent); border-radius: 0; background: none; }
 
 /* Buttons */
 /* Filled, with a soft shadow; lifted and a little darker under the pointer, pressed back down on a click, and a

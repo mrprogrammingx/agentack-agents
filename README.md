@@ -127,6 +127,9 @@ agent/
   share.py        share tags (Open Graph, Twitter) and the generated SVG icon, written in code by autofix
   action_bar.py   the phone-only quick-contact bar, built from the contact links a page already has
   examples.py     sample hours, address, prices or menu on a new site, marked "Example", until the owner sends real ones
+  hours.py        opening hours and days the owner never gave are not published
+  states.py       links and buttons stay readable under the pointer, the keyboard and a press
+  repair.py       `python -m agent.repair SITE_ID [--apply]`: fix a live site's vanishing hover, nothing else
   invented.py     the fact check: every sentence is held against the owner's words; invented services, rooms, features and "free" go
   look.py         a new site's own look: first screen by business and photo, headline sizes, photo sections (styles/look2.css)
   jsonld.py       schema.org JSON-LD for a local business, only from facts the site's text states
