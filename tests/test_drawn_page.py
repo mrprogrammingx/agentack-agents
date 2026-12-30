@@ -312,7 +312,8 @@ def test_the_published_pages_of_a_new_site_link_base_css():
     run(llm, agentack, draw=Draw([]))
     for x in agentack.sites["site_1"]["files"]:
         if x["path"].endswith(".html"):
-            assert stylesheets(x["content"]).index("base.css") < stylesheets(x["content"]).index("styles.css")
+            names = [ref.split("?")[0] for ref in stylesheets(x["content"])]  # each with its cache mark
+            assert names.index("base.css") < names.index("styles.css")
 
 
 def test_a_follow_up_on_our_site_draws_only_the_pages_it_changed():

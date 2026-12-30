@@ -317,7 +317,11 @@ def ready_photo_sections(files: list, force: dict[str, frozenset[int]] | None = 
         after, css = ready_photo_words(html, css, others, (force or {}).get(path, frozenset()))
         if after != html:
             new[path] = after
-    if not new:
+    # Its layout is base.css's: the builder's own rules for it put the photo back out of place. Code's blocks stay.
+    head, mark, tail = css.partition("/* agentack:")
+    if "photo-words" in head:
+        css = _rules_without(head, {"photo-words"}) + mark + tail
+    if not new and (not sheet or css == sheet.content):
         return files, False
     if sheet:
         new[sheet.path] = css

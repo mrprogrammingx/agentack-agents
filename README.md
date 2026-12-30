@@ -130,6 +130,7 @@ agent/
   hours.py        opening hours and days the owner never gave are not published
   states.py       links and buttons stay readable under the pointer, the keyboard and a press
   design/…/shared.css `section.photo-words`: a large photo with big words; code remakes hand-made ones
+  section_styles.py  a change keeps the rules of parts still on the site; a section with no styles is a fault
   repair.py       `python -m agent.repair SITE_ID [--apply]`: fix a live site's vanishing hover, nothing else
   invented.py     the fact check: every sentence is held against the owner's words; invented services, rooms, features and "free" go
   look.py         a new site's own look: first screen by business and photo, headline sizes, photo sections (styles/look2.css)
