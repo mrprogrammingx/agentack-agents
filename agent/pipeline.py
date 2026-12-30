@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, bare, checks, claims_fix, dead_ends, details, examples, facts, hours, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, reword, share, structure, usage, wording
+from agent import autofix, bare, checks, claims_fix, dead_ends, details, examples, facts, hours, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, reword, section_styles, share, structure, usage, wording
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -691,6 +691,9 @@ def _run(
             # After the checks: a phone number put back in code is no reason to ask the Builder for an order band.
             files = put_back_facts(files)
         files = guard.restore(files)
+        if ours and follow_up:
+            files = section_styles.keep(files, before) if not restyle else files
+            found += section_styles.unstyled(files, before)
         found = [*not_theirs(found), *guard.issues(files)]
         attempt = _Attempt(files, found, built, rounds, doubts=doubts, lessons=lessons)
         if all(i.category == "quality" for i in found):
@@ -818,6 +821,8 @@ def _run(
             chosen.files = settled if (settled := examples.settle(chosen.files, before, request)) == chosen.files else working_links(settled)
         if ours and unsaid:
             chosen.files = working_links(hours.without_bare_sections(chosen.files))
+        if ours and follow_up and not restyle:
+            chosen.files = section_styles.keep(chosen.files, before)
         chosen.files = guard.restore(chosen.files)
         # The files exactly as they are about to be sent: colours, trimmed lists and dropped pages came after the checks.
         final = checks.check_site(chosen.files, limits, allowed_urls)

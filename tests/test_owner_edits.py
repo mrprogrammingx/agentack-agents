@@ -1,6 +1,7 @@
 """What the owner changed on the live site outside the chat survives the next AI change (agent/owner_edits.py). Free: no model."""
 
 import base64
+import re
 import json
 
 import httpx
@@ -164,7 +165,7 @@ def test_files_the_owner_added_survive(shop):
     before = shop.live
     assert shop.change("make it blue", files(css="body{color:#00c}"))[0] == "published"  # the AI returns none of them
     for path in ("offer.html", "prices.txt", "photo.jpg", "extra.css"):
-        assert shop.live[path] == before[path], path
+        assert re.sub(r"\?v=[0-9a-f]{10}", "", shop.live[path]) == before[path], path  # only the stylesheets' cache mark
     assert "Haircut 25\nHaircut 25" not in "".join(c.prompt for c in shop.env.llm.calls)  # a data file is named, not sent
     # The AI rewrites the page and the data file.
     worse = files(offer__html=offer.replace("€40", "€45"), prices__txt="nothing")

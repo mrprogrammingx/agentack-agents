@@ -1,5 +1,7 @@
 """Client for AgenTack's public HTTP API. The only way this service talks to AgenTack."""
 
+import hashlib
+import posixpath
 import re
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -75,7 +77,7 @@ class AgenTackClient:
             raise AgenTackError(200, "bad_response", "response is missing version or files") from None
         if type(version) is not int or version < 1 or not files:
             raise AgenTackError(200, "bad_response", "response is missing version or files")
-        return version, files
+        return version, _unstamped(files)
 
     def site_url(self, site_id: str) -> str:
         return _result(self._request("GET", f"/v1/sites/{quote(site_id, safe='')}"), site_id=site_id).url
@@ -114,9 +116,35 @@ class AgenTackClient:
             raise AgenTackError(resp.status_code, "bad_response") from None
 
 
+# A browser may keep a stylesheet or script for hours but never the page (AgenTack's cache headers): after a change the new
+# page met the old CSS. So our pages ask for each by its contents' name. Put on when sent, taken off when read back.
+_REF = re.compile(r"""(<(?:link|script)\b[^>]*?\s(?:href|src)=")([^"?#:]+\.(?:css|js))(")""", re.I)
+_STAMP = re.compile(r"""(\.(?:css|js))\?v=[0-9a-f]{10}(?=")""", re.I)
+
+
+def _stamped(files: list[SiteFile]) -> list[SiteFile]:
+    if not any(f.path == "base.css" for f in files):  # not one of our sites: its owner's files stay as they are
+        return files
+    marks = {f.path: hashlib.sha256(f.content.encode()).hexdigest()[:10] for f in files if f.path.endswith((".css", ".js"))}
+
+    def page(f: SiteFile) -> SiteFile:
+        def ref(m: re.Match) -> str:
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(f.path), m[2].lstrip("/")))
+            return f"{m[1]}{m[2]}?v={marks[path]}{m[3]}" if path in marks else m[0]
+
+        return f.model_copy(update={"content": _REF.sub(ref, f.content)})
+
+    return [page(f) if f.encoding == "utf8" and f.path.endswith(".html") else f for f in files]
+
+
+def _unstamped(files: list[SiteFile]) -> list[SiteFile]:
+    return [f.model_copy(update={"content": _STAMP.sub(r"\1", f.content)}) if f.encoding == "utf8" and f.path.endswith(".html") else f
+            for f in files]
+
+
 def _body(files: list[SiteFile]) -> dict:
     # The API schema is strict: send exactly these keys and nothing else.
-    return {"files": [{"path": f.path, "content": f.content, "encoding": f.encoding} for f in files]}
+    return {"files": [{"path": f.path, "content": f.content, "encoding": f.encoding} for f in _stamped(files)]}
 
 
 def _result(data: dict, site_id: str | None) -> PublishResult:
