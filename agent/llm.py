@@ -67,6 +67,13 @@ class QuotaExhausted(LLMError):
         super().__init__("quota_exhausted", "LLM provider quota or rate limit exhausted")
 
 
+class LimitReached(LLMError):
+    """A build's own spending or time limit: no further work is bought, and what is built is published."""
+
+    def __init__(self) -> None:
+        super().__init__("build_limit", "this build reached its limit")
+
+
 class LLMClient:
     def __init__(
         self,

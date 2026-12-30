@@ -132,6 +132,17 @@ def seasons(words: str) -> set[str]:
     return {k for k, pattern in _SEASON_RE.items() if pattern.search(words)}
 
 
+# Shown only when the owner spoke of the holiday: a flower stall's page got a poinsettia in any season.
+_HOLIDAY = re.compile(r"\b(?:christmas|xmas|advent|santa|poinsettia\w*|mistletoe|easter|halloween|jack[- ]o[- ]lantern|valentines?(?:'s)?(?: day)?)\b", re.IGNORECASE)
+
+
+def holiday(tags: str, asked: str) -> bool:
+    """The photo shows a holiday the owner's words (`asked`) never named."""
+    named = {m.group(0).lower()[:5] for m in _HOLIDAY.finditer(asked)}
+    return any(m.group(0).lower()[:5] not in named and not (m.group(0).lower().startswith(("poins", "santa", "mistl", "adven", "xmas")) and "chris" in named)
+               for m in _HOLIDAY.finditer(tags))
+
+
 def off_season(tags: str, wanted: str) -> bool:
     """The site's words (`wanted`) name a season and the photo's tags name only others."""
     own, seen = seasons(wanted), seasons(tags)
@@ -215,7 +226,7 @@ class Stock:
     def photos(
         self, queries: list[str], limits: Limits, existing: list[SiteFile] | None = None, fits: Fits | None = None,
         categories: list[str] | None = None, summary: str = "", roles: list[str] | None = None, shop: bool = False,
-        workers: int = 1, bright: bool = False,
+        workers: int = 1, bright: bool = False, asked: str | None = None,
     ) -> list[tuple[SiteFile, ImageNote]]:
         """Up to MAX_STOCK photos, one per query, as images/stock-<query>.webp within the images budget.
         With `fits`, a photo it turns down is skipped for the query's next candidate. Before that, in code: a
@@ -241,7 +252,7 @@ class Stock:
         def look(i: int, share: int):
             try:
                 return self._one(queries[i], share, used_urls, used_data, fits, categories or [], summary,
-                                 hero=shop and i == 0, used_alts=used_alts, first=i == 0, lock=lock, bright=bright)
+                                 hero=shop and i == 0, used_alts=used_alts, first=i == 0, lock=lock, bright=bright, asked=asked)
             except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
                 log.info("stock.skip reason=%s", type(exc).__name__)
                 return None
@@ -292,9 +303,41 @@ class Stock:
                 note.role += NOT_FIRST
         return out
 
+    def products(self, wanted: list[tuple[str, str]], checker: Callable[[str], Fits], skip=None, asked: str = "") -> list[bytes | None]:
+        """A photo of each (name, query) product, or None: no two the same picture. `skip(data)`: a picture the site
+        shows already, passed over for the next one. A search that finds none is tried again in fewer words."""
+        used_urls: set[str] = set()
+        used_data: set[str] = set()
+        lock = Lock()
+
+        def one(item: tuple[str, str]) -> bytes | None:
+            name, query = item
+            check = checker(name)
+
+            def fits(data: bytes, q: str = "") -> bool:
+                return False if skip is not None and skip(data) else check(data, q)
+
+            words = query.split()
+            for again in dict.fromkeys(q[:60] for q in (query, words[-1] if len(words) > 1 else query)):
+                try:
+                    found = self._one(again, 300_000, used_urls, used_data, fits, [], "", lock=lock, bright=True, asked=asked)
+                except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
+                    log.info("stock.skip reason=%s", type(exc).__name__)
+                    return None
+                if found:
+                    return found[0]
+            return None
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [pool.submit(contextvars.copy_context().run, one, item) for item in wanted]
+            return [job.result() for job in jobs]
+
     def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None,
              categories: list[str] | None = None, summary: str = "", hero: bool = False,
-             used_alts: list[str] | None = None, first: bool = False, lock=None, bright: bool = False):
+             used_alts: list[str] | None = None, first: bool = False, lock=None, bright: bool = False,
+             asked: str | None = None):
+        if asked is not None and holiday(query, asked):
+            query = " ".join(_HOLIDAY.sub(" ", query).split()) or query
         wanted, looked = f"{query} {summary}", 0
         # A photographer's series shares its tags: a photo tagged like one already used comes after the others, so
         # two sections don't show the same scene. Only the order changes: with nothing else it is still used.
@@ -313,6 +356,9 @@ class Stock:
                 continue
             if trade := other_trade(alt, wanted):
                 log.info("stock.other_trade trade=%s", trade.replace(" ", "_"))
+                continue
+            if asked is not None and holiday(alt, asked):
+                log.info("stock.holiday")
                 continue
             if off_season(alt, wanted):
                 log.info("stock.off_season")
@@ -395,6 +441,7 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
         "welcoming: would a new customer feel invited by it? People at ease, a bright tidy room, good food, hands at careful work: yes. Pain, blood, needles, dirt, "
         "gloom, an empty or shabby room: no. harsh: is it a hard close-up of a tool, an instrument or a machine (a comb pulled through hair, scissors, a drill, a needle), or of a "
         "body part, with neither a face nor the place to be seen? Hands with dough, food or flowers are not harsh. "
+        "A photo with Christmas, Easter, Valentine's or Halloween things (a poinsettia included) does not fit unless the search or the business names that holiday. "
         "others_work, for any site: is a book cover or magazine with its title, somebody's painting or illustration, or a "
         "product with its brand plainly to be seen? fits is true only when the three are true and others_work is false. "
         "look: judge the photo itself as an art director who must show it very large. strong: sharp, well lit, natural colours, one "
@@ -448,6 +495,23 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
 
     fits.strong = {}  # photo -> good enough to fill a screen
     fits.seen = {}  # photo -> its alt text, from the same answer
+    return fits
+
+
+def product_checker(llm, model: str, name: str) -> Callable[[bytes], bool]:
+    """Does this photo show this one product? An error is a "no": a card without a photo beats a wrong one."""
+    system = ("You check a stock photo for one product card in a small shop. fits is true only if a customer would take the "
+              "photo's main subject for exactly the named product: the same kind of thing, not a relative of it, not a mixed "
+              "display where it is one of many, no brand or text. Be strict: no photo is better than a wrong one.")
+
+    def fits(data: bytes, query: str = "") -> bool:
+        try:
+            content = [{"text": f"The product: {name} ({query}). Does the photo show it?"}, image_block(_small_jpeg(data), "jpeg")]
+            return bool(llm.chat(model, system, [{"role": "user", "content": content}], PhotoFit).get("fits"))
+        except Exception as exc:
+            log.warning("stock.product_error error=%s", type(exc).__name__)
+            return False
+
     return fits
 
 

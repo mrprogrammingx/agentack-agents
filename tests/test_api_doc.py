@@ -103,8 +103,6 @@ def test_real_streams_send_every_documented_event_and_conform(tmp_path, caplog):
         (SiteFiles, broken),
         (SiteFiles, {**site("v2"), "made_up": [{"what": "Hours", "value": "8-18"}], "summary": "Two pages."}),
         (Review, review(False, [{"category": "request", "detail": "Add the hours"}])),
-        (SiteFiles, {**site("v3"), "made_up": [{"what": "Hours", "value": "8-18"}], "summary": "Two pages."}),
-        (Review, review()),
     )
     resp, events_ = answer(env, chat_id, {"name": "b"}, script=False)
     seen += [e for e in events_ if e[0] != "ping"]  # a busy computer gets a keep-alive line in between

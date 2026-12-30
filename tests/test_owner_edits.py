@@ -270,7 +270,7 @@ def test_words_with_no_place_left_go_back_to_the_ai_then_nothing_is_published(sh
     note_ = '<section class="section" id="x"><div class="container"><p>Closed on 7 January.</p></div></section>'
     shop.by_hand("index.html", swap=('<section class="section" id="hours">', note_ + '<section class="section" id="hours">'))
     new = files(html(f'<div class="hero">{HERO}</div>', f"<div>{PRICES}</div>", f"<div>{TEAM}</div>", f"<div>{HOURS}</div>"))
-    last = shop.change("make it blue", new, rounds=3)
+    last = shop.change("make it blue", new, rounds=2)
     assert last[0] == "refused" and "Closed on 7 January" in last[1]["reason"] and shop.site["version"] == 2
     assert [s["outcome"] for s in settled(shop.credits, 2)] == ["charged", "failed"]
 
@@ -278,7 +278,7 @@ def test_words_with_no_place_left_go_back_to_the_ai_then_nothing_is_published(sh
 def test_a_refusal_names_the_text_and_is_free(shop, monkeypatch):
     shop.by_hand("index.html", swap=("€25", "€30"))
     monkeypatch.setattr(Guard, "restore", lambda self, found: found)
-    last = shop.change("make it blue", files(), rounds=3)
+    last = shop.change("make it blue", files(), rounds=2)
     assert last[0] == "refused" and "“Haircut €30”" in last[1]["reason"] and "€30" in shop.live["index.html"]
     assert "put it back exactly" in shop.env.llm.calls[2].prompt  # the fix round was told
     assert [s["outcome"] for s in settled(shop.credits, 2)] == ["charged", "failed"]

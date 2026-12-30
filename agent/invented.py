@@ -28,7 +28,7 @@ SYSTEM = (
     "Ask of each text: could a customer who reads it come, find that it is not so, and rightly complain (\"your site said the boats are free\", \"I "
     "booked the lake-view room\", \"you said you do underfloor heating\", \"you promised a full hour\")? If the owner's words don't cover that, it is invented.\n"
     "states: the one thing this text tells a customer about THIS business that they could check, in at most 8 words; \"-\" for an invitation, a mood, praise, a plain heading or a "
-    "general truth. A heading over an item states that the item exists: \"Garden rooms\" states that there are garden rooms.\n"
+    "general truth. A line that praises what buying here gives or how this business works (less waste, organic, locally grown, greener) is no general truth: it is a promise; warm words such as 'at their best' are ok. A heading over an item states that the item exists: \"Garden rooms\" states that there are garden rooms.\n"
     "owner: the owner's own words that say so, copied from \"The owner's words\"; \"-\" when none of them do. Do this honestly: \"six rooms by a lake\" does not say that a room faces the lake.\n"
     "kind, one of these (never ok when states names something and owner is \"-\"):\n"
     "- ok: the owner's fact in other words or another language; an invitation, a mood or plain praise (\"Come and sit with us\", \"Six rooms, a still lake\", "

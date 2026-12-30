@@ -15,10 +15,10 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, bare, checks, claims_fix, dead_ends, details, examples, facts, hours, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, reword, section_styles, share, structure, usage, wording
+from agent import autofix, bare, checks, claims_fix, dead_ends, details, examples, facts, goods, hours, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, reword, section_styles, share, structure, usage, wording
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -26,13 +26,14 @@ from agent.design import styles
 from agent.events import clip, clip_list
 from agent.llm import FallbackLLM, LLMClient, LLMError
 from agent.screenshots import Screened
-from agent.stock import photo_checker, picture_checker
+from agent.stock import photo_checker, picture_checker, product_checker
 from agent.publisher import AgenTackClient, AgenTackError
 from agent.schemas import Issue, MadeUp, MasterPlan, Review, SiteFile, SiteFiles
 
 log = logging.getLogger(__name__)
 
-MAX_FIX_ROUNDS = 2
+MAX_FIX_ROUNDS = 1  # one paid repair at most, and only for a real fault (worth_a_round)
+REPAIR_SECONDS = 240  # no repair starts later than this into a build: the person has waited enough
 _EMPTY_PART = re.compile(r"\bempty (?:[\w.<>=\"-]+ )?(?:element|section|container|column|row|list|div|label|dl|ul|heading)\b", re.I)
 # AgenTack's site-name rule: 3-30 chars, lowercase letters, digits and hyphens, starts with a letter.
 NAME_RE = re.compile(r"[a-z][a-z0-9-]{1,28}[a-z0-9]")
@@ -103,6 +104,20 @@ class _Attempt:
         return (self.broken, len(self.check_issues), 0 if self.review.passed else 1, len(self.review.issues))
 
 
+# Complaints code puts right itself, or that are only nice to have: a photo used twice or not quite the one hoped
+# for, a section with little in it, a detail told twice. None of them alone buys a repair round.
+_NO_ROUND = re.compile(
+    r"\b(?:photo|photos|image|images|picture|pictures|visual|visuals)\b|\btwice\b|\btwo places\b|\brepeat\w*|\bduplicat\w*|also appears|"
+    r"\bonly a heading\b|\bno (?:tiles|cards)\b", re.I)
+
+
+def worth_a_round(issue: Issue) -> bool:
+    """Missing or wrong facts, a broken layout, an unsafe page, a refused upload: yes. Looks code can see to: no."""
+    if issue.category.strip().lower() in ("broken", "safety", "agentack"):
+        return True
+    return not _NO_ROUND.search(issue.detail)
+
+
 def run_pipeline(
     request: str,
     *,
@@ -129,6 +144,7 @@ def run_pipeline(
     history: str = "",
     by_hand: owner_edits.Edits | None = None,
     base_version: int | None = None,
+    repair_seconds: float = REPAIR_SECONDS,
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -165,7 +181,7 @@ def run_pipeline(
                 for event in _run(
                     request, llms, agentack, models, site_id, current_files, allow_name, limits,
                     ask, draft_plan, answers, images or [], made_up, before_build, stock, draw, changes_only,
-                    fix_changes_only, screen, left_out_pictures, history, by_hand, base_version,
+                    fix_changes_only, screen, left_out_pictures, history, by_hand, base_version, repair_seconds,
                 ):
                     if event.type in ("questions", "published", "refused", "failed"):
                         outcome = event.type
@@ -227,7 +243,7 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
     ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None, changes_only=False,
-    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0), history="", by_hand=None, base_version=None,
+    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0), history="", by_hand=None, base_version=None, repair_seconds: float = REPAIR_SECONDS,
 ) -> Iterator[Event]:
     follow_up = site_id is not None
     by_hand = by_hand or owner_edits.Edits()
@@ -301,6 +317,7 @@ def _run(
             skipped = kinds_skipped(_answers(answers))
             plan = pages.plan_shop_pages(plan, said, catalogue_of(plan, said, skipped))
             plan = plan.model_copy(update={"photo_queries": shop_queries(plan, said, skipped)})
+        plan = pages.plan_site_pages(plan, said, guest=limits.kind == "trial")
     if before_build is not None and (code := before_build()):
         yield Event("failed", {"code": code})
         return
@@ -337,7 +354,8 @@ def _run(
                 queries = [*queries, queries[0]]
             images = [*images, *stock.photos(queries, limits, [f for f, _ in images], fits=fits, categories=kinds,
                                              summary=plan.summary, roles=roles, shop=shop, workers=4,
-                                             bright=plan.style != "event" and not _dark_page(plan))]
+                                             bright=plan.style != "event" and not _dark_page(plan),
+                                             asked=said or request)]
 
     # A change to a live site: what the person said may go, and what they changed there by hand and this doesn't touch.
     asked = keep.Asked(request, plan)
@@ -374,23 +392,48 @@ def _run(
         log.info("pipeline.first_screen opens=%s photos=%d", plan.first_screen, len(notes))
     wanting = False  # the Builder's pages asked visitors to get in touch, or promised a contact, and there is none
 
+    photos_found: dict[str, bytes | None] = {}  # one search per product and build, whatever is judged or published
+
+    def product_photos(wanted, skip):
+        new = [w for w in wanted if w[0] not in photos_found]
+        if new:
+            found = stock.products(new, lambda name: product_checker(llms.reviewer, models.reviewer, name), skip=skip, asked=given)
+            photos_found.update({name: data for (name, _), data in zip(new, found)})
+        return [photos_found[name] for name, _ in wanted]
+
+    def as_published(files: list[SiteFile]) -> list[SiteFile]:
+        """A new site of ours as code will finish it: what the checks and the Reviewer judge, and what goes out."""
+        if not ours or follow_up:
+            return files
+        files = pages.no_stub_sections(pages.no_untold_times(files, given))
+        files = pages.no_repeat_visit(pages.lean_home(pages.short_list(pages.only_planned(files, plan))))
+        if stock is not None and plan.sells_items and not own_photos:
+            def find(name: str, query: str):
+                return None
+
+            find.many = product_photos
+            with _timed("products"):
+                files = goods.place(files, plan, given, find)
+        return files
+
     def drawn_issues(attempt: "_Attempt") -> list[Issue]:
         """The drawn-page check for the pages this build changed (all of them on a new site)."""
         attempt.drawn = True
         if draw is None or not ours:
             return []
         changed = [
-            f.path for f in attempt.files
+            f.path for f in as_published(attempt.files)
             if f.encoding == "utf8" and checks.extension(f.path) == "html" and before.get(f.path) != f.content
         ]
         if not changed:
             return []
         try:
+            view = as_published(attempt.files)
             with _timed("drawing"):
-                result = draw(attempt.files, changed)
+                result = draw(view, changed)
                 left = result.issues if isinstance(result, render.Drawn) else result
-                fitted = mend.fit_phone(result.files if isinstance(result, render.Drawn) else attempt.files, left)
-                if left and isinstance(result, render.Drawn) and fitted is not result.files:
+                fitted = mend.fit_phone(result.files if isinstance(result, render.Drawn) else view, left)
+                if left and isinstance(result, render.Drawn) and fitted is not result.files and view == attempt.files:
                     again = draw(fitted, changed)
                     if len(again.issues) < len(left):
                         log.info("pipeline.fitted round=%d before=%d after=%d", attempt.round, len(left), len(again.issues))
@@ -399,7 +442,11 @@ def _run(
             log.warning("pipeline.not_drawn round=%d", attempt.round)
             return []
         if isinstance(result, render.Drawn):  # render.check_and_fix_pages: colours fixed in code
-            attempt.files = result.files
+            if view == attempt.files:
+                attempt.files = result.files
+            else:  # judged with what code adds: only the style fixes are this version's to keep
+                styled = {f.path: f for f in result.files if checks.extension(f.path) == "css"}
+                attempt.files = [styled.get(f.path, f) for f in attempt.files]
             if result.fixed:
                 log.info("pipeline.contrast_fix round=%d fixes=fixed the colour of %d texts", attempt.round, result.fixed)
             return result.issues
@@ -489,7 +536,7 @@ def _run(
     def do_review(attempt: _Attempt) -> Review:
         with _timed("reviewing"):
             return reviewer.review(
-                llms.reviewer, models.reviewer, request, plan, owner_edits.brief(attempt.files, their_files), follow_up,
+                llms.reviewer, models.reviewer, request, plan, owner_edits.brief(as_published(attempt.files), their_files), follow_up,
                 made_up=attempt.built.made_up, images=notes, restyle=restyle, doubts=attempt.doubts, limits=limits,
                 asked=issues if attempt.round else None,
             )
@@ -581,15 +628,23 @@ def _run(
 
     def only_theirs(files: list[SiteFile], round_: int) -> list[SiteFile]:
         """The site without what the owner never said (agent/invented.py): each sentence read once per build."""
+        nonlocal stopped
         if not ours:
             return files
-        with _timed("fact_check"):
-            clean, n = checker.clean(files)
+        try:
+            with _timed("fact_check"), usage.finishing() if stopped else nullcontext():
+                clean, n = checker.clean(files)
+        except LLMError as exc:
+            log.warning("pipeline.limit at=fact_check code=%s", exc.code)
+            stopped = True
+            return files
         if n:
             log.info("pipeline.invented round=%d texts=%d", round_, n)
             clean = whole(clean, files)
         return clean
 
+    started = time.monotonic()
+    stopped = False  # a limit or a failed call once a page exists: nothing more is bought, the best page is published
     attempts: list[_Attempt] = []
     issues: list[Issue] = []
     # The language the person writes in: the checks and the review reach them as a plain line in it.
@@ -602,128 +657,146 @@ def _run(
             yield Event("building")
         else:
             yield Event("fixing", {"n_issues": len(issues), "round": rounds})
-        with _timed("building"):
-            built = yield from _build_streaming(
-                lambda on_file: builder.build(
-                    llms.builder, models.builder, plan, request, issues, base,
-                    limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours, restyle=restyle,
-                    changes_only=changes_only or (fix_changes_only and rounds > 0),
-                    previous=repaired.built if repaired else None,
-                ),
-                rounds,
+        built = None
+        try:
+            with _timed("building"):
+                built = yield from _build_streaming(
+                  lambda on_file: builder.build(
+                      llms.builder, models.builder, plan, request, issues, base,
+                      limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours, restyle=restyle,
+                      changes_only=changes_only or (fix_changes_only and rounds > 0),
+                      previous=repaired.built if repaired else None,
+                  ),
+                  rounds,
+              )
+        except LLMError as exc:
+            if not attempts:  # no page yet: there is nothing to give
+                raise
+            log.warning("pipeline.limit at=building round=%d code=%s", rounds, exc.code)
+            stopped, attempt = True, attempts[-1]
+        if built is not None:  # a round the limit stopped adds no version: the choice below takes the earlier one
+            # Before the clean-up as well, which writes the share card and the like from the pages' own words.
+            start = guard.restore([f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry)
+            files = no_empty_values(for_visitors_only(start))
+            files, fixed = autofix.autofix(
+                files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
+                allow_svg="svg" in limits.extensions and share.FAVICON not in by_hand.gone, allow_scripts=not limits.trial_rules, whatsapp_green=green,
+                heavy=heavy, given=given, off=off, said=said, not_first=not_first, no_contact="contact" in lacks,
+                headline=plan.headline, alts=alts, keep_fonts=their_fonts, first_screen=plan.first_screen,
             )
-        # Before the clean-up as well, which writes the share card and the like from the pages' own words.
-        start = guard.restore([f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry)
-        files = no_empty_values(for_visitors_only(start))
-        files, fixed = autofix.autofix(
-            files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
-            allow_svg="svg" in limits.extensions and share.FAVICON not in by_hand.gone, allow_scripts=not limits.trial_rules, whatsapp_green=green,
-            heavy=heavy, given=given, off=off, said=said, not_first=not_first, no_contact="contact" in lacks,
-            headline=plan.headline, alts=alts, keep_fonts=their_fonts, first_screen=plan.first_screen,
-        )
-        files = working_links(files)  # after the clean-up, which names sections of its own
-        files = guard.restore(guard.uncleaned(files, start)) if by_hand else files
-        wanting = wanting or bool({autofix.NOTES_OUT, autofix.REQUESTS_OUT} & set(fixed))
-        if not follow_up:
-            files = orders.keep_headline(facts.by_appointment(wording.true_headlines(files, given), given), asked_headline)
-        if fixed:
-            log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
-        yield Event("preview", {"round": rounds}, files=files)
+            files = working_links(files)  # after the clean-up, which names sections of its own
+            files = guard.restore(guard.uncleaned(files, start)) if by_hand else files
+            wanting = wanting or bool({autofix.NOTES_OUT, autofix.REQUESTS_OUT} & set(fixed))
+            if not follow_up:
+                files = orders.keep_headline(facts.by_appointment(wording.true_headlines(files, given), given), asked_headline)
+            if fixed:
+                log.info("pipeline.autofix round=%d fixes=%s", rounds, ";".join(fixed))
+            yield Event("preview", {"round": rounds}, files=files)
 
-        yield Event("checking")
-        # As the Builder wrote them: a fix in code must never hide that a file stops part-way.
-        cut_off = checks.incomplete([f for f in built.files if f.path not in carry_paths])
-        if not cut_off:
-            wrong = checks.check_site(files, limits, allowed_urls) + quality.text_heroes(files, heavy | off) + quality.check_quality(
-                files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before, not_hero=heavy | off | not_first)
-            if ours and not follow_up:
-                wrong += structure.review_unmentioned(files, given)[0]
-            if wrong := not_theirs(wrong):
-                fixed_files = guard.restore(code_fixes(files, wrong))
-                if fixed_files != files:
-                    log.info("pipeline.mended round=%d issues=%d", rounds, len(wrong))
-                    files = fixed_files
-        found = [*cut_off]
-        found += checks.check_site(files, limits, allowed_urls)
-        found += quality.text_heroes(files, heavy | off)
-        found += [
-            i for i in quality.check_quality(
-                files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before,
-                not_hero=heavy | off | not_first,
-            ) if i not in found
-        ]
-        doubts: list[str] = []
-        lessons: list[Issue] = []
-        if ours:
-            files = files if cut_off else only_theirs(files, rounds)
-            claims = quality.unprovided_claims(files, given, before)
-            if claims:  # a sentence or two: reworded by the small model, not by rewriting the site
-                with _timed("rewording"):
-                    files, n = reword.reword(llms.reviewer, models.reviewer, files, given, before)
-                log.info("pipeline.reworded round=%d texts=%d", rounds, n)
-                claims = quality.unprovided_claims(files, given, before) if n else claims
-                if claims:  # what rewording couldn't save goes: one sentence less, not a round more
-                    files, cut = wording.strip_claims(files, known, headings=True)
-                    if cut:
-                        log.info("pipeline.claims_cut round=%d texts=%d", rounds, cut)
-                        claims = quality.unprovided_claims(files, given, before)
-            files = whole(files, files, put_back=False)
-            found += claims
-            found += [i for i in structure.footer_pages_problems(files) if i not in found]
-            style = styles.of_site(files)
-            if style:
-                found += [i for i in structure.contact_problems(files) if i not in found]
-                found += [i for i in structure.order_band_problems(files, style) if i not in found]
-                found += [i for i in structure.section_visual_problems(files, style) if i not in found]
-                found += [i for i in structure.band_repeat_problems(files) if i not in found]
-                # What autofix put right (steps as products, tiles in classes of its own, invented kinds, a picture
-                # twice on a page): these only teach the next round, never make one.
-                written = [f for f in built.files if f.encoding == "utf8"]
-                lessons = structure.steps_as_products(written) + structure.tile_class_problems(written)
-                lessons += structure.picture_problems(written)
-                if said is not None and style == "shop":
-                    lessons += structure.unnamed_tile_problems(written, said, plan.site_name)
-            if style == "shop" and not follow_up:
-                found += [i for i in pages.thin_page_problems(files) if i not in found]
-            if not follow_up:  # on a follow-up nothing is questioned: the person may be asking for exactly that
-                unmentioned, doubts = structure.review_unmentioned(files, given)
-                found += [i for i in unmentioned if i not in found]
-            # After the checks: a phone number put back in code is no reason to ask the Builder for an order band.
-            files = put_back_facts(files)
-        files = guard.restore(files)
-        if ours and follow_up:
-            files = section_styles.keep(files, before) if not restyle else files
-            found += section_styles.unstyled(files, before)
-        found = [*not_theirs(found), *guard.issues(files)]
-        attempt = _Attempt(files, found, built, rounds, doubts=doubts, lessons=lessons)
-        if all(i.category == "quality" for i in found):
-            # Drawn with the other complaints still open too, so one fix round hears them all: a live build spent
-            # both rounds on code checks and only then learnt that a caption was cut off. A site with missing or
-            # cut-off files is not worth drawing yet.
-            attempt.check_issues = found + [i for i in drawn_issues(attempt) if i not in found]
-        attempts.append(attempt)
-        yield Event("checks", progress("problems", attempt.check_issues, talk_language))
-        if not attempt.check_issues:
-            yield Event("reviewing")
-            try:
-                attempt.review = do_review(attempt)
-            except LLMError as exc:  # it answered with nonsense twice: one fresh try before a finished site is thrown away
-                if exc.code != "llm_invalid_output":
-                    raise
-                log.warning("pipeline.review_again round=%d", attempt.round)
-                attempt.review = do_review(attempt)
-            if safety_refused(attempt):
-                yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
-                return
-            put_right(attempt)
-            yield Event("review", _review_event(attempt, talk_language))
+            yield Event("checking")
+            # As the Builder wrote them: a fix in code must never hide that a file stops part-way.
+            cut_off = checks.incomplete([f for f in built.files if f.path not in carry_paths])
+            if not cut_off:
+                wrong = checks.check_site(files, limits, allowed_urls) + quality.text_heroes(files, heavy | off) + quality.check_quality(
+                    files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before, not_hero=heavy | off | not_first)
+                if ours and not follow_up:
+                    wrong += structure.review_unmentioned(files, given)[0]
+                if wrong := not_theirs(wrong):
+                    fixed_files = guard.restore(code_fixes(files, wrong))
+                    if fixed_files != files:
+                        log.info("pipeline.mended round=%d issues=%d", rounds, len(wrong))
+                        files = fixed_files
+            found = [*cut_off]
+            found += checks.check_site(files, limits, allowed_urls)
+            found += quality.text_heroes(files, heavy | off)
+            found += [
+                i for i in quality.check_quality(
+                    files, logos=logos, uploaded=uploaded, request=None if follow_up else given, before=before,
+                    not_hero=heavy | off | not_first,
+                ) if i not in found
+            ]
+            doubts: list[str] = []
+            lessons: list[Issue] = []
+            if ours:
+                files = files if cut_off else only_theirs(files, rounds)
+                claims = quality.unprovided_claims(files, given, before)
+                if claims:  # a sentence or two: reworded by the small model, not by rewriting the site
+                    try:
+                        with _timed("rewording"):
+                            files, n = reword.reword(llms.reviewer, models.reviewer, files, given, before)
+                    except LLMError as exc:  # what stays is cut below
+                        log.warning("pipeline.limit at=rewording code=%s", exc.code)
+                        stopped, n = True, 0
+                    log.info("pipeline.reworded round=%d texts=%d", rounds, n)
+                    claims = quality.unprovided_claims(files, given, before) if n else claims
+                    if claims:  # what rewording couldn't save goes: one sentence less, not a round more
+                        files, cut = wording.strip_claims(files, known, headings=True)
+                        if cut:
+                            log.info("pipeline.claims_cut round=%d texts=%d", rounds, cut)
+                            claims = quality.unprovided_claims(files, given, before)
+                files = whole(files, files, put_back=False)
+                found += claims
+                found += [i for i in structure.footer_pages_problems(files) if i not in found]
+                style = styles.of_site(files)
+                if style:
+                    found += [i for i in structure.contact_problems(files) if i not in found]
+                    found += [i for i in structure.order_band_problems(files, style) if i not in found]
+                    found += [i for i in structure.section_visual_problems(as_published(files), style) if i not in found]
+                    found += [i for i in structure.band_repeat_problems(files) if i not in found]
+                    # What autofix put right (steps as products, tiles in classes of its own, invented kinds, a picture
+                    # twice on a page): these only teach the next round, never make one.
+                    written = [f for f in built.files if f.encoding == "utf8"]
+                    lessons = structure.steps_as_products(written) + structure.tile_class_problems(written)
+                    lessons += structure.picture_problems(written)
+                    if said is not None and style == "shop":
+                        lessons += structure.unnamed_tile_problems(written, said, plan.site_name)
+                if style == "shop" and not follow_up:
+                    found += [i for i in pages.thin_page_problems(files) if i not in found]
+                if not follow_up:  # on a follow-up nothing is questioned: the person may be asking for exactly that
+                    unmentioned, doubts = structure.review_unmentioned(files, given)
+                    found += [i for i in unmentioned if i not in found]
+                # After the checks: a phone number put back in code is no reason to ask the Builder for an order band.
+                files = put_back_facts(files)
+            files = guard.restore(files)
+            if ours and follow_up:
+                files = section_styles.keep(files, before) if not restyle else files
+                found += section_styles.unstyled(files, before)
+            found = [*not_theirs(found), *guard.issues(files)]
+            attempt = _Attempt(files, found, built, rounds, doubts=doubts, lessons=lessons)
+            if all(i.category == "quality" for i in found):
+                # Drawn with the other complaints still open too, so one fix round hears them all: a live build spent
+                # both rounds on code checks and only then learnt that a caption was cut off. A site with missing or
+                # cut-off files is not worth drawing yet.
+                attempt.check_issues = found + [i for i in drawn_issues(attempt) if i not in found]
+            attempts.append(attempt)
+            yield Event("checks", progress("problems", attempt.check_issues, talk_language))
+            if not attempt.check_issues:
+                yield Event("reviewing")
+                try:
+                    try:
+                        attempt.review = do_review(attempt)
+                    except LLMError as exc:  # it answered with nonsense twice: one fresh try before a finished site is thrown away
+                        if exc.code != "llm_invalid_output":
+                            raise
+                        log.warning("pipeline.review_again round=%d", attempt.round)
+                        attempt.review = do_review(attempt)
+                except LLMError as exc:  # no answer: the choice below asks once more before anything is published
+                    log.warning("pipeline.limit at=review round=%d code=%s", attempt.round, exc.code)
+                    stopped = True
+                if attempt.review is not None:
+                    if safety_refused(attempt):
+                        yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
+                        return
+                    put_right(attempt)
+                    yield Event("review", _review_event(attempt, talk_language))
 
         if attempt.ok:
             chosen = attempt
             if any(harm(chosen)):  # an earlier version that harms nothing is the better one
                 safe = [a for a in attempts if a is not chosen and a.review is not None and not a.rejected and not any(harm(a))]
                 chosen = min(safe, key=_Attempt.score, default=chosen)
-        elif rounds < MAX_FIX_ROUNDS:
+        elif (rounds < MAX_FIX_ROUNDS and not stopped and time.monotonic() - started < repair_seconds
+              and (follow_up or any(worth_a_round(i) for i in (attempt.check_issues or attempt.review.issues or [_vague_fail()])))):
             issues = attempt.check_issues or attempt.review.issues or [_vague_fail()]
             if not (changes_only or fix_changes_only):  # lessons are for a whole rewrite: code already put them right
                 issues = [*issues, *(i for i in attempt.lessons if i not in issues)]
@@ -737,10 +810,12 @@ def _run(
             # would harm a live site is stopped below.)
             log.info("pipeline.cap_reached attempts=%d", len(attempts))
             open_ones = [a for a in attempts if not a.rejected]
+            # A home page that stops part-way is no page. A reviewed version goes before one nobody has seen.
+            open_ones = [a for a in open_ones if not any(i.path == "index.html" for i in checks.incomplete(a.built.files))] or open_ones
             for a in open_ones:
                 if not a.drawn:
                     a.check_issues = a.check_issues + [i for i in drawn_issues(a) if i not in a.check_issues]
-            open_ones.sort(key=lambda a: (any(harm(a)), *a.score(), -attempts.index(a)))
+            open_ones.sort(key=lambda a: (any(harm(a)), stopped and a.review is None, *a.score(), -attempts.index(a)))
             chosen = next((a for a in open_ones if not checks.upload_problems(a.files, limits)), None)
             if chosen is None:
                 yield _against_the_rules(next(p for a in open_ones for p in checks.upload_problems(a.files, limits)), limits)
@@ -750,7 +825,8 @@ def _run(
             if chosen.review is None:
                 # Never publish anything the Reviewer has not seen (safety gate).
                 yield Event("reviewing")
-                chosen.review = do_review(chosen)
+                with usage.finishing():  # the safety gate, limit or not; without an answer nothing is published
+                    chosen.review = do_review(chosen)
                 if safety_refused(chosen):
                     yield Event("refused", {"reason": i18n.text("refused", i18n.resolve_language(request, plan.request_language, plan.language), plan.interface_texts)})
                     return
@@ -821,6 +897,7 @@ def _run(
             chosen.files = settled if (settled := examples.settle(chosen.files, before, request)) == chosen.files else working_links(settled)
         if ours and unsaid:
             chosen.files = working_links(hours.without_bare_sections(chosen.files))
+        chosen.files = as_published(chosen.files)
         if ours and follow_up and not restyle:
             chosen.files = section_styles.keep(chosen.files, before)
         chosen.files = guard.restore(chosen.files)
@@ -834,7 +911,7 @@ def _run(
             log.warning("pipeline.final_check refused=%d new=%d notes=%s", len(refused), len(fresh),
                         " | ".join(_issue_text(i)[:300] for i in (refused or fresh)[:8]))
         if refused:
-            if rounds < MAX_FIX_ROUNDS:
+            if rounds < MAX_FIX_ROUNDS and not stopped:
                 chosen.rejected = True
                 issues = [*refused, *(i for i in fresh if i not in refused)]
                 base, rounds, repaired = chosen.files, rounds + 1, chosen

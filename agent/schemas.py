@@ -31,6 +31,14 @@ class InterfaceTexts(BaseModel):
     contact_question: str = ""
 
 
+class Product(BaseModel):
+    """One item the business sells, for its card and its photo (agent/goods.py)."""
+
+    name: str = Field(description="The person's own name for it, in the site's language")
+    query: str = Field(description='2 to 4 English words a photo library finds that one item by ("butter croissant")')
+    text: str = Field(default="", description="At most 8 words in the site's language saying what such a thing is, promising nothing and claiming nothing about this business")
+
+
 class OwnerFact(BaseModel):
     """One thing the person told us that visitors must be able to read (agent/facts.py)."""
 
@@ -67,6 +75,8 @@ class MasterPlan(BaseModel):
     must_include: list[str] = Field(
         default_factory=list, description="Concrete things the user asked for that the site must contain"
     )
+    sells_items: bool = Field(default=False, description="True when the business sells things people buy by the item (bread, cakes, flowers, candles), not services")
+    products: list[Product] = Field(default_factory=list, description="With sells_items: every item they named, one each. When they named none, 3 or 4 plain examples of what such a business sells")
     owner_facts: list[OwnerFact] = Field(default_factory=list, description="Every fact the person gave, one entry each; none may be left out")
     asked_to_go: list[str] = Field(
         default_factory=list,

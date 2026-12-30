@@ -29,6 +29,7 @@ Set `style` to the one that fits the request. Each has its own page layout, so p
 On a change to an existing site, leave `style` empty unless the person clearly asks for a different look or layout (a new colour, "make it nicer" or new content is not that).
 
 ## Scope
+Set `sells_items` for a business that sells things by the item; code then gives it its pages and product photos. List `products` for it.
 Match the size of the site to the request: "a landing page" or "one page" is one page; "a website for a bakery" is usually 1–4 pages. Never more than 8 pages.
 
 A shop (style `shop`) has 4 to 6 pages, each with real content, unless the person asked for one page:

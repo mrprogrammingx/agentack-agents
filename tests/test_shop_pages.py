@@ -80,11 +80,11 @@ def test_a_thin_page_is_asked_for_again_then_left_out_with_every_link_to_it():
     nav = [*NAV, ("delivery.html", "Delivery")]
     bodies = {**BODIES, "delivery.html": THIN}
     site = (SiteFiles, built(bodies, nav))
-    llm = FakeLLM([(MasterPlan, shop_plan(*nav, catalogue="kinds")), site, site, site, (Review, review())])
+    llm = FakeLLM([(MasterPlan, shop_plan(*nav, catalogue="kinds")), site, (Review, review())])
     files, _ = run(llm)
     assert "delivery.html" not in files and "about.html" in files
     assert all("delivery.html" not in c for p, c in files.items() if p.endswith(".html"))
-    assert "this page is too thin" in llm.calls[2].prompt
+    assert llm.schemas == ["MasterPlan", "SiteFiles", "Review"]  # code leaves the page out: no paid round for it
 
 
 @pytest.mark.parametrize("body, lacks", [
@@ -115,7 +115,7 @@ def test_the_summary_does_not_name_a_removed_page():
     nav = [*NAV, ("delivery.html", "Delivery")]
     site = built({**BODIES, "delivery.html": THIN}, nav)
     site["summary"] = "A shop site about candles. It has Home and Delivery pages. Order by message."
-    llm = FakeLLM([(MasterPlan, shop_plan(*nav, catalogue="kinds")), *[(SiteFiles, site)] * 3, (Review, review())])
+    llm = FakeLLM([(MasterPlan, shop_plan(*nav, catalogue="kinds")), (SiteFiles, site), (Review, review())])
     events = list(run_pipeline(SAID + " We deliver.", llm=llm, agentack=FakeAgenTack().client(), models=MODELS))
     text = next(e.data["text"] for e in events if e.type == "summary")
     assert "Delivery" not in text and "A shop site about candles. Order by message." in text
