@@ -105,7 +105,7 @@ def _shape(f: SiteFile, first_screen: str, version: int = 2) -> str:
         html = look.vary_splits(look.no_echoes(html))
         html = look.open_page(html, first_screen) if f.path == "index.html" else html
     if version >= 3:
-        html = look.one_number(look.one_sentence_large(html))
+        html = look.unbroken(look.one_number(look.one_sentence_large(html)))
         html = look.header_button(html, add=bool(first_screen) and f.path == "index.html")
     return html
 

@@ -273,27 +273,27 @@ def test_a_site_drawn_broken_goes_back_to_the_builder_and_is_fixed():
 
 def test_a_site_still_broken_after_the_last_round_is_published_all_the_same():
     draw = Draw(HUGE)
-    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()), (SiteFiles, site()), (Review, review())])
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()), (Review, review())])
     agentack = FakeAgenTack()
     events = run(llm, agentack, draw=draw)
     assert events[-1].type == "published" and agentack.writes
-    assert llm.schemas == ["MasterPlan", "SiteFiles", "SiteFiles", "SiteFiles", "Review"]  # never without the safety look
+    assert llm.schemas == ["MasterPlan", "SiteFiles", "SiteFiles", "Review"]  # never without the safety look
 
 
 def test_at_the_cap_an_undrawn_attempt_is_drawn_and_published_if_it_is_fine():
-    # Round 0 has a code-check problem (never drawn); rounds 1 and 2 are drawn broken. At the cap the
+    # Round 0 has a code-check problem (never drawn); round 1 is drawn broken. At the cap the
     # round-0 site is drawn, found fine, reviewed and published: a broken drawing never is.
     lorem = site()
     lorem["files"][0]["content"] = fake_page("Padaria Sol", "<p>Lorem ipsum dolor sit amet</p>")
-    draw = Draw(HUGE, HUGE, [])
-    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, lorem), (SiteFiles, site("a")), (SiteFiles, site("b")),
+    draw = Draw(HUGE, [])
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, lorem), (SiteFiles, site("a")),
                    (Review, review())])
     agentack = FakeAgenTack()
     events = run(llm, agentack, draw=draw)
     assert events[-1].type == "published"
     published = next(x["content"] for x in agentack.sites["site_1"]["files"] if x["path"] == "index.html")
     assert "Lorem ipsum" in published
-    assert len(draw.calls) == 3
+    assert len(draw.calls) == 2
 
 
 def test_a_browser_that_cannot_draw_does_not_stop_publishing():

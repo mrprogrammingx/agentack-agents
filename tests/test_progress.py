@@ -143,8 +143,6 @@ def test_full_sequence_with_a_fix_round():
         (SiteFiles, broken),
         (SiteFiles, site("v2")),
         (Review, review(False, [{"category": "request", "path": "index.html", "detail": "Hours are missing"}])),
-        (SiteFiles, site("v3")),
-        (Review, review()),
     ])
     events = run(llm)
     seq = [(e.type, e.data.get("round")) for e in events if e.type in ("file", "preview", "review", "fixing")]
@@ -153,14 +151,13 @@ def test_full_sequence_with_a_fix_round():
     assert seq == [
         ("file", 0), ("file", 0), ("file", 0), ("file", 0), ("preview", 0),
         ("fixing", 1), ("file", 1), ("file", 1), ("file", 1), ("file", 1), ("preview", 1), ("review", 1),
-        ("fixing", 2), ("file", 2), ("file", 2), ("file", 2), ("file", 2), ("preview", 2), ("review", 2),
-        ("preview", 2),
+        ("preview", 1),
     ]
     checks = [e.data for e in events if e.type == "checks"]
     assert checks[0]["problems"] == ["Fixing a few details…"]  # the note itself goes to the Builder, not the person
-    assert checks[1] == checks[2] == {"problems": []}
+    assert checks[1] == {"problems": []}
     reviews = [e.data for e in events if e.type == "review"]
-    assert reviews == [{"issues": ["Fixing a few details…"], "round": 1}, {"issues": [], "round": 2}]
+    assert reviews == [{"issues": ["Fixing a few details…"], "round": 1}]
     assert [e.data["path"] for e in events if e.type == "file"][:4] == ["index.html", "about.html", "styles.css", "script.js"]
 
 

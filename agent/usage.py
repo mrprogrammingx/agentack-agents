@@ -41,6 +41,24 @@ def build(kind: str, on_done: Callable[[str, dict], None] | None = None) -> Iter
                 log.error("usage.save_failed build=%s error=%s", ident, type(exc).__name__)
 
 
+_finishing: ContextVar[bool] = ContextVar("usage_finishing", default=False)
+
+
+@contextmanager
+def finishing() -> Iterator[None]:
+    """The calls a build still makes after its limit, to publish what it has: the safety review and the fact check.
+    Whoever enforces a limit lets these through (finishing_now)."""
+    token = _finishing.set(True)
+    try:
+        yield
+    finally:
+        _finishing.reset(token)
+
+
+def finishing_now() -> bool:
+    return _finishing.get()
+
+
 @contextmanager
 def step(name: str) -> Iterator[None]:
     token = _step.set(name)

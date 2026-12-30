@@ -141,14 +141,14 @@ def test_a_build_whose_only_blocking_issue_was_colour_is_published_with_the_fixe
 
 def test_a_non_colour_problem_at_the_cap_does_not_stop_publishing():
     left = [Issue(category=BROKEN, path="index.html", detail="something sticks out past the side of the screen")]
-    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()), (SiteFiles, site()), (Review, review())])
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()), (Review, review())])
     events = run(llm, FakeAgenTack(), draw=FixingDraw(left))
     assert events[-1].type == "published"
 
 
 def test_only_quality_issues_left_at_the_cap_is_published():
     left = [Issue(category="quality", path="index.html", detail="text is hard to read: 3.9:1")]
-    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()), (SiteFiles, site()),
+    llm = FakeLLM([(MasterPlan, plan()), (SiteFiles, site()), (SiteFiles, site()),
                    (Review, review())])
     events = run(llm, FakeAgenTack(), draw=FixingDraw(left))
     assert events[-1].type == "published"

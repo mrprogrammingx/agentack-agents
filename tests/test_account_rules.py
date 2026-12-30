@@ -113,12 +113,12 @@ def spoil(files, pages):
 def test_the_exact_final_files_are_checked_and_never_sent_when_agentack_would_refuse_them(caplog):
     caplog.set_level(logging.WARNING)
     built = guest_site()
-    llm = FakeLLM([(MasterPlan, plan()), *[(SiteFiles, built), (Review, review())] * 3])
+    llm = FakeLLM([(MasterPlan, plan()), *[(SiteFiles, built), (Review, review())] * 2])
     agentack = FakeAgenTack()
     events = run(llm, agentack, draw=spoil)
     assert events[-1].type == "failed" and events[-1].data["code"] == "trial_limit" and "<form>" in events[-1].data["reason"]
     assert "status" not in events[-1].data and not agentack.writes
-    assert [e.type for e in events].count("fixing") == 2 and "pipeline.final_check" in caplog.text
+    assert [e.type for e in events].count("fixing") == 1 and "pipeline.final_check" in caplog.text
 
 
 def test_an_attempt_agentack_would_refuse_is_never_the_best_one():

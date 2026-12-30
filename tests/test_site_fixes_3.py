@@ -307,10 +307,10 @@ def test_a_site_whose_only_problem_is_an_orphan_card_still_publishes():
     assert [(i.category, i.detail) for i in issues] == [(render.QUALITY, detail[0])]
 
     site = (SiteFiles, built("<p>دندانپزشکی</p>"))
-    llm = FakeLLM([(MasterPlan, FA_PLAN), site, site, site, (Review, review())])
+    llm = FakeLLM([(MasterPlan, FA_PLAN), site, site, (Review, review())])
     events = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=FakeAgenTack().client(), models=MODELS,
                                draw=lambda files, pages: issues))
-    assert [e.data["round"] for e in events if e.type == "fixing"] == [1, 2]
+    assert [e.data["round"] for e in events if e.type == "fixing"] == [1]
     assert "alone on the last row" in llm.calls[2].prompt
     assert events[-1].type == "published"
 
@@ -421,7 +421,7 @@ def test_a_whole_file_passes(path, content):
 def test_a_cut_page_gets_its_rounds_and_then_the_best_one_is_published():
     cut = (SiteFiles, {"files": [{"path": "index.html", "content": CUT, "encoding": "utf8"}], "summary": "x"})
     agentack = FakeAgenTack()
-    llm = FakeLLM([(MasterPlan, FA_PLAN), cut, cut, cut, (Review, review())])
+    llm = FakeLLM([(MasterPlan, FA_PLAN), cut, cut, (Review, review())])
     events = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=agentack.client(), models=MODELS))
     assert events[-1].type == "published"
     assert "does not end with </html>" in llm.calls[2].prompt

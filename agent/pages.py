@@ -117,6 +117,207 @@ def plan_shop_pages(plan: MasterPlan, said: str, catalogue: str) -> MasterPlan:
     return plan.model_copy(update={"pages": (pages + others)[:MAX_PAGES]})
 
 
+# ---- a new site that is no shop ------------------------------------------------------------------------------------
+
+_ITEMS_FOR_A_PAGE, _FEATURES_FOR_A_PAGE = 4, 3
+_FIND_US = {"en": "Find us", "fa": "آدرس ما", "ar": "موقعنا", "ru": "Как нас найти", "hy": "Ինչպես գտնել"}
+_SELLER_SECTIONS = {
+    "catalogue": ["Heading (h1) with one line", "Every item the person named, with its price if given (ul.menu), beside a photo"],
+    "about": ["Heading (h1) with a photo", "Only what the person said about the business"],
+    "contact": ["Heading (h1)", "Where and when: the address, hours and contact the person gave, as facts in a row (dl.fact-row)"],
+}
+_SELLER_NOTE = ("Several pages: each fact stands in full on its own page only. The home page leads to each page with a button and may name "
+                "a few items, never the whole list, and has no section of hours or address: the first screen and footer are enough.")
+
+
+def _one(plan: MasterPlan) -> MasterPlan:
+    """Everything planned, on one page."""
+    home = next((p for p in plan.pages if p.path == "index.html"), None)
+    if home is None or len(plan.pages) < 2:
+        return plan
+    sections = list(dict.fromkeys([*home.sections, *(s for p in plan.pages if p is not home for s in p.sections if s != _BAND)]))
+    return plan.model_copy(update={"pages": [home.model_copy(update={"sections": sections})]})
+
+
+def plan_site_pages(plan: MasterPlan, said: str, guest: bool) -> MasterPlan:
+    """A new site's pages, code having the last word. A guest's free try, and anyone who asks for it, gets one page.
+    A signed-in business that sells items gets a page for each thing it has real content for: what it sells (four
+    items or more), itself (three facts or more), where and when (two of address, hours, contact). With fewer items
+    it gets one strong page. A shop's pages are plan_shop_pages'; other sites keep the Planner's."""
+    if guest or one_page(said):
+        return _one(plan)
+    if not plan.sells_items:
+        return plan
+    kinds = [f.kind for f in plan.owner_facts]
+    if plan.style == "shop":  # its own pages, unless there is nearly nothing to put on them
+        few = sum(k in ("price", "service") for k in kinds) < _ITEMS_FOR_A_PAGE and kinds.count("feature") < _FEATURES_FOR_A_PAGE
+        return _one(plan) if few and not {"address", "hours", "contact"} & set(kinds) and not _CONTACT.search(said) else plan
+    if sum(k in ("price", "service") for k in kinds) < _ITEMS_FOR_A_PAGE:
+        return _one(plan)
+    wanted = ["catalogue"]
+    if kinds.count("feature") >= _FEATURES_FOR_A_PAGE:
+        wanted.append("about")
+    if len({"address", "hours", "contact"} & set(kinds)) >= 2:
+        wanted.append("contact")
+    home = next((p for p in plan.pages if p.path == "index.html"), None) or PagePlan(
+        path="index.html", title=plan.site_name or "Home", purpose="Home", sections=["Hero"])
+    lang = (plan.language or "en").split("-")[0].lower()
+    titles = _TITLES.get(lang, _TITLES["en"])
+    names = {"catalogue": titles[_TITLE_AT["products"]], "about": titles[_TITLE_AT["about"]], "contact": _FIND_US.get(lang, _FIND_US["en"])}
+    built = [PagePlan(path="find-us.html" if k == "contact" else _KINDS[k][0], title=names[k], purpose=names[k], sections=_SELLER_SECTIONS[k]) for k in wanted]
+    words = set(structure._words(said))
+    others = [p for p in plan.pages if p.path != "index.html" and not _kind(p.path) and set(structure._words(p.title)) & words]
+    return plan.model_copy(update={"pages": [home, *built, *others][:MAX_PAGES], "content_notes": f"{plan.content_notes}\n{_SELLER_NOTE}".strip()})
+
+
+_HOME_ITEMS = 4
+
+
+def short_list(files: list[SiteFile]) -> list[SiteFile]:
+    """The home page of a site with a products page names a few items; the whole list stands there once. Only when the
+    products page holds every one of them. A heading that then says the same twice goes too."""
+    html = _html(files)
+    home, products = html.get("index.html"), html.get(_KINDS["catalogue"][0])
+    if home is None or products is None:
+        return files
+    menu = next((n for n in structure.tree(home).walk() if n.tag == "ul" and "menu" in n.classes and len(n.children) > _HOME_ITEMS), None)
+    if menu is None:
+        return files
+    full = products.casefold()
+    names = [n for li in menu.children for n in li.walk() if "menu__name" in n.classes]
+    if len(names) != len(menu.children) or any(structure.text_of(home, n).strip().casefold() not in full for n in names):
+        return files
+    edits = [(li.start, li.end, "") for li in menu.children[_HOME_ITEMS:]]
+    seen = set()
+    for n in structure.tree(home).walk():
+        if n.tag == "h2":
+            said = structure.text_of(home, n).strip().casefold()
+            box = n.parent if n.parent is not None and "section__head" in n.parent.classes and len(n.parent.children) == 1 else n
+            if said in seen:
+                edits.append((box.start, box.end, ""))
+            seen.add(said)
+    home = structure.splice(home, sorted(edits))
+    return [f.model_copy(update={"content": home}) if f.path == "index.html" else f for f in files]
+
+
+def lean_home(files: list[SiteFile]) -> list[SiteFile]:
+    """The home page of a site with several pages without what it says twice: a short line that only links where a
+    button in the same section already goes, and, below the first screen, a section of bare hours and address that
+    all stand on the Find us page."""
+    html = _html(files)
+    home = html.get("index.html")
+    if home is None or len(html) < 2:
+        return files
+    main = structure.tree(home).find("main")
+    if main is None:
+        return files
+    find_us = html.get("find-us.html")
+    other = structure.tree(find_us).find("main") if find_us else None
+    said = structure.text_of(find_us, other).casefold() if other is not None else ""
+    edits = []
+    for at, section in enumerate(structure.top_sections(main)):
+        nodes = list(section.walk())
+        values = [structure.text_of(home, dd).strip().casefold() for dl in nodes if "fact-row" in dl.classes for dd in dl.walk() if dd.tag == "dd"]
+        bare = not any(n.tag in ("img", "ul", "ol", "a", "form") for n in nodes)
+        if at and find_us and values and bare and all(v in said for v in values):
+            edits.append((section.start, section.end, ""))
+            continue
+        buttons = {n.attrs.get("href") for n in nodes if n.tag == "a" and "button" in n.classes}
+        for p in (n for n in nodes if n.tag == "p"):
+            links = [n for n in p.walk() if n.tag == "a" and n is not p]
+            if links and all("button" not in a.classes and a.attrs.get("href") in buttons for a in links) \
+                    and len(structure.text_of(home, p)) <= 140:
+                edits.append((p.start, p.end, ""))
+    if not edits:
+        return files
+    home = structure.splice(home, sorted(edits))
+    return [f.model_copy(update={"content": home}) if f.path == "index.html" else f for f in files]
+
+
+def no_repeat_visit(files: list[SiteFile]) -> list[SiteFile]:
+    """A later block of bare hours and address that the first screen shows already goes, with the links to it."""
+    out = []
+    for f in files:
+        if f.path == "index.html" and f.encoding == "utf8":
+            main = structure.tree(f.content).find("main")
+            sections = structure.top_sections(main) if main is not None else []
+            for s in sections[1:]:
+                nodes = list(s.walk())
+                values = [structure.text_of(f.content, n).strip().casefold() for n in nodes if n.tag == "dd"]
+                if not values or any(n.tag in ("img", "form") or n.tag == "ul" and "menu" in n.classes for n in nodes):
+                    continue
+                hero = structure.text_of(f.content, sections[0]).casefold()
+                if all(v in hero for v in values):
+                    html = structure.splice(f.content, [(s.start, s.end, "")])
+                    if anchor := s.attrs.get("id"):
+                        root = structure.tree(html)
+                        gone = [n.parent if n.parent is not None and n.parent.tag == "li" else n for n in root.walk()
+                                if n.tag == "a" and n.attrs.get("href") in (f"#{anchor}", f"index.html#{anchor}")]
+                        html = structure.splice(html, sorted((n.start, n.end, "") for n in gone))
+                    f = f.model_copy(update={"content": html})
+                    break
+        out.append(f)
+    return out
+
+
+_ROUTINE = r"(?:each|every) (?:single )?morning"
+
+
+def no_untold_times(files: list[SiteFile], said: str) -> list[SiteFile]:
+    """"Each morning" is a promise when the owner never spoke of mornings: the words go, the sentence stays."""
+    if re.search(r"morning|daily|every day", said, re.I):
+        return files
+
+    def clean(html: str) -> str:
+        html = re.sub(rf"\b(?=E){_ROUTINE.replace('(?:each|every)', '(?:Each|Every)')},? +(\w)", lambda m: m[1].upper(), html)  # opening a sentence
+        return re.sub(rf" +{_ROUTINE}\b", "", html)
+
+    return [f.model_copy(update={"content": clean(f.content)}) if f.encoding == "utf8" and f.path.endswith(".html") else f for f in files]
+
+
+def no_stub_sections(files: list[SiteFile]) -> list[SiteFile]:
+    """A section of nothing but a heading and one line says too little to stand alone: it goes. One with a number in
+    it may hold a fact and stays. A link to a section that goes leads to the one after it."""
+    out, moved = [], {}
+    for f in files:
+        if f.encoding == "utf8" and f.path.endswith(".html"):
+            main = structure.tree(f.content).find("main")
+            sections = structure.top_sections(main) if main is not None else []
+            edits = []
+            for s, after in zip(sections[1:], sections[2:] + [None]):
+                nodes = list(s.walk())
+                if {"hero", "section--statement", "photo-words"} & set(s.classes) or any(n.tag in ("img", "a", "ul", "ol", "dl", "form", "h1", "button", "table") for n in nodes):
+                    continue
+                if sum(n.tag == "h2" for n in nodes) != 1 or sum(n.tag == "p" for n in nodes) > 1 or re.search(r"\d", re.sub(r"<[^>]*>", " ", f.content[s.inner:s.close])):
+                    continue
+                if ident := s.attrs.get("id"):
+                    if after is None:
+                        continue
+                    if other := after.attrs.get("id"):
+                        moved[ident] = other
+                    else:
+                        edits.append((after.start, after.start + len("<section"), f'<section id="{ident}"'))
+                edits.append((s.start, s.end, ""))
+            if edits:
+                f = f.model_copy(update={"content": structure.splice(f.content, sorted(edits))})
+        out.append(f)
+    for old, new in moved.items():
+        out = [f.model_copy(update={"content": re.sub(rf'(href="[^"#]*)#{re.escape(old)}"', rf'\g<1>#{new}"', f.content)})
+               if f.encoding == "utf8" and f.path.endswith(".html") else f for f in out]
+    return out
+
+
+def only_planned(files: list[SiteFile], plan: MasterPlan) -> list[SiteFile]:
+    """A one-page plan publishes one page, whatever else was written, with no link left to it."""
+    if len(plan.pages) != 1:
+        return files
+    extra = [f.path for f in files if f.encoding == "utf8" and f.path.endswith(".html") and f.path != "index.html"]
+    files = [f for f in files if f.path not in extra]
+    for page in extra:
+        files = [f.model_copy(update={"content": structure.unlink_page(f.content, f.path, page)}) if f.encoding == "utf8" and f.path.endswith(".html") else f for f in files]
+    return files
+
+
 # ---- thin pages ---------------------------------------------------------------------------------------------
 
 def _html(files: list[SiteFile]) -> dict[str, str]:

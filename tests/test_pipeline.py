@@ -90,8 +90,6 @@ def test_cap_reached_publishes_best_attempt():
         (Review, review(False, [issue("a"), issue("b"), issue("c")])),
         (SiteFiles, site("attempt-2")),
         (Review, review(False, [issue("a")])),
-        (SiteFiles, site("attempt-3")),
-        (Review, review(False, [issue("a"), issue("b")])),
     ])
     agentack = FakeAgenTack()
 
@@ -136,7 +134,6 @@ def test_safety_gate_still_applies_when_cap_reached_without_any_review():
     bad["files"][0]["content"] = page("Sign in", '<form><input type="password"></form>')
     llm = FakeLLM([
         (MasterPlan, plan()),
-        (SiteFiles, bad),
         (SiteFiles, bad),
         (SiteFiles, bad),
         (Review, review(False, [issue("Collects passwords", "safety")])),

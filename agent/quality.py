@@ -568,6 +568,9 @@ _L = r"(?<![^\W\d_])"  # no letter before (a digit may touch: ۱۰سال)
 _E = r"(?!\w)"  # the word ends here
 _AR = _L + r"و?ب?(?:ال)?"  # Arabic writes "and", "with" and "the" onto the word
 _CLAIMS = {
+    "benefits": (  # checkable promises only: warm words ("fresher", "at their best") stay
+        r"\b(?:less|zero|no) waste\b", r"\beco[- ]friendly\b", r"\bsustainabl\w+", r"\borganic(?:ally)?\b",
+        r"\blocally[- ](?:grown|made)\b", r"\bsince (?:19|20)\d\d\b"),
     "years of experience": (
         r"\byears?(?:'|’)? (?:of )?experience|\bdecades of experience|\byears in (?:business|practice)\b",
         _L + r"سال(?: ?ها(?:ی)?)? ?(?:تجربه|سابقه)", r"تجربه چندین ساله", r"سنوات (?:من )?(?:الخبرة|خبرة)",

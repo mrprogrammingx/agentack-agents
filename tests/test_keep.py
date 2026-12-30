@@ -113,13 +113,13 @@ FRESH = files(HERO, PRICES, TEAM, HOURS.replace("Children welcome", "Children we
 
 
 def test_a_serious_new_fault_keeps_the_live_site():
-    last, shop = change("mention fresh towels", FRESH, live=OURS, draw=drawn([WIDE]), rounds=3)
+    last, shop = change("mention fresh towels", FRESH, live=OURS, draw=drawn([WIDE]), rounds=2)
     assert last.type == "refused" and "serious fault" in last.data["reason"] and not shop.writes
 
 
 @pytest.mark.parametrize("now,then", [([TASTE], []), ([WIDE], [WIDE.model_copy(update={"detail": WIDE.detail.replace("40", "12")})])])
 def test_taste_or_a_fault_the_live_page_has_too_does_not_block(now, then):
-    last, shop = change("mention fresh towels", FRESH, live=OURS, draw=drawn(now, then), rounds=3)
+    last, shop = change("mention fresh towels", FRESH, live=OURS, draw=drawn(now, then), rounds=2)
     assert last.type == "published" and shop.writes
 
 
@@ -131,7 +131,7 @@ def test_no_browser_does_not_block_a_change():
 
 def test_a_page_cut_off_part_way_keeps_the_live_site():
     cut = [FRESH[0].model_copy(update={"content": FRESH[0].content[:-60]}), *FRESH[1:]]
-    last, shop = change("mention fresh towels", cut, rounds=3)
+    last, shop = change("mention fresh towels", cut, rounds=2)
     assert last.type == "refused" and not shop.writes
 
 

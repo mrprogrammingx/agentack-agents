@@ -62,6 +62,18 @@ html .hero h1, html .hero h1.fit { margin-bottom: calc(.24em + .6rem) !important
 
 .split .big-words { font-size: clamp(1.8rem, 3.4vw, 3rem); max-width: 20ch; }
 
+span.nowrap { white-space: nowrap; }
+main ul.menu.goods.goods { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr)); gap: 1rem; columns: auto; padding: 0; border: 0; }
+@media (min-width: 60rem) { main ul.menu.goods.goods { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.5rem; } }
+ul.menu.goods > li { display: flex; flex-direction: column; margin: 0; padding: 0; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: .75rem; overflow: hidden; }
+ul.menu.goods img { width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 0; }
+ul.menu.goods .menu__line { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; padding: .75rem; }
+ul.menu.goods .menu__dots { display: none; }
+main ul.menu.goods.goods > li .menu__line span.menu__name { font: 600 1rem/1.3 var(--font-body, inherit); }
+main ul.menu.goods.goods > li .menu__line span.menu__price { font-size: 1rem; margin: 0; }
+main ul.menu.goods.goods.goods--plain { grid-template-columns: 1fr; gap: 0; margin-top: 1rem; }
+ul.menu.goods.goods--plain > li { border-width: 0 0 1px; border-radius: 0; }
+ul.menu.goods.goods--plain .menu__line { flex-direction: row; flex-wrap: wrap; align-items: baseline; justify-content: space-between; padding: .875rem 0; }
 /* The end of the page: one large panel, a footer read from the start side */
 html body main :is(.visit:has(.fact-row), .section:last-child > .container:has(> .fact-row)) {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); max-width: var(--max); margin-inline: auto; text-align: start;

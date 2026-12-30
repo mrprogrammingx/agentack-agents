@@ -292,6 +292,32 @@ def header_button(html: str, add: bool = True) -> str:
     return structure.splice(html, [(box.close, box.close, button)]) if button else html
 
 
+# ---- times and prices stay on one line ---------------------------------------------------------------------------------
+
+_TIME = r"\d{1,2}(?:[:.]\d{2})?(?: ?(?:am|pm|a\.m\.|p\.m\.))?"
+_MONEY = r"(?:[$€£]\s?\d[\d.,]*\d|[$€£]\s?\d|\d[\d.,]* ?(?:[€£֏₽]|(?:euros?|AMD|USD|EUR|դրամ|руб\.?)(?!\w)))"
+_WHOLE = re.compile(rf"(?<![\w.,:])(?:(?=\d{{1,2}}(?:[:.]\d{{2}}| ?[ap]\.?m)){_TIME} ?[–—-] ?{_TIME}|(?:(?:from|ab|від|от) )?{_MONEY})", re.I)
+_SKIP = ("head", "script", "style", "textarea", "svg", "title", "option")
+
+
+def unbroken(html: str) -> str:
+    """"7:00–18:00" and "from €70" never break in the middle: each in a span that keeps to one line."""
+    out, inside = [], []  # the open tags whose words stay as they are
+    for part in re.split(r"(<!--.*?-->|<[^>]*>)", html, flags=re.S):
+        if part.startswith("<"):
+            m = re.match(r"<(/?)([a-zA-Z0-9]+)", part)
+            if m:
+                name, kept = m[2].lower(), 'class="nowrap"' in part
+                if not m[1] and not part.endswith("/>") and (name in _SKIP or kept or name == "span" and "span" in inside):
+                    inside.append(name)
+                elif m[1] and inside and inside[-1] == name:
+                    inside.pop()
+        elif not inside:
+            part = _WHOLE.sub(lambda m: f'<span class="nowrap">{m[0]}</span>', part)
+        out.append(part)
+    return "".join(out)
+
+
 # ---- a large photo with big words on it --------------------------------------------------------------------------------
 
 _LAID_OUT = re.compile(r"split|menu-show|photo-pair|gallery|grid|card|tiles|products|rows|menu\b|feature|photo-words|hero")
