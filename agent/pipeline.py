@@ -349,7 +349,7 @@ def _run(
     # What the person wrote, answers included: the facts a new site may state (numbers, addresses).
     given = "\n".join([request, *(a["answer"] for a in _answers(answers) if a.get("own"))])
     food, food_built, food_reader, begun = None, None, None, False
-    if food_design and not follow_up and food_build.wanted(plan, said):
+    if food_design and not follow_up and food_build.wanted(plan):
         yield Event("building")
         begun = True
         food_reader = invented.Checker(llms.builder, models.builder, f"{history}\n{given}".strip(), plan.site_name, {},

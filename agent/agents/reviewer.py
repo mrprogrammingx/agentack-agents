@@ -54,7 +54,7 @@ def review(
     kind = "a change to an existing site" if follow_up else "a new site"
     parts = [
         f"## User request ({kind})\n{request}",
-        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts'})}",
+        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts', 'main_business'})}",
         today_line(),
         f"## Site files\n{format_files(files)}",
         "## What the Builder says it made up\n"

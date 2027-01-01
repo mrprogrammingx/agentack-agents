@@ -89,7 +89,7 @@ def build(
     repair = bool(issues) and previous is not None
     parts = [
         f"## User request\n{request}",
-        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts'})}",
+        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts', 'main_business'})}",
         today_line(),
     ]
     if limits is not None:

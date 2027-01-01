@@ -24,7 +24,8 @@ from tests.fakes import FakeAgenTack, FakeLLM, issue, plan, review, site
 MODELS = Models(planner="m-plan", builder="m-build", reviewer="m-review")
 SAID = ("A website for Mill Lane Bakery, a neighbourhood bakery. Sourdough loaf $6, rye bread $5.50, baguette $2.50, butter croissant $3, "
         "cinnamon roll $4. Open Monday to Friday 7:00-18:00. 14 Mill Lane, Bristol. Phone +44 117 496 0182. Dogs are welcome.")
-PLAN = {**plan(), "site_name": "Mill Lane Bakery", "summary": "A neighbourhood bakery in Bristol.", "style": "local", "sells_items": True, "owner_facts": []}
+PLAN = {**plan(), "site_name": "Mill Lane Bakery", "summary": "A neighbourhood bakery in Bristol.", "style": "local", "sells_items": True, "owner_facts": [],
+        "main_business": "food_place"}
 
 
 def draft(**changes) -> dict:
@@ -82,26 +83,116 @@ def test_the_setting_turns_it_off_and_is_on_by_default(monkeypatch):
     assert Settings(_env_file=None).agent_food_design is False
 
 
-def wanted(said, summary="", style="local", language="en", name="X"):
-    return food_build.wanted(MasterPlan.model_validate({**plan(), "site_name": name, "summary": summary or said, "style": style, "language": language}), said)
+# What the Planner answers about each is scripted here: these tests prove what code does with the answer, not the answer.
+OTHERS = {
+    "en": ["A website for my guest house in Dilijan with 8 rooms and a small restaurant", "Website for my hotel, 20 rooms, restaurant and spa",
+           "Website for my B&B, near many cafes and restaurants", "Apartment for rent, 5 minutes from the beach and restaurants",
+           "Website for our winery, wine tasting and a restaurant for groups", "I am an interior designer, I designed a restaurant and two cafes",
+           "Portfolio of a chef who worked in a restaurant in Paris", "Food tours in Rome, we visit a bakery and a trattoria", "A museum with a cafe"],
+    "hy": ["Կայք Դիլիջանի իմ հյուրատան համար՝ 8 սենյակ և փոքր ռեստորան", "Կայք իմ հյուրանոցի համար՝ 20 սենյակ, ռեստորան և սպա",
+           "Կայք իմ մինի հյուրանոցի համար, մոտակայքում շատ սրճարաններ և ռեստորաններ կան", "Վարձով բնակարան, լողափից և ռեստորաններից 5 րոպե հեռու",
+           "Կայք մեր գինեգործարանի համար՝ գինու համտես և ռեստորան խմբերի համար", "Ես ինտերիերի դիզայներ եմ, նախագծել եմ մեկ ռեստորան և երկու սրճարան",
+           "Խոհարարի պորտֆոլիո, ով աշխատել է Փարիզի ռեստորանում", "Գաստրոտուրեր Հռոմում, այցելում ենք հացատուն և տրատորիա", "Թանգարան՝ սրճարանով"],
+    "ru": ["Сайт для моего гостевого дома в Дилижане: 8 номеров и небольшой ресторан", "Сайт для моего отеля: 20 номеров, ресторан и спа",
+           "Сайт для моего мини-отеля, рядом много кафе и ресторанов", "Квартира в аренду, 5 минут до пляжа и ресторанов",
+           "Сайт для нашей винодельни: дегустации и ресторан для групп", "Я дизайнер интерьеров, оформила ресторан и два кафе",
+           "Портфолио повара, который работал в ресторане в Париже", "Гастрономические туры по Риму, заходим в пекарню и тратторию", "Музей с кафе"],
+    "fa": ["سایت برای مهمان‌خانه‌ی من در دیلیجان با ۸ اتاق و یک رستوران کوچک", "سایت برای هتل من، ۲۰ اتاق، رستوران و اسپا",
+           "سایت برای اقامتگاه من، نزدیک کافه‌ها و رستوران‌های زیاد", "آپارتمان اجاره‌ای، ۵ دقیقه تا ساحل و رستوران‌ها",
+           "سایت برای شراب‌سازی ما، مزه کردن شراب و یک رستوران برای گروه‌ها", "من طراح داخلی هستم، یک رستوران و دو کافه طراحی کرده‌ام",
+           "نمونه‌کارهای آشپزی که در رستورانی در پاریس کار کرده", "تور غذا در رم، به یک نانوایی و یک تراتوریا می‌رویم", "موزه‌ای با یک کافه"],
+    "de": ["Eine Website für mein Gästehaus in Dilijan mit 8 Zimmern und einem kleinen Restaurant", "Website für mein Hotel, 20 Zimmer, Restaurant und Spa",
+           "Website für meine Pension, in der Nähe vieler Cafés und Restaurants", "Ferienwohnung zu vermieten, 5 Minuten zum Strand und zu Restaurants",
+           "Website für unser Weingut, Weinprobe und ein Restaurant für Gruppen", "Ich bin Innenarchitektin und habe ein Restaurant und zwei Cafés gestaltet",
+           "Portfolio eines Kochs, der in einem Restaurant in Paris gearbeitet hat", "Food-Touren in Rom, wir besuchen eine Bäckerei und eine Trattoria", "Ein Museum mit Café"]}
+FOOD_PLACES = {
+    "en": ["A website for my small café in Dubai", "Website for my restaurant near the Grand Hotel", "Bakery next to the museum",
+           "Our café has a small gallery with paintings", "Restaurant with live music, we also cater weddings"],
+    "hy": ["Կայք Դուբայի իմ փոքր սրճարանի համար", "Կայք Գրանդ հյուրանոցի մոտ գտնվող իմ ռեստորանի համար", "Հացատուն թանգարանի կողքին",
+           "Մեր սրճարանն ունի փոքր պատկերասրահ՝ նկարներով", "Ռեստորան կենդանի երաժշտությամբ, սպասարկում ենք նաև հարսանիքներ"],
+    "ru": ["Сайт для моего маленького кафе в Дубае", "Сайт для моего ресторана рядом с Гранд Отелем", "Пекарня рядом с музеем",
+           "В нашем кафе есть маленькая галерея с картинами", "Ресторан с живой музыкой, также обслуживаем свадьбы"],
+    "fa": ["سایت برای کافه‌ی کوچک من در دبی", "سایت برای رستوران من نزدیک گرند هتل", "نانوایی کنار موزه",
+           "کافه‌ی ما یک گالری کوچک نقاشی دارد", "رستوران با موسیقی زنده، برای عروسی هم غذا می‌دهیم"],
+    "de": ["Eine Website für mein kleines Café in Dubai", "Website für mein Restaurant in der Nähe des Grand Hotels", "Bäckerei neben dem Museum",
+           "Unser Café hat eine kleine Galerie mit Gemälden", "Restaurant mit Live-Musik, wir beliefern auch Hochzeiten"]}
 
 
-@pytest.mark.parametrize("said, language", [
-    ("A website for my café", "en"), ("a small bakery in Leeds", "en"), ("our wine bar", "en"), ("Сайт для кофейни", "ru"), ("сайт для ресторана", "ru"),
-    ("Կայք ռեստորանի համար", "hy"), ("سایت برای نانوایی ما", "fa"), ("Website für unsere Bäckerei", "de"), ("une boulangerie à Lyon", "fr")])
-def test_food_places_in_many_languages(said, language):
-    assert wanted(said, language=language)
+class Stop(BaseException):
+    """The road is chosen: the rest of the build is not this test's matter."""
 
 
-@pytest.mark.parametrize("said", [
-    "A barber shop in Leeds", "A yoga studio", "We sell handmade candles", "A plumber, blocked drains", "Accounting software for restaurants",
-    "We design interiors for cafés", "A food blog about bakeries", "Restaurant furniture supplier", "Сайт: мебель для ресторанов", "A cooking school"])
-def test_other_businesses_are_built_as_before(said):
-    assert not wanted(said)
+def stop():
+    raise Stop
+
+
+def road(said, answer=None, language="en", **changes) -> list[str]:
+    """The model calls up to the one that shows which way the site is built. `answer`: the Planner's main_business; None: no such field."""
+    p = {**plan(), "site_name": "Nur", "summary": said, "style": "local", "language": language, "request_language": language, "owner_facts": [], **changes}
+    llm = FakeLLM([(MasterPlan, p if answer is None else {**p, "main_business": answer}), (object, stop)])
+    with pytest.raises(Stop):
+        list(run_pipeline(said, llm=llm, agentack=FakeAgenTack().client(), models=MODELS, food_design=True))
+    return llm.schemas
+
+
+NEW, OLD = ["MasterPlan", "FoodDraft"], ["MasterPlan", "SiteFiles"]
+
+
+def each(places):
+    return [pytest.param(said, language, id=f"{language}-{n}") for language, all_of in places.items() for n, said in enumerate(all_of, 1)]
+
+
+@pytest.mark.parametrize("said, language", each(OTHERS))
+def test_a_business_that_only_names_food_places_is_built_as_before(said, language):
+    assert road(said, "something_else", language) == OLD  # and no further call was needed to decide
+    assert road(said, None, language) == OLD
+
+
+@pytest.mark.parametrize("said, language", each(FOOD_PLACES))
+def test_a_food_place_gets_the_design_whatever_else_it_names(said, language):
+    assert road(said, "food_place", language) == NEW
+    assert road(said, None, language) == OLD  # the words alone never decide
+
+
+@pytest.mark.parametrize("answer", ["", " ", "unclear", "food", "restaurant", "not a food_place", "food_place or something_else", "hotel, food_place", "something_else", 1, True, ["food_place"], {"kind": "food_place"}])
+def test_a_missing_or_unclear_answer_is_built_as_before_and_never_costs_the_plan(answer):
+    assert road("A website for my small café in Dubai", answer) == OLD
+
+
+def test_null_is_an_unclear_answer_too():
+    assert MasterPlan.model_validate({**plan(), "main_business": None}).main_business == ""
+
+
+@pytest.mark.parametrize("answer", ["food_place", "Food place", "food-place", " FOOD_PLACE. ", "`food_place`"])
+def test_the_same_answer_written_another_way_counts(answer):
+    assert road("A website for my small café in Dubai", answer) == NEW
 
 
 def test_an_event_or_a_language_without_labels_is_built_as_before():
-    assert not wanted("A wine night at our restaurant", style="event") and not wanted("A café", language="ja")
+    assert road("A wine night at our restaurant", "food_place", style="event") == OLD
+    assert road("カフェのサイト", "food_place", "ja") == OLD
+
+
+@pytest.mark.parametrize("before, after, used", [("food_place", "food_place", True), ("", "food_place", True), ("food_place", "something_else", False), ("food_place", "", False)])
+def test_after_the_questions_the_answer_of_the_last_plan_counts(before, after, used):
+    """A first plan may have been saved by the version before this field."""
+    said = "A website for my small café in Dubai"
+    first = MasterPlan.model_validate({**PLAN, "summary": said, "main_business": before})
+    llm = FakeLLM([(MasterPlan, {**PLAN, "summary": said, "main_business": after}), (object, stop)])
+    with pytest.raises(Stop):
+        list(run_pipeline(said, llm=llm, agentack=FakeAgenTack().client(), models=MODELS, food_design=True, draft_plan=first,
+                          answers=[{"id": "name", "question": "What is it called?", "answer": "Nur", "own": True}]))
+    assert llm.schemas == (NEW if used else OLD)
+
+
+def test_the_planner_is_asked_what_the_business_mainly_is_and_the_other_agents_are_not_told():
+    from agent.agents import planner
+    from agent.schemas import PlanWithQuestions
+    assert "- `main_business`:" in planner.PROMPT and all("main_business" in s.model_json_schema()["properties"] for s in (MasterPlan, PlanWithQuestions))
+    p = {**PLAN, "main_business": "something_else"}
+    events, llm, _ = run([(MasterPlan, p), OLD_WAY, (Review, review())])
+    assert not is_food(published(events)) and llm.schemas == ["MasterPlan", "SiteFiles", "Review"]
+    assert not any("main_business" in c.prompt for c in llm.calls)
 
 
 def test_another_business_makes_no_call_for_content():

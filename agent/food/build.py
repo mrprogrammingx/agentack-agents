@@ -15,27 +15,14 @@ from agent.llm import LimitReached, LLMError
 from agent.schemas import Issue, MasterPlan, OwnerFact, PagePlan, SiteFile, SiteFiles
 
 log = logging.getLogger(__name__)
-_PLACE = re.compile(
-    r"\b(?:baker(?:y|ies)|bakehouse|patisserie|pâtisserie|pastry shop|cake shop|caf[eé]s?|caf[eé]teria|coffee ?(?:shop|house|bar|roasters?)|espresso bar|tea ?(?:house|room|shop)|"
-    r"restaurants?|bistro|brasserie|gastropub|pizzeria|pizza place|trattoria|osteria|taverna|tavern|steak ?house|grill ?(?:house|room|bar)|wine bar|cocktail bar|tapas bar|sushi bar|juice bar|salad bar|snack bar|"
-    r"diner|eatery|brunch (?:place|spot|caf[eé])|canteen|food truck|creperie|crêperie|gelateria|ice cream (?:shop|parlou?r)|sandwich shop|deli|delicatessen|noodle bar|ramen (?:bar|shop)|burger (?:bar|place|joint)|kebab shop|"
-    r"bäckerei|konditorei|gasthaus|gaststätte|boulangerie|panader[ií]a|pasteler[ií]a|cafeter[ií]a|restaurantes?|ristorante|panificio|pasticceria|padaria|pastelaria|restoran|lokanta|fırın|pastane|kafe)\b|"
-    r"\b(?:пекарн|булочн|кондитерск|кафе\b|кофейн|ресторан|пиццери|столов(?:ая|ой|ую)\b|чайхан|бистро\b|стейк-?хаус|гриль-?бар|винный бар|їдальн|кав['’]ярн)|"
-    r"հացատ|հացի փուռ|փուռ|հրուշակեղեն|սրճարան|ռեստորան|ճաշարան|պանդոկ|պիցցերիա|գինու բար|գինետուն|"
-    r"نانوایی|قنادی|شیرینی‌?\s?فروشی|رستوران|کافه|کافی‌?\s?شاپ|چایخانه|سفره‌?\s?خانه|پیتزا فروشی|مخبز|مطعم|مقهى|كافيه|حلواني", re.I)
-# The word is there, but the business is another one: it serves food places, writes about them or teaches.
-_NOT_ONE = re.compile(
-    r"\b(?:for|to) (?:\w+ ){0,2}(?:restaurants|caf[eé]s|bakeries|bars|hotels)\b|\b(?:software|app|agency|consult\w*|supplier|wholesale|equipment|furniture|supplies|blog|magazine|directory|"
-    r"marketing|interior design|recruit\w*|cooking (?:school|class\w*)|cat[- ]sitting|internet caf[eé])\b|"
-    r"\bfür (?:\w+ )?(?:restaurants|cafés|bäckereien)\b|\bpara (?:restaurantes|cafeterías|panaderías)\b|\bpour (?:les )?(?:restaurants|cafés|boulangeries)\b|"
-    r"\bдля (?:\w+ )?(?:ресторанов|кофеен|пекарен)\b|ռեստորանների համար|رستوران‌?\s?های|للمطاعم", re.I)
 
 
-def wanted(plan: MasterPlan, said: str) -> bool:
-    """A café, a bakery, a restaurant or the like, in a language whose labels code can write."""
-    about = f"{plan.site_name}. {plan.summary}"
-    return (plan.style in ("local", "shop", styles.DEFAULT) and supports(plan.language) and bool(_PLACE.search(said) or _PLACE.search(about))
-            and not _NOT_ONE.search(said))
+def wanted(plan: MasterPlan) -> bool:
+    """The Planner, which reads the whole request, says the business itself is a food place (a guest house with a restaurant
+    is not); in a language whose labels code can write. No clear answer: built today's way. No word of the request decides."""
+    food_place = re.sub(r"[\s_-]+", " ", plan.main_business).strip(" .`\"'").lower() == "food place"
+    log.info("food.main_business food_place=%s answered=%s", food_place, bool(plan.main_business.strip()))
+    return food_place and plan.style in ("local", "shop", styles.DEFAULT) and supports(plan.language)
 
 
 def is_food_site(files: list[SiteFile]) -> bool:
