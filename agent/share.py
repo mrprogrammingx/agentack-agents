@@ -41,7 +41,7 @@ _LOCALES = {
     "fr": "fr_FR", "de": "de_DE", "pt": "pt_PT", "it": "it_IT", "tr": "tr_TR",
 }
 _OURS = re.compile(r"""\s*<(?:meta|link)\b[^>]*\bdata-auto\s*=\s*["']?(?:share|icon)["']?[^>]*>""", re.I)
-_LOGO = re.compile(r"logo", re.I)
+_LOGO = re.compile(r"logo|\bbrand__mark\b", re.I)
 _ACCENT = re.compile(r"--accent\s*:\s*(#[0-9a-fA-F]{3,8}|rgb\(\s*\d+\s*[, ]\s*\d+\s*[, ]\s*\d+\s*\))", re.I)
 
 

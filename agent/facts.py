@@ -220,7 +220,7 @@ def _bare(text: str) -> str:
 def _own(said: str) -> list[OwnerFact]:
     """The prices, hours, dates and contacts in the person's words, found in code."""
     out = []
-    for sentence in re.split(r"(?<=[.!?;])\s+|\n", said):
+    for sentence in re.split(r"(?<=[.!?;։؟؛])\s+|\n", said):
         for m in quality._EMAIL.finditer(sentence):
             out.append(OwnerFact(kind="contact", said=m[0], label="Email", value=m[0]))
         for m in quality._PHONE.finditer(sentence):

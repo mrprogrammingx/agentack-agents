@@ -9,7 +9,7 @@ from agent.schemas import MasterPlan
 
 _DARK_ASKED = re.compile(
     r"\b(?:dark(?!\s+(?:chocolate|roast|rum|beer))|black (?:background|page|site|theme|and)|moody|noir|neon|gothic|(?:night)?club|cocktails?|bar|"
-    r"cinema|film night|halloween|concert|dj|techno|midnight|stargazing)\b|մութ|սև|بار|داكن|أسود|تیره|تاریک|مشکی|темн\w+|тёмн\w+|чёрн\w+|черн\w+", re.I)
+    r"cinema|film night|halloween|concert|dj|techno|midnight|stargazing)\b|մութ|սև|(?<![\w\u200c])بار(?![\w\u200c])|داكن|أسود|تیره|تاریک|مشکی|темн\w+|тёмн\w+|чёрн\w+|черн\w+", re.I)
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b")
 _BAND = re.compile(r"\b(?:dark|footer|hero|band|accent|button|on[- ]|text|ink|muted|border|line)", re.I)
 _PAGE = re.compile(r"\b(?:background|page|base|bg)\b", re.I)

@@ -78,16 +78,18 @@ def build(
     restyle: bool = False,
     changes_only: bool = False,
     previous: SiteFiles | None = None,
+    design: str = "",
 ) -> SiteFiles:
     """With `changes_only` and a current site, the model is asked for its changes, which are applied here;
     if they don't fit, it is asked once for the whole site as usual. A restyle is always written whole.
     `previous`: in a fix round with `changes_only`, the answer being repaired. Only the issues are then to change,
     its summary, suggestions and made-up list stay unless it corrects them (`_retold`), and base.css (ours, never the
-    Builder's to change) is sent only if an issue names it."""
+    Builder's to change) is sent only if an issue names it. `design`: a note on a site whose design is not the usual one
+    (agent/food/build.CHANGE_NOTE)."""
     repair = bool(issues) and previous is not None
     parts = [
         f"## User request\n{request}",
-        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts'})}",
+        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts', 'main_business'})}",
         today_line(),
     ]
     if limits is not None:
@@ -97,6 +99,8 @@ def build(
     parts.append(person_part(plan))
     if not base_css:
         parts.append(NO_BASE_CSS)
+    if design:
+        parts.append(design)
     if images:
         parts.append("## The person's images\n" + "\n".join(note.line() for note in images))
     where = len(parts)
@@ -128,7 +132,7 @@ def build(
     if changes_only and current_files and not restyle:
         wanted = "Fix every issue above." if issues else "Apply the user's request to the current site."
         whole = parts[where]
-        if repair and base_css and not any("base.css" in i.detail for i in issues):
+        if (repair or design) and base_css and not any("base.css" in i.detail for i in issues or []):
             parts[where] = "## Current files\n" + format_files([f for f in current_files if f.path != "base.css"]) + (
                 "\n\n=== base.css (the system's own, linked on every page; not shown, never to change) ===")
         try:

@@ -47,13 +47,14 @@ def review(
     doubts: list[str] | None = None,
     limits: Limits | None = None,
     asked: list[Issue] | None = None,
+    design: str = "",
 ) -> Review:
     """`asked`: after a fix round, what the Builder was told to fix. This look is then about those issues and what the
     fix broke: a fresh opinion at every look sent each live build round twice."""
     kind = "a change to an existing site" if follow_up else "a new site"
     parts = [
         f"## User request ({kind})\n{request}",
-        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts'})}",
+        f"## Master plan\n{plan.model_dump_json(indent=2, exclude={'refusal', 'request_language', 'interface_texts', 'main_business'})}",
         today_line(),
         f"## Site files\n{format_files(files)}",
         "## What the Builder says it made up\n"
@@ -63,7 +64,9 @@ def review(
         parts.append("## Account limits\nNever ask for something these forbid; the site is right to do without it.\n" + limits.describe())
     if images:
         parts.append("## The person's images\n" + "\n".join(note.line() for note in images))
-    if note := styles.REVIEWER_NOTES.get(plan.style):
+    if design:
+        parts.append(f"## Design\n{design}")
+    elif note := styles.REVIEWER_NOTES.get(plan.style):
         changed = " The person asked for this new look, so a changed layout and styling is right." if restyle else ""
         parts.append(f"## Design style: {plan.style}\n{note}{changed}")
     if doubts:

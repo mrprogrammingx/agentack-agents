@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class PagePlan(BaseModel):
@@ -59,6 +59,7 @@ class MasterPlan(BaseModel):
         description="The design style: clinic, shop, local, event or portfolio (see \"Design styles\")",
     )
     summary: str = ""
+    main_business: str = Field(default="", description="What the person's own business mainly is: food_place or something_else (see \"main_business\")")
     headline: str = Field(default="", description="The first screen's headline, 3 to 9 words, about this business or event (see \"headline\")")
     first_screen: str = Field(default="", description="How the page opens: photo, beside, bold, wide or words (see \"first_screen\")")
     audience: str = ""
@@ -106,6 +107,12 @@ class MasterPlan(BaseModel):
         default_factory=InterfaceTexts,
         description="The sentences under \"The person's language\", translated into request_language",
     )
+
+    @field_validator("main_business", mode="before")
+    @classmethod
+    def _unclear_is_empty(cls, value):
+        """An answer that is no text is no answer: it never costs the plan."""
+        return value if isinstance(value, str) else ""
 
 
 class Option(BaseModel):

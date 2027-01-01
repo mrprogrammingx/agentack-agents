@@ -848,8 +848,11 @@ _MEASURE = """
   for (const svg of document.querySelectorAll('svg')) {
     if (svg.parentElement && svg.parentElement.closest('svg')) continue;
     if (!shown(svg)) continue;
-    const r = svg.getBoundingClientRect();
+    let r = svg.getBoundingClientRect();
     if (!r.width || !r.height) continue;
+    const poster = svg.closest('.hero--type .hero__art') && svg.closest('.hero');  // the food design's drawing: cut off on purpose, so what shows counts
+    if (poster) { const h = poster.getBoundingClientRect();
+      r = { width: Math.max(0, Math.min(r.right, h.right, W) - Math.max(r.left, h.left, 0)), height: Math.max(0, Math.min(r.bottom, h.bottom) - Math.max(r.top, h.top)) }; }
     const sized = svg.hasAttribute('width') || svg.hasAttribute('height');
     if (!sized && (r.width > limits.icon || r.height > limits.icon)) {
       out.icons.push({ where: label(svg), w: Math.round(r.width), h: Math.round(r.height) });
@@ -913,7 +916,7 @@ _MEASURE = """
     const F = H - barPx;
     const btn = [...hero0.querySelectorAll('.button')].find((b) => shown(b) && b.getBoundingClientRect().height > 0);
     if (btn && bottomOf(btn) > F) out.fold.push({ what: 'the main button', where: label(btn), px: Math.round(bottomOf(btn) - F), bar: barPx });
-    const pic = [...hero0.querySelectorAll('img, picture, video')].find((m) => {
+    const pic = [...hero0.querySelectorAll('img, picture, video, .hero__art')].find((m) => {
       const r = m.getBoundingClientRect(); return shown(m) && r.width >= 64 && r.height >= 64; });
     if (pic) {
       if (topOf(pic) > F - limits.fold) out.fold.push({ what: 'the picture', where: label(pic), px: Math.round(topOf(pic) - (F - limits.fold)), bar: barPx });
@@ -1473,7 +1476,7 @@ _MEASURE = """
   const probe = document.createElement('span');
   for (const el of document.querySelectorAll('h1, h2, h3, h4, .brand, .button, .lead, .menu__name, .footer-big, .footer-big a')) {
     if (out.words.length >= 6) break;
-    if (!shown(el) || hiddenText(el)) continue;
+    if (!shown(el) || hiddenText(el) || el.hasAttribute('data-hyphens')) continue;  // one very long word, broken at a syllable on purpose
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     let found = false;
     for (let n = walker.nextNode(); n && !found; n = walker.nextNode()) {
