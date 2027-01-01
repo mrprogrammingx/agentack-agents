@@ -94,7 +94,7 @@ def test_a_skipped_contact_is_said_in_the_summary_with_a_ready_message():
     events, llm = run(PARTY, (MasterPlan, plan(site_name="Christmas party")), (SiteFiles, site()), (Review, review()))
     assert "Missing: any contact" in next(c.prompt for c in llm.calls if c.schema == "SiteFiles")
     summary = next(e.data for e in events if e.type == "summary")
-    assert "no way to contact you" in summary["text"] and len(summary["text"]) <= 400
+    assert "Visitors can't reach you through the site yet" in summary["text"] and len(summary["text"]) <= 400
     assert summary["suggestions"][0] == {"label": "Add a contact", "message": "Please add this contact to the site: "}
 
 

@@ -36,7 +36,7 @@ Go through the visible words of every page, sentence by sentence, against the re
 
 ## How to decide
 - `base.css`, `robots.txt`, `favicon.svg` and the uploaded or stock image files are added by the system and are always there: never report one as missing, unlinked or unused CSS, and never ask to edit it.
-- Lines that start with "Example:" (in the site's language), "Example prices" and "Example menu" are samples the system adds on purpose until the owner sends the real detail: never report them, and never as `placeholder` or `made_up`.
+- Lines that start with "Example:" (in the site's language), "Example prices" and "Example menu" on a site that is being changed are old samples that wait for the real detail: leave them. On a new site report one as `placeholder`.
 - Never ask for a placeholder, for icons in a list that has none, or for more photos than the site has: a plain list or a section without a photo is right.
 - An issue without `words` and `instead` costs a new round of work on the site. Report only real problems that a visitor would notice or that break the rules above. Do not fail a site for matters of taste.
 - `pass` is true when there are no issues. If you report any issue, `pass` is false.

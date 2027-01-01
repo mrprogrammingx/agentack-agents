@@ -691,6 +691,35 @@ _CLAIMS = {
     "special diets": (r"\b(?:vegan|vegetarian|halal|kosher)\b", _L + r"(?:веган|вегетариан|халял|кошер)\w*", _L + r"(?:վեգան|բուսակեր|հալալ)\w*", r"نباتی|وگان|گیاهخوار"),
     "a jetty": (r"\b(?:jett(?:y|ies)|piers?|pontoons?|boat ?houses?|docks?)\b", _L + r"(?:причал|пирс|пристан)\w*", _L + r"(?:նավամատույց|կառանամատույց)\w*", r"اسکله|رصيف"),
     "a spa or pool": (r"\b(?:sauna|jacuzzi|hot tub|swimming pool|spa)\b", _L + r"(?:саун|джакузи|бассейн)\w*", _L + r"(?:սաունա|լողավազան|ջակուզի)\w*", r"سونا|ساونا|جکوزی|جاکوزی|استخر|مسبح"),
+    # How it is there, who may come and what lies around: a live guest house promised "a quiet place", "One table at a time",
+    # a restaurant for "guests and visitors alike" and "the surrounding monasteries". Its owner had said rooms, restaurant, town.
+    "how quiet or private it is": (
+        r"\b(?:quiet(?:er|est|ly)?|tranquil(?:lity)?|peaceful(?:ly)?|serene|unhurried|secluded)\b|\bcalm (?:\w+ )?(?:place|spot|corner|room|rooms|setting|atmosphere|surroundings|space)\b",
+        r"\bone (?:table|guest|client|customer|patient|person|party|family|group|couple) at a time\b",
+        _L + r"(?:тих(?:ий|ая|ое|ие|ого|ом|ой)|уединенн\w+|уединённ\w+)" + _E + "|" + _L + r"спокойн\w+ (?:мест|атмосфер|обстановк|угол)\w*",
+        _L + r"(?:խաղաղ|անդորր)\w*|" + _L + r"հանգիստ (?:վայր|անկյուն|միջավայր|մթնոլորտ|սենյակ)\w*",
+        _AR + r"هادئ(?:ة|ه)?" + _E, _L + r"(?:دنج|ساکت|بی ?سر ?و ?صدا)" + _E + "|(?:فضا|محیط|جا|مکان|اتاق)(?:ی|یی|های)? ?آرام"),
+    "who may come": (
+        r"\b(?:guests|locals|residents|travell?ers|visitors)(?: \w+)? and (?:\w+ )?(?:guests|locals|residents|travell?ers|visitors|passers-by|non-?guests)\b|\b(?:guests|locals|visitors|travell?ers) alike\b",
+        r"\bopen to (?:everyone|everybody|all|anyone|the public|visitors|guests|non-?(?:guests|residents)|outside guests)\b|\bnon-?(?:guests|residents)\b|\bvisitors who (?:come|drop|stop)\b|\bwhether (?:or not )?you(?:'|’)?(?: are|re) staying\b",
+        _L + r"не только (?:для )?(?:гостей|постояльцев)", _L + r"открыт\w* для всех"),
+    "what lies around": (
+        r"\b(?:surrounding|nearby|neighbou?ring) (?:\w+ )?(?:monaster(?:y|ies)|trails?|forests?|woods|hills?|mountains?|villages?|beach(?:es)?|parks?|lakes?|attractions?|sights?|caf[eé]s?|restaurants?|shops?|"
+        r"museums?|church(?:es)?|vineyards?|countryside|nature|streets?)\b|\bmonaster(?:y|ies)\b|\b(?:hiking|walking|forest|mountain) trails?\b",
+        r"\b(?:within|in) (?:easy )?walking distance\b|\b(?:steps|a stone(?:'|’)s throw) (?:away )?from\b|\b(?:short|quick|easy|\d+[- ]minutes?(?:'|’)?) (?:walk|drive|stroll|ride) (?:from|to|away)\b|\b(?:in|from|at) the (?:very )?(?:heart|centre|center) of\b",
+        r"\bneighbou?rhood\b", _L + r"монастыр\w*", _L + r"в (?:самом )?(?:сердце|центре) \w+|в шаговой доступности", _L + r"(?:վանք|վանական)\w*|(?:սրտում|կենտրոնում)" + _E, r"في قلب|على بعد خطوات|در قلب|در مرکز"),
+    # "Eight rooms in the Armenian hills, with dinner downstairs": its owner had said eight rooms and a small restaurant.
+    "where things are in the house": (
+        r"\b(?:down|up)stairs\b|\bunder (?:one|the same) roof\b|\b(?:on|from) the (?:ground|first|second|top|upper|lower) floor\b|\b(?:ground|top)-floor\b",
+        _L + r"(?:внизу|наверху|этажом (?:выше|ниже))" + _E + "|под одной крышей|на (?:первом|втором|верхнем) этаже", _L + r"(?:ներքևում|վերևում|առաջին հարկում|երկրորդ հարկում|մեկ հարկի տակ)" + _E,
+        r"طبقه ?(?:ی)? ?(?:پایین|بالا|همکف|اول|دوم)|زیر یک سقف", r"الطابق (?:السفلي|العلوي|الأرضي|الأول|الثاني)|تحت سقف واحد"),
+    "what it offers": (
+        r"\b(?:something|anything|flowers?|gifts?|an? \w+|the right \w+)(?: (?:&|and) \w+)? for (?:every|any|each) (?:\w+ )?(?:occasion|mood|room|taste|budget|need|season|home|one|moment)\b|\bsomething for everyone\b|\bfor every (?:occasion|mood|taste|budget)\b",
+        r"\bfrom [\w'’ -]{3,40} to [\w'’ -]{3,40}, [\w'’ -]{3,40} (?:to|and) \w+", r"\byear[- ]round\b",
+        _L + r"на любой (?:вкус|случай|бюджет)", _L + r"(?:ցանկացած|ամեն) (?:առիթի|ճաշակի)\w*", r"برای هر (?:مناسبت|سلیقه|بودجه)", r"لكل (?:مناسبة|ذوق|ميزانية)"),
+    "which meals it serves": (
+        r"\b(?:breakfasts?|lunch(?:es)?|dinners?|brunch(?:es)?|suppers?)\b", _L + r"(?:завтрак|обед|ужин|бранч)\w*", _L + r"(?:նախաճաշ|ընթրիք|ճաշ)(?:ը|ի|եր|ով|ին)?" + _E,
+        _L + r"(?:صبحانه|ناهار|نهار|شام)" + _E, _AR + r"(?:فطور|إفطار|غداء|عشاء)" + _E),
     "its history": (
         r"\bfamily[- ](?:run|owned)\b|\bfor generations\b|\bsince (?:19|20)\d\d\b|\bestablished in\b|\bour regulars have\b",
         _L + r"семейн\w+ (?:бизнес|дел|кафе|салон)\w*", _L + r"ընտանեկան (?:բիզնես|գործ)\w*"),
@@ -754,7 +783,8 @@ def page_text(html: str) -> str:
 
 _BLOCK_TAG = re.compile(r"</?(?!(?:a|b|i|em|strong|span|small|mark|time|bdi|u|sup|sub|abbr)\b)[a-z][^>]*>|<br\b[^>]*>", re.I)
 # Kinds whose words are ordinary ones: "by the lake" above "Rooms" is no lake room.
-_IN_ONE_PIECE = {"something free", "wi-fi", "parking", "air conditioning", "private bathrooms", "a view", "kinds of rooms", "wheelchair access", "special diets", "a jetty", "a spa or pool"}
+_IN_ONE_PIECE = {"something free", "wi-fi", "parking", "air conditioning", "private bathrooms", "a view", "kinds of rooms", "wheelchair access", "special diets", "a jetty", "a spa or pool",
+                 "how quiet or private it is", "who may come", "what lies around", "where things are in the house", "which meals it serves", "what it offers"}
 
 
 def _in_one_piece(kind: str, html: str) -> str | None:
@@ -774,6 +804,10 @@ def gave(kind: str, said: str) -> bool:
     """Whether the person's words (plain()) make this claim, also as "I sew them all myself"."""
     return bool(claim(kind, said) or (kind == "handmade goods" and _MAKES_IT.search(said))
                 or (kind == "how or when it is made" and (_MAKES_IT.search(said) or _BAKES.search(said)))
+                or (kind == "what lies around" and re.search(r"\bcent(?:re|er|ral)\b|\bheart\b|\bwalk|\bminutes?\b|\bnear|центр|рядом|կենտրոն|մոտ|مرکز|وسط|قرب|نزدیک", said, re.I))
+                or (kind == "how quiet or private it is" and re.search(r"\bcalm|\bquiet|\brelax|спокой|тиш|հանգիստ|آرام|هدوء", said, re.I))
+                or (kind == "where things are in the house" and re.search(r"\bfloors?\b|\bstor(?:e?y|ies)\b|этаж|հարկ|طبقه|طابق", said, re.I))
+                or (kind == "which meals it serves" and re.search(r"\bmeals?\b|\bfood truck\b|\bcatering\b|\bevening|питани|սնունդ|وعده|وجبات", said, re.I))
                 or (kind == "its history" and _FAMILY.search(said))
                 or (kind == "a rule for visitors" and re.search(r"in advance|appointment|required|consultation|must book", said, re.I))
                 or (kind == "how long it takes" and re.search(r"\d ?min|\d ?hours?|recipe|blog|course|article|guide|рецепт|блог", said, re.I))

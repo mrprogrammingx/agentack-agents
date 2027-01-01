@@ -1,7 +1,6 @@
 """Opening hours the owner never gave are not on a site. A live bakery showed "Tuesday – Sunday, 7:00 am – 4:00 pm.
 Closed on Mondays." that nobody had said, on the page and in Google's data: the fact check passes such a line (a line of
-numbers is no sentence to it). So code holds every clock time, and every weekday, against the owner's words. What goes is
-replaced, on a new site, by the marked example (agent/examples.py). Free: no model."""
+numbers is no sentence to it). So code holds every clock time, and every weekday, against the owner's words. Free: no model."""
 
 import html as html_lib
 import json

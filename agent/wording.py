@@ -345,6 +345,33 @@ def strip_claims(files: list[SiteFile], said: str, *, headings: bool = False) ->
     return out, n
 
 
+def headline_without_claims(text: str, said: str) -> str:
+    """The headline without the part that claims what the person never said: "Eight rooms in the hills, with dinner downstairs"
+    -> "Eight rooms in the hills". "" when nothing true is left."""
+    said = quality.plain(said)
+    if not text or not _claims(text, said):
+        return text
+    parts = re.split(r"(\s*[,;:،؛]\s+|\s+[—–|-]\s+|(?<=[.!?։؟])\s+)", text)
+    kept = [i for i in range(0, len(parts), 2) if parts[i].strip() and not _claims(parts[i], said)]
+    out = "".join(parts[i] + (parts[i + 1] if i + 2 in kept and i + 1 < len(parts) else " " if i != kept[-1] else "") for i in kept).strip(" ,;:—–-|،؛") if kept else ""
+    return out[:1].upper() + out[1:] if len(out.split()) >= 2 and not _claims(out, said) else ""
+
+
+def true_h1(files: list[SiteFile], said: str, name: str) -> list[SiteFile]:
+    """The pages whose headline still claims what nobody said, with the true part of it, else the business's name: code puts
+    it right, for a hole there breaks the page and a whole round costs more than the rest of the build."""
+    out = []
+    for f in files:
+        h1 = structure.tree(f.content).find("h1") if _is_page(f) else None
+        if h1 is not None and h1.find("img") is None:
+            old = _words(structure.text_of(f.content, h1))
+            new = headline_without_claims(old, said)
+            if new != old and (new := new or name):
+                f = f.model_copy(update={"content": f.content[:h1.inner] + html_lib.escape(new, quote=False) + f.content[h1.close:]})
+        out.append(f)
+    return out
+
+
 # ---- opening hours, once ---------------------------------------------------------------------------------------------
 
 _TO = r"\s*(?:to|until|till|and|[-–—]|-?ից(?: մինչև)?|մինչև|إلى|الى|حتى|تا|до|bis|a|à|al|às)\s*"

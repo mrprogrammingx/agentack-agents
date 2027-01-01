@@ -1,7 +1,7 @@
 """Product cards with photos on a new site of a business that sells items. Code writes them, after every check.
 
-Each product has its own photo that shows that product, or a clean card without one, never a stand-in. What the owner
-didn't give (the products, their prices, the photos) is marked in one plain line that the Edit tool can change.
+Each product has its own photo that shows that product, or a clean card without one, never a stand-in. Only products the
+site names already get a card. That the photos are not the owner's own is said in one plain line the Edit tool can change.
 A photo of the site is shown once: only a product's own photo comes back, on the home page and the menu."""
 
 import base64
@@ -15,8 +15,8 @@ from agent import examples, quality, structure
 from agent.checks import extension
 from agent.schemas import SiteFile
 
-MAX_PHOTOS, ON_HOME, MAX_EXAMPLES, MAX_BYTES, SIZE = 8, 4, 4, 60_000, (640, 480)
-# language -> the line over cards with stock photos; over cards the owner named nothing of
+MAX_PHOTOS, ON_HOME, MAX_BYTES, SIZE = 8, 4, 60_000, (640, 480)
+# language -> the line over cards with stock photos; over made-up cards, on sites built before 2027
 NOTES = {
     "en": ("Example photos", "Example products and photos"),
     "fa": ("عکس‌ها نمونه‌اند", "محصولات و عکس‌ها نمونه‌اند"),
@@ -34,9 +34,9 @@ def thumb(data: bytes) -> bytes:
     """One size and shape for every card, small enough for a phone."""
     with Image.open(io.BytesIO(data)) as img:
         small = ImageOps.fit(img.convert("RGB"), SIZE, Image.Resampling.LANCZOS)
-    for quality in (72, 62, 52, 42, 32):
+    for level in (72, 62, 52, 42, 32):
         out = io.BytesIO()
-        small.save(out, "WEBP", quality=quality, method=4)
+        small.save(out, "WEBP", quality=level, method=4)
         if out.tell() <= MAX_BYTES:
             break
     return out.getvalue()
@@ -96,12 +96,6 @@ def _cards(rows, photos, texts):
     return "".join(f'<ul class="{names}">{"".join(items)}</ul>' for names, items in lists if items)
 
 
-def _example_price(at, said, lang):
-    t = examples._T.get(lang, examples._T["en"])
-    form = next((f for pattern, f in examples._CURRENCY if pattern.search(said)), t[8]) if lang == "en" else t[8]
-    return form.format((4, 6, 8, 12)[at % 4])
-
-
 def place(files: list[SiteFile], plan, said: str, find) -> list[SiteFile]:
     """The site with product cards. `find(name, query)` gives a photo of that product, or None. Unchanged when there is
     nothing to show, or when they are there already."""
@@ -109,7 +103,7 @@ def place(files: list[SiteFile], plan, said: str, find) -> list[SiteFile]:
     if not pages or any('class="menu goods' in f.content for f in pages):
         return files
     lang = (plan.language or "en").split("-")[0].lower()
-    notes = NOTES.get(lang, NOTES["en"])
+    note = NOTES.get(lang, NOTES["en"])[0]
     queries = {p.name.casefold(): p.query for p in plan.products}
     texts = {p.name.casefold(): p.text.strip() for p in plan.products if p.text.strip() and not quality.unprovided_claims(
         [SiteFile(path="index.html", content=f"<p>{html_lib.escape(p.text)}</p>")], quality.plain(said))}
@@ -118,12 +112,8 @@ def place(files: list[SiteFile], plan, said: str, find) -> list[SiteFile]:
         for lst in _lists(f.content, queries):
             for name, price in _rows(f.content, lst):
                 named.setdefault(_plain(name), (name, price))
-    made_up = not named
-    if made_up:
-        if any('class="products"' in f.content for f in pages) or not plan.products or examples.refused(said) or plan.style == "event":
-            return files
-        named = {p.name.casefold(): (html_lib.escape(p.name), _example_price(i, said, lang))
-                 for i, p in enumerate(plan.products[:MAX_EXAMPLES])}
+    if not named:  # no product and no price is ever made up, marked or not
+        return files
     keys = list(named)[:MAX_PHOTOS]
     shown = [_look(thumb(base64.b64decode(f.content))) for f in files if f.encoding == "base64" and f.path.startswith("images/stock-")]
 
@@ -141,21 +131,12 @@ def place(files: list[SiteFile], plan, said: str, find) -> list[SiteFile]:
             added.append(SiteFile(path=path, content=base64.b64encode(thumb(data)).decode(), encoding="base64"))
             photos[key] = path
     if 2 * len(photos) < len(keys):  # mostly without: a clean price list, as built, beats a few pictures
-        photos, added = {}, []
-        if not made_up:
-            return files
-    note = notes[1] if made_up else notes[0]
-    line = f'<p class="example-note">{note}</p>\n' if note else ""
-    if made_up:  # the prices are examples too, under the line the rest of the site already knows
-        line += f'<p class="example-note">{examples._T.get(lang, examples._T["en"])[6]}</p>\n'
+        return files
+    line = f'<p class="example-note">{note}</p>\n'
     out = {}
     several = any(f.path == "products.html" for f in pages)
     for f in pages:
         html, home = f.content, f.path == "index.html" and several
-        if made_up:
-            if f.path == "index.html":
-                out[f.path] = _insert(html, line + _cards(list(named.values()), photos, texts))
-            continue
         edits, done = [], False
         for lst in _lists(html, queries):
             rows = _rows(html, lst)
@@ -172,26 +153,6 @@ def place(files: list[SiteFile], plan, said: str, find) -> list[SiteFile]:
         return files
     files = [f.model_copy(update={"content": out[f.path]}) if f.path in out else f for f in files]
     return distinct(_without_find_us_block(files) + added)
-
-
-def _insert(html, block):
-    """Where the home page is thinnest: in place of a section of one lonely tile, else after the first screen."""
-    root = structure.tree(html)
-    main = root.find("main")
-    if main is None:
-        return html
-    sections = structure.top_sections(main)
-    if not sections:
-        return html
-    section = f'<section class="section"><div class="container">{block}</div></section>\n'
-    lonely = next((s for s in sections[1:] if any("tiles" in n.classes and len(n.children) < 2 for n in s.walk())), None)
-    at = (sections[0].end, sections[0].end)
-    if lonely is not None:  # its heading stays over the cards
-        head = next((n for n in lonely.walk() if "section__head" in n.classes), None)
-        if head is not None:
-            section = f'<section class="section"><div class="container">{html[head.start:head.end]}\n{block}</div></section>\n'
-        at = (lonely.start, lonely.end)
-    return structure.splice(html, [(*at, section)])
 
 
 def _without_find_us_block(files):

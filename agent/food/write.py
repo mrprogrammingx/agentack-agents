@@ -215,6 +215,78 @@ def _repeats(text: str, said: list[str]) -> bool:
     return bool(new) and len(new & read) >= .7 * len(new) and set(_numbers(text)) <= set(_numbers(" ".join(said)))
 
 
+_JOINING = (r"(?:(?:at|in|by|from|with|of|to|the|our|and|and the|в|у|из|от|с|и|на|հետ|և|در|از|با|و|في|من|مع|en|de|del|chez|bei|im|da|em|no|na|a|à)\s+)*")
+_LITTLE = frozenset(("a an the and or of in on at to for with from by our your you we us is are it its this that и в на с у по для из от և ու է ենք մեր ձեր "
+                     "و در به از با را ما شما یک یه في من على مع մի bir ve ein eine el la los las un una de del en y le les des du et der die das und im am il lo di da e o os as em no na").split())
+
+
+def _content_words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[^\W\d_]{2,}|\d+", quality.plain(text or "").casefold()) if w not in _LITTLE]
+
+
+def _same(a: str, b: str) -> bool:
+    """One word in two forms ("coffee", "coffees"; "bake", "bakery"), never two words that only start alike ("bread", "breakfast")."""
+    a, b = re.sub(r"^ال(?=\w{3})", "", a), re.sub(r"^ال(?=\w{3})", "", b)
+    short, long_ = sorted((a, b), key=len)
+    return a == b or len(short) >= 4 and len(long_) - len(short) <= 2 and long_.startswith(short)
+
+
+def _adds_nothing(text: str, *others: str) -> bool:
+    """Every word that says something in `text` stands in the others already."""
+    read = [w for o in others for w in _content_words(o)]
+    return all(any(_same(w, r) for r in read) for w in _content_words(text))
+
+
+def _without_name(headline: str, name: str) -> str:
+    """"Coffee in Dubai at Creek Coffee" -> "Coffee in Dubai": the header shows the name already."""
+    if not name.strip():
+        return headline
+    out = re.sub(rf"(?:\s*[—–|:,·-])?\s*(?<!\w){_JOINING}{re.escape(name.strip())}(?:['’]s)?(?!\w)\s*[—–|:,·-]?\s*", " ", headline, flags=re.I)
+    return " ".join(out.split()).strip(" ,;:–—-|·") if out != headline else headline
+
+
+def _said_once(headline: str) -> str:
+    """The headline up to the part where it comes back to a word it has used ("Bread, warm bread from the oven" -> "Bread",
+    "Coffee in Dubai at the coffee bar" -> "Coffee in Dubai")."""
+    seen: list[str] = []
+    cut, small = 0, False  # where the part the word stands in began: after a comma or a dash, or before "at", "in", "from"
+    for m in re.finditer(r"[,;:–—|]|\w+", headline):
+        w = quality.plain(m[0]).casefold()
+        if not w[0].isalnum() or w in _LITTLE:
+            if seen and not small:
+                cut = m.start()
+            small = True
+            continue
+        small = False
+        if any(_same(w, s) for s in seen):
+            return (headline[:cut] if cut else headline[:m.start()]).strip(" ,;:–—-|")
+        seen.append(w)
+    return headline
+
+
+def opening(d: FoodDraft, name: str, quoted: bool = False) -> FoodDraft:
+    """The first screen says each thing once: the headline repeats neither a word of its own nor the name that stands in the
+    header, and label, headline and intro each add something. `quoted`: the owner's own headline stays word for word.
+    (Live: "Small café" / "Coffee in Dubai at Creek Coffee" / "A small café in Dubai.")"""
+    head = d.headline
+    if not quoted and head:
+        head = _said_once(_without_name(head, name))
+        head = head if _content_words(head) else ""
+        head = head[:1].upper() + head[1:] if head != d.headline else head
+    kind, intro = d.kind, d.intro
+    short = intro and len(intro) <= 60 and len(_content_words(head)) < 2 and not quoted
+    if short and _adds_nothing(head or kind, intro):  # too little left: the intro says it in full ("A small café in Dubai")
+        head, intro, kind = intro.rstrip(" .։。"), "", "" if _adds_nothing(kind, intro) else kind
+    if intro and _adds_nothing(intro, head, kind if head else ""):
+        intro = ""
+    if kind and head and _adds_nothing(kind, head, intro):
+        kind = ""
+    food = d.headline_food if d.headline_food and d.headline_food.casefold() in head.casefold() else ""
+    if (head, kind, intro) != (d.headline, d.kind, d.intro):
+        log.info("food.opening headline=%s label=%s intro=%s", head != d.headline, kind != d.kind, intro != d.intro)
+    return d.model_copy(update={"headline": head, "kind": kind, "intro": intro, "headline_food": food, "headline_photo": d.headline_photo if food else ""})
+
+
 def checked_words(d: FoodDraft, clean) -> FoodDraft:
     """The draft's sentences read by the same checks as any page (`clean(files) -> files`: agent/invented.py and the
     claims in agent/wording.py), before anything is drawn: one that goes leaves no empty place. A headline that goes is

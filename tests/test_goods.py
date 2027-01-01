@@ -1,4 +1,4 @@
-"""Product photo cards: a photo of that product or none, examples marked, no photo shown twice."""
+"""Product photo cards: a photo of that product or none, nothing made up, no photo shown twice."""
 
 import base64
 import io
@@ -70,14 +70,11 @@ def test_each_product_gets_its_own_photo_or_a_clean_card():
     assert goods.place(files, made(), "x", find) == files
 
 
-def test_an_owner_who_named_nothing_gets_marked_examples():
+def test_an_owner_who_named_nothing_gets_no_made_up_products_or_prices():
     thin = [page("index.html", '<section class="hero"><h1>Flowers</h1></section><section><ul class="tiles"><li class="tile"><img src="images/stock-a.webp" alt=""></li></ul></section>'), image("images/stock-a.webp")]
     p = made(products=[{"name": n, "query": n} for n in ("Rose bouquet", "Tulip bunch", "Sunflowers")])
-    out = goods.place(thin, p, "We sell seasonal bouquets.", find)
-    home = out[0].content
-    assert home.count('class="good ') == 3 and "tiles" not in home and ">$4<" in home
-    assert "Example products and photos" in home and examples.marked("Example products and photos")
-    assert goods.place(thin, p, "We sell bouquets. Don't invent anything.", find) == thin
+    assert goods.place(thin, p, "We sell seasonal bouquets.", find) == thin
+    assert goods.place(thin, made(style="shop", products=p.products), "We sell bouquets.", find) == thin
 
 
 def test_a_site_photo_is_shown_once():
@@ -118,13 +115,6 @@ def test_a_list_of_features_is_no_product_list():
     assert 'class="menu goods"' in goods.place(named, made(products=[{"name": "Rye", "query": "rye bread"}]), "x", find)[0].content
 
 
-def test_example_prices_are_settled_like_any_other():
-    thin = [page("index.html", '<section class="hero"><h1>Flowers</h1></section>')]
-    out = goods.place(thin, made(products=[{"name": "Roses", "query": "rose bouquet"}]), "We sell bouquets.", find)[0].content
-    assert "Example prices" in out and ">$4<" in out and "Example: " not in out
-    assert examples.on_site([SiteFile(path="index.html", content=out)]) == ["prices"]
-
-
 def test_a_photo_the_site_already_shows_is_not_a_products_too():
     pages_ = [page("index.html", HERO + f'<section><img src="images/stock-side.webp" alt="">{menu(*ROWS[:1]).replace('<img src="images/stock-side.webp" alt="">', "")}</section>'), image("images/stock-side.webp")]
     home = goods.place(pages_, made(), "x", lambda name, query: picture(1))[0].content
@@ -139,9 +129,7 @@ def test_the_home_page_shows_cards_with_photos_first_and_small_words():
     assert "main ul.menu.goods.goods > li .menu__line span.menu__name" in css  # outranks the style's large menu type
 
 
-def test_a_shop_page_without_products_gets_examples_and_one_with_a_grid_does_not():
+def test_a_shop_page_with_a_grid_of_its_own_keeps_it():
     p = made(style="shop", products=[{"name": "Roses", "query": "rose bouquet"}])
-    bare = [page("index.html", '<section class="hero"><h1>Flowers</h1></section>')]
-    assert 'class="menu goods"' in goods.place(bare, p, "We sell bouquets.", find)[0].content
     grid = [page("index.html", HERO + '<section><ul class="products"><li class="product"><h3>Vase</h3></li></ul></section>')]
     assert goods.place(grid, p, "We sell a vase.", find) == grid

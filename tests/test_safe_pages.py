@@ -165,7 +165,7 @@ def test_full_sections_stay_as_they_are():
 # ---- 3. a page is not cut bare ---------------------------------------------------------------------------------------
 
 def test_a_correction_that_leaves_a_hole_is_undone_unless_it_was_invented():
-    text = "A calm room with two chairs."
+    text = "A bright room with two chairs."
     files = [page(WORDS + section(f'<h2>Inside</h2><p>{text}</p>'))]
     keep, left = wording.apply(files, [Issue(category="request", path="index.html", detail="x", words=text, instead="")], TEA)
     assert keep == files and left == []
@@ -176,7 +176,7 @@ def test_a_correction_that_leaves_a_hole_is_undone_unless_it_was_invented():
 
 
 def test_what_the_reviewer_calls_invented_does_not_leave_a_hole():
-    text = "A calm room with two chairs."
+    text = "A bright room with two chairs."
     files = [page(WORDS + section(f'<h2>Inside</h2><p>{text}</p>'))]
     assert wording.take_out(files, [NotGiven(kind="service", words=text, instead="")], TEA) == (files, 0)
 

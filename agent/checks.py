@@ -260,7 +260,7 @@ _MUST_CLOSE = ("html", "body", "header", "nav", "main", "section", "article", "a
 _CSS_TOKEN = re.compile(r"""/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|/\*|["']|[{}]""", re.S)
 _CUT_ADVICE = (
     "; write the whole file again, to its end. In visible text write quotation marks as “ ” or « », never a "
-    'straight " (a straight quote there can end the file early)'
+    'straight " (a straight quote there can end the file early). Leave out the sentence it stopped in, unless it is the person\'s own'
 )
 
 

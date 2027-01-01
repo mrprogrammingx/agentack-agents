@@ -178,11 +178,11 @@ MENU = section('<h2>What we bake</h2><ul class="menu">' + "".join(f'<li><span cl
     ("Focaccia", "With flaky salt."), ("Rye & seed loaf", "Dense and dark."), ("Pain au chocolat", "Buttery layers."))) + "</ul>")
 
 
-def test_a_menu_that_gets_the_example_mark_is_not_judged_and_any_other_is():
-    for menu in (True, False):
-        judge = Judge({})
-        invented.Checker(judge, "m", "A bakery, then the menu.", "Crumb", menu=menu).clean([SiteFile(path="index.html", content=page(HERO.format("Baked today"), MENU))])
-        assert ("Dense and dark." in sum(judge.asked, [])) is not menu
+def test_every_dish_is_judged_one_word_ones_too():
+    """They used to be passed over, for an "Example menu" line that code added. Nothing made up is published now, marked or not."""
+    html, _, judge = run(page(HERO.format("Baked today"), MENU), {"Focaccia": ("Focaccia", ""), "With flaky salt.": ("salt", "")}, "A bakery. Rye loaves and pain au chocolat.", "Crumb")
+    asked = sum(judge.asked, [])
+    assert "Focaccia" in asked and "Dense and dark." in asked and "Focaccia" not in html and "Pain au chocolat" in html
 
 
 def test_an_error_leaves_the_page_to_the_other_checks():

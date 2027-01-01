@@ -340,6 +340,81 @@ def needed_line(needed: list[str], language: str) -> tuple[str, list[dict]]:
     return " ".join(t[at[k]] for k in kinds), [{"label": t[at[k] + 1], "message": t[at[k] + 2]} for k in kinds]
 
 
+# A new site whose owner gave no phone, WhatsApp, email or address: the two or three things that help most, and a sentence
+# they can send as it is once their own details stand in it. Said in the chat only, never on the site.
+# language -> (the line, the example's opening and its quotation marks, how things are joined, last "and", things, example parts)
+_USEFUL = ("contact", "address", "hours", "prices", "when")
+_MOST_USEFUL = {
+    "en": ("Visitors can't reach you through the site yet. Most useful to add: {}.", "For example, send: “{}.”", ", ", " and ",
+           ("a phone number, WhatsApp or email", "your street address", "opening hours", "prices", "the date and time"),
+           ("Our phone is 555 0100", "our address is 5 Mill Street", "we are open Monday to Friday, 9:00 to 18:00", "prices start at 40 euro", "it is on 5 June at 18:00")),
+    "hy": ("Այցելուները դեռ չեն կարող կապվել ձեզ հետ կայքից։ Ամենաօգտակարը ավելացնելն է՝ {}։", "Օրինակ՝ գրեք. «{}»։", ", ", " և ",
+           ("հեռախոս, WhatsApp կամ էլ. փոստ", "ձեր հասցեն", "աշխատանքային ժամերը", "գները", "օրն ու ժամը"),
+           ("Մեր հեռախոսն է 555 0100", "հասցեն՝ Ջրաղացի փողոց 5", "բաց ենք երկուշաբթիից ուրբաթ, 9:00-18:00", "գները սկսվում են 15000 դրամից", "հունիսի 5-ին, ժամը 18:00-ին")),
+    "ru": ("Через сайт с вами пока нельзя связаться. Полезнее всего добавить: {}.", "Например, напишите: «{}».", ", ", " и ",
+           ("телефон, WhatsApp или почту", "адрес", "часы работы", "цены", "дату и время"),
+           ("Наш телефон 555 0100", "адрес: Мельничная улица, 5", "работаем с понедельника по пятницу, 9:00–18:00", "цены от 1500 рублей", "это 5 июня в 18:00")),
+    "uk": ("Через сайт з вами поки не можна зв’язатися. Найкорисніше додати: {}.", "Наприклад, напишіть: «{}».", ", ", " і ",
+           ("телефон, WhatsApp або пошту", "адресу", "години роботи", "ціни", "дату й час"),
+           ("Наш телефон 555 0100", "адреса: вулиця Млинова, 5", "працюємо з понеділка по п’ятницю, 9:00–18:00", "ціни від 500 гривень", "це 5 червня о 18:00")),
+    "fa": ("بازدیدکننده‌ها هنوز از سایت نمی‌توانند با شما تماس بگیرند. مفیدترین چیزها برای افزودن: {}.", "مثلاً بنویسید: «{}».", "، ", " و ",
+           ("شمارهٔ تلفن، واتساپ یا ایمیل", "نشانی", "ساعات کاری", "قیمت‌ها", "تاریخ و ساعت"),
+           ("تلفن ما 555 0100 است", "نشانی ما خیابان آسیاب، پلاک ۵ است", "شنبه تا چهارشنبه از ۹ تا ۱۸ باز هستیم", "قیمت‌ها از ۵۰۰ هزار تومان شروع می‌شود", "۱۵ خرداد ساعت ۱۸ است")),
+    "ar": ("لا يستطيع الزوار التواصل معك من الموقع بعد. أكثر ما يفيد إضافته: {}.", "مثلًا أرسل: «{}».", "، ", " و",
+           ("رقم هاتف أو واتساب أو بريد", "العنوان", "ساعات العمل", "الأسعار", "التاريخ والوقت"),
+           ("هاتفنا 555 0100", "عنواننا شارع الطاحونة 5", "نفتح من الاثنين إلى الجمعة، 9:00 إلى 18:00", "تبدأ الأسعار من 40 دولارًا", "الموعد 5 يونيو الساعة 18:00")),
+    "es": ("Los visitantes aún no pueden contactarte desde el sitio. Lo más útil que puedes añadir: {}.", "Por ejemplo, envía: «{}».", ", ", " y ",
+           ("un teléfono, WhatsApp o correo", "tu dirección", "el horario", "los precios", "la fecha y la hora"),
+           ("Nuestro teléfono es 555 0100", "la dirección es calle del Molino 5", "abrimos de lunes a viernes, de 9:00 a 18:00", "los precios empiezan en 40 euros", "es el 5 de junio a las 18:00")),
+    "fr": ("Les visiteurs ne peuvent pas encore vous joindre depuis le site. Le plus utile à ajouter : {}.", "Par exemple, envoyez : « {}. »", ", ", " et ",
+           ("un téléphone, WhatsApp ou e-mail", "votre adresse", "les horaires", "les prix", "la date et l’heure"),
+           ("Notre téléphone est le 555 0100", "l’adresse est 5, rue du Moulin", "nous ouvrons du lundi au vendredi, de 9:00 à 18:00", "les prix commencent à 40 euros", "c’est le 5 juin à 18:00")),
+    "de": ("Besucher können Sie über die Website noch nicht erreichen. Am nützlichsten wären jetzt: {}.", "Schicken Sie zum Beispiel: „{}.“", ", ", " und ",
+           ("Telefon, WhatsApp oder E-Mail", "Ihre Adresse", "die Öffnungszeiten", "die Preise", "Datum und Uhrzeit"),
+           ("Unser Telefon ist 555 0100", "die Adresse ist Mühlenstraße 5", "wir öffnen Montag bis Freitag, 9:00 bis 18:00 Uhr", "die Preise beginnen bei 40 Euro", "es ist am 5. Juni um 18:00 Uhr")),
+    "pt": ("Os visitantes ainda não conseguem falar consigo pelo site. O mais útil a acrescentar: {}.", "Por exemplo, envie: “{}.”", ", ", " e ",
+           ("um telefone, WhatsApp ou e-mail", "a morada", "o horário", "os preços", "a data e a hora"),
+           ("O nosso telefone é 555 0100", "a morada é Rua do Moinho 5", "abrimos de segunda a sexta, das 9:00 às 18:00", "os preços começam em 40 euros", "é a 5 de junho às 18:00")),
+    "it": ("I visitatori non possono ancora contattarti dal sito. Le cose più utili da aggiungere: {}.", "Per esempio, invia: “{}.”", ", ", " e ",
+           ("un telefono, WhatsApp o e-mail", "il tuo indirizzo", "gli orari", "i prezzi", "la data e l’ora"),
+           ("Il nostro telefono è 555 0100", "l’indirizzo è via del Mulino 5", "siamo aperti da lunedì a venerdì, 9:00-18:00", "i prezzi partono da 40 euro", "è il 5 giugno alle 18:00")),
+    "tr": ("Ziyaretçiler size siteden henüz ulaşamıyor. Eklemesi en yararlı olanlar: {}.", "Örneğin şunu gönderin: “{}.”", ", ", " ve ",
+           ("telefon, WhatsApp veya e-posta", "adresiniz", "çalışma saatleri", "fiyatlar", "tarih ve saat"),
+           ("Telefonumuz 555 0100", "adresimiz Değirmen Sokak 5", "pazartesiden cumaya 9:00-18:00 açığız", "fiyatlar 500 liradan başlıyor", "5 Haziran saat 18:00'de")),
+}
+_STAYS = re.compile(r"\b(?:guest ?house|hotel|hostel|b&b|bed and breakfast|holiday (?:home|cottage|flat)|lodge|pension|campsite|gästehaus|gîte)\b|гостиниц|отел[ьяе]|гостев|хостел|готел|հյուրատ|հյուրանոց|هتل|مهمان ?(?:سرا|خانه)|اقامتگاه|فندق|نزل|بيت ضيافة", re.I)
+_COMES_TO_YOU = re.compile(r"\b(?:plumb|electrician|locksmith|handyman|mov(?:ers|ing company)|mobile (?:hair|mechanic)|photograph|freelanc|tutor)\w*|сантехник|электрик|фотограф|լուսանկարիչ|سباك|لوله ?کش|عکاس", re.I)
+
+
+def unreachable(given: str, facts: list = (), name: str = "") -> bool:
+    """The owner gave no phone, WhatsApp, email or address at all. A town alone is no address, nor is a street's word in the
+    business's own `name` ("Petal Lane")."""
+    from agent import autofix
+    given = re.sub(re.escape(name.strip()), " ", given, flags=re.I) if name.strip() else given
+    return not autofix.reachable(given) and not re.search(_PRESENT["address"], quality.plain(given), re.I) and not any(
+        f.kind.strip().lower() == "contact" or f.kind.strip().lower() == "address" and re.search(r"\d", f"{f.value} {f.said}") for f in facts)
+
+
+def most_useful(given: str, style: str, language: str, room: int = 360) -> tuple[str, list[dict]]:
+    """What to send next, two or three things and one example sentence with them, in the owner's language; and the ready messages.
+    `room`: characters left beside other lines; the example gets shorter first, then the third thing goes."""
+    lead, example, comma, last, names, parts = _MOST_USEFUL.get(_short(language), _MOST_USEFUL["en"])
+    plain = quality.plain(given)
+    if style == "event":
+        third = ["when"] if not re.search(r"\d", plain) else []
+    else:
+        third = [k for k in (("prices", "hours") if _STAYS.search(given) or style == "portfolio" else ("hours", "prices")) if not re.search(_PRESENT[k], plain, re.I)][:1]
+    kinds = ["contact", *([] if style == "portfolio" or _COMES_TO_YOU.search(given) else ["address"]), *third]
+    def text(named: list[str], shown: list[str]) -> str:
+        told = [names[_USEFUL.index(k)] for k in named]
+        listed = told[0] if len(told) == 1 else comma.join(told[:-1]) + (comma.rstrip() if len(told) > 2 and _short(language) == "en" else "") + last + told[-1]
+        return f"{lead.format(listed)} {example.format(comma.join(parts[_USEFUL.index(k)] for k in shown))}"
+
+    tries = [text(kinds, kinds), text(kinds, kinds[:2]), text(kinds, kinds[:1]), text(kinds[:2], kinds[:1])]
+    ready = needed_line([k for k in kinds if k in ("contact", "address")], language)[1]
+    return next((t for t in tries if len(t) <= room), tries[-1]), ready
+
+
 # A fact of the owner's that could not be put on the site: named in full, with a message that adds it in one click; and a
 # form left out where the account may have none. language -> (the line, the button, the message, the form line)
 _NOT_SHOWN = {

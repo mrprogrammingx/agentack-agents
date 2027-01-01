@@ -87,4 +87,3 @@ class FoodContent(_Strict):
     place_photo: str = Field(default="", description="Path of the photo beside the words about the place, or empty")
     moment: str = Field(default="", max_length=80, description="One fact of the owner's worth very large words, or empty")
     moment_photo: str = Field(default="", description="Path of a wide photo behind those words, or empty")
-    examples_note: str = Field(default="", max_length=120, description="The line over a list with example prices or items")

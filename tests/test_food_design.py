@@ -51,7 +51,7 @@ def test_every_text_is_escaped_and_no_link_takes_another_scheme():
     c = site(
         name=HOSTILE[:90], kind=HOSTILE[:60], headline=HOSTILE[:90], intro=HOSTILE, items_title=HOSTILE[:60],
         groups=[Group(title=HOSTILE[:60], items=[Item(name=HOSTILE[:90], price=HOSTILE[:30], text=HOSTILE, photo="images/a.webp")])],
-        about_title=HOSTILE[:80], about=[HOSTILE], features=[HOSTILE], address=HOSTILE, examples_note=HOSTILE,
+        about_title=HOSTILE[:80], about=[HOSTILE], features=[HOSTILE], address=HOSTILE,
         hours=[Hours(days=HOSTILE[:60], times=HOSTILE[:60])], map_url="javascript:alert(1)", photos=[photo("a", alt=HOSTILE)],
         contacts=[Contact(kind=k, value=v) for k, v in (("website", "javascript:alert(1)"), ("email", '"><b>@x.com'),
                   ("instagram", "../../evil?x=<"), ("phone", "javascript:1"), ("whatsapp", "call me"), ("telegram", 'a" onclick="x'))],

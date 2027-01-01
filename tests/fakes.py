@@ -57,6 +57,8 @@ class FakeLLM:
             # Is this dish on the stock photo (agent/food/pictures.dish_checker): yes, as for PhotoFit.
             if schema.__name__ == "DishFit" and not (self.script and self.script[0][0].__name__ == "DishFit"):
                 return {"one": True, "same": "yes"}
+            if schema.__name__ == "PhotoPairs" and not (self.script and self.script[0][0].__name__ == "PhotoPairs"):
+                return {"pairs": []}
             if schema.__name__ == "SceneFit" and not (self.script and self.script[0][0].__name__ == "SceneFit"):
                 return {"agrees": True}
             # The looks at the owner's photos and logo on a food site: unless scripted, nobody can tell.
