@@ -1,20 +1,15 @@
-"""Sample details on a new site, so it looks complete before the owner has sent the real ones.
+"""Sample details ("Example: Your street 1, your city") are never published on a new site. What the owner didn't give is
+left out, and the answer after the build asks for it (agent/details.py). Two live guest houses and shops showed a made-up
+street to their visitors, marked or not.
 
-A new site whose owner gave no hours, no address or no prices may show a sample of each. Code adds them, after every check
-and never a model: "Example: Your street 1, your city". The rules:
-- The word "Example" is part of the same plain text, in the site's language, so one edit in AgenTack's Edit tool replaces
-  both. A price list gets one line above it instead ("Example prices"), and prices only beside items the person named;
-  a list whose items they did not name is an "Example menu", with no prices.
-- Never a phone number, email, WhatsApp or map link, review, award, certificate or number of customers.
-- Nothing in the Google data (agent/jsonld.py skips a marked line), the page description or the share tags.
-- None when the person said not to invent, or not to show that detail.
-- What is an example is recognised by its text alone: when the owner types the real one over it, it is one no more.
-On a change, a real detail takes the place of the sample (`settle`), and the answer names what is still an example (`line`)."""
+- `strip`: a new site without any sample a model wrote, marked or not, in every language.
+- Sites built earlier may still show marked samples. On a change the real detail takes the place of its sample (`settle`,
+  `only_details`), and the answer names what is still an example (`line`). A sample is recognised by its text alone."""
 
 import html as html_lib
 import re
 
-from agent import details, facts, quality, structure
+from agent import details, quality, structure
 from agent.checks import extension
 from agent.schemas import MadeUp, SiteFile
 
@@ -65,35 +60,10 @@ _TOLD = {
            "Bunları Edit aracında kendiniz değiştirirseniz “{}” satırını da silin.", "Gerçek bilgileri gönder", "Gerçek bilgiler: "),
 }
 
-# "Don't invent anything": in every language, a no and an invention close together. A sentence about one kind of thing that
-# is never invented anyway ("no invented awards") says nothing about hours or prices.
-_INVENT = re.compile(
-    r"\b(?:do not|don'?t|dont|never|no|without|not)\b[^.!?\n]{0,25}\b(?:invent\w*|mak\w+ (?:\w+ ){0,2}up|made[- ]up|fabricat\w*|fake|placeholders?|sample|example)\b|"
-    r"\bonly (?:use )?(?:the )?(?:real|true|what i|facts i|details i|information i)\b|"
-    r"\b(?:не|без|нічого не|ничего не)\s(?:\w+\s){0,3}?(?:выдум|придум|вигад|сочин)\w*|\bбез (?:выдум|вигад|пример|приклад)\w*|"
-    r"(?:մի|ոչինչ|առանց)\s(?:\S+\s){0,2}?(?:հորին|հնար|մոգոն)\S*|առանց օրինակ\S*|"
-    r"(?:از خودت|از خودتان)[^.\n]{0,25}(?:ننویس|نساز|در ?نیار|نگذار)|(?:چیزی|هیچ)[^.\n]{0,20}(?:اختراع|جعل|سرهم)[^.\n]{0,8}ن|بدون (?:اطلاعات )?(?:ساختگی|نمونه)|"
-    r"(?:لا|دون|بدون|بلا)\s(?:\S+\s){0,2}?(?:تخترع|تختلق|تؤلف|اختراع|اختلاق|أمثلة)\S*|"
-    r"\b(?:no|sin|nada)\b[^.!?\n]{0,12}\binvent\w*|\bsin ejemplos\b|\bn['’ e]\s?invent\w* (?:rien|pas)|\bsans (?:rien )?inventer|\bsans exemples?\b|"
-    r"\b(?:nichts|keine?n?|nicht)\b[^.!?\n]{0,20}\b(?:erfinde\w*|erfunden\w*|ausdenk\w*|beispiele?)\b|"
-    r"\b(?:não|nao|sem)\b[^.!?\n]{0,12}\binvent\w*|\b(?:non|senza)\b[^.!?\n]{0,12}\binvent\w*|\buydur\w*", re.I)
-_ONLY_THOSE = re.compile(r"review|award|testimonial|certificat|rating|quote|отзыв|наград|відгук|нагород|կարծիք|մրցանակ|نظر|جایزه|جوایز|تقييم|جوائز|آراء|"
-                         r"reseña|premio|avis|récompens|prix d|bewertung|auszeichnung|avalia|prémio|recension|yorum|ödül", re.I)
-_ALL = re.compile(r"\b(?:anything|nothing|details?|facts?|information|prices?|hours?|address)\b|ничего|нічого|данн|дані|ոչինչ|տվյալ|چیزی|اطلاعات|شيئ|معلومات|\bnada\b|\brien\b|\bnichts\b|\bniente\b|hiçbir|bilgi", re.I)
-# "No prices on the site": that one detail is not wanted at all.
-_NO = r"(?:\b(?:no|without|don'?t (?:show|add|list|write|mention|put)|leave out|hide|без|не (?:показыв|пиш|указыв)\w*|sin|sans|ohne|keine|sem|senza)\b|առանց|بدون|دون)"
-_UNWANTED = {
-    "prices": re.compile(_NO + r"[^.!?\n,;]{0,14}(?:prices?|pricing|цен|цін|գների|գին|قیمت|أسعار|precios?|prix|tarifs?|preise|preços?|prezzi)|fiyat\w*[^.\n]{0,12}(?:yok|olmasın|yazma)", re.I),
-    "hours": re.compile(_NO + r"[^.!?\n,;]{0,14}(?:opening )?(?:hours|час\w* работ|годин|ժամ|ساعات|horario|horaires|öffnungszeiten|horário|orari)", re.I),
-    "address": re.compile(_NO + r"[^.!?\n,;]{0,14}(?:address|адрес|հասցե|نشانی|آدرس|عنوان|direcci|adresse|morada|endereço|indirizzo)", re.I),
-}
 # Days and times said in passing ("evenings and Saturdays") are the owner's hours: no sample beside them.
 _TIMES = re.compile(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)days?\b|\b(?:evenings?|weekends?|weekdays?|24/7|24 hours|every day|daily|appointment only|by appointment)\b|"
                     r"понедельн|вторник|сред[уа]м|четверг|пятниц|суббот|воскресен|выходн|ежедневно|круглосуточно|понеділ|вівтор|субот|неділ|щодня|"
                     r"երկուշաբթի|երեքշաբթի|չորեքշաբթի|հինգշաբթի|ուրբաթ|շաբաթ|կիրակի|ամեն օր|شنبه|جمعه|هر روز|شبانه|الجمعة|السبت|الأحد|الاثنين|يومي", re.I)
-
-_STAY = re.compile(r"\b(?:guest ?house|hotel|hostel|bed and breakfast|b&b|holiday (?:home|cottage|flat|let)|campsite|lodge|pension|gästehaus|ferienwohnung|gîte|chambres? d['’]hôtes?|"
-                   r"casa rural|albergue|pousada|agriturismo|otel|pansiyon)\b|гостиниц|отел[ьяе]|гостев|хостел|готел|հյուրատ|հյուրանոց|هتل|مهمان ?سرا|اقامتگاه|فندق|نزل", re.I)
 
 
 def _short(language: str) -> str:
@@ -110,51 +80,7 @@ def marked(text: str) -> bool:
     return bool(_MARKS.match(text)) or text.casefold() in _LINES
 
 
-def refused(said: str) -> bool:
-    """The person asked for nothing to be invented."""
-    for sentence in re.split(r"(?<=[.!?։؟\n])\s+|\n", said or ""):
-        for m in _INVENT.finditer(sentence):
-            if not _ONLY_THOSE.search(sentence) or _ALL.search(sentence[m.start():]):
-                return True
-    return False
-
-
-def wanted(plan, said: str, files: list[SiteFile]) -> list[str]:
-    """The kinds of sample this new site may show."""
-    if _short(plan.language) not in _T or plan.style == "event" or refused(said):
-        return []
-    given = {f.kind.strip().lower() for f in plan.owner_facts}
-    asked = [k for k in ("hours", "address", "prices") if k in plan.useful_details and (k != "address" or plan.style != "portfolio")]
-    asked += [k for k in ("address",) if k in plan.needed_details and k not in asked]
-    gone = {k for k, pattern in _UNWANTED.items() if pattern.search(said or "")} | {{"price": "prices"}.get(k, k) for k in given}
-    if _TIMES.search(said or ""):
-        gone.add("hours")
-    if facts._PRICED.search(said or ""):  # "38 euro" as well
-        gone.add("prices")
-    if _STAY.search(" ".join([said or "", plan.summary])):
-        gone |= {"hours", "prices"}  # guests stay the night: "Monday to Friday" and "Dogs welcome $22" would be nonsense
-    if getattr(plan, "first_screen", "") == "bold":
-        gone.add("address")  # a trade that comes to the customer
-    asked = [k for k in asked if k not in gone]
-    lacking = details.missing(asked, files, said) if asked else []  # with nothing asked, `missing` falls back on its own list
-    out = [k for k in ("hours", "address", "prices") if k in lacking and k in asked]
-    return out + (["menu"] if plan.style == "local" and "prices" not in gone else [])
-
-
 # ---- putting them on the page ------------------------------------------------------------------------------------------
-
-_HOURS = re.compile(r"hour|open", re.I)
-_PLACE = re.compile(r"visit|find|hour|location|where|address|contact|open", re.I)
-_CURRENCY = ((re.compile(r"£|\bgbp\b|\bpounds?\b|\+44|\b(?:london|uk|england|scotland|wales)\b", re.I), "£{}"),
-             (re.compile(r"€|\beur\b|\beuros?\b|\b(?:ireland|dublin)\b", re.I), "€{}"), (re.compile(r"\+374|\b(?:yerevan|armenia)\b|երևան", re.I), "{}00 AMD"))
-_STEPS = (12, 15, 18, 22, 25, 30, 35, 40)
-
-
-def _named(html: str, node, said: str) -> bool:
-    """The item is one the person named: most of its own words are theirs."""
-    own = {w[:5] for w in re.findall(r"[^\W\d_]{3,}", quality.plain(structure.text_of(html, node)).casefold())}
-    theirs = {w[:5] for w in re.findall(r"[^\W\d_]{3,}", quality.plain(said).casefold())}
-    return bool(own) and 2 * len(own & theirs) >= len(own)
 
 
 def _lists(html: str, root) -> list:
@@ -165,91 +91,19 @@ def _names(lst) -> list:
     return [n for n in lst.walk() if "menu__name" in n.classes]
 
 
-def _price_list(html: str, t: tuple, kinds: list[str], said: str) -> tuple[str, list[str]]:
-    """The menu with sample prices (only when the person named every item of it), or marked as an example menu itself."""
-    lists = [lst for lst in _lists(html, structure.tree(html)) if _names(lst)]
-    if not lists or any("menu__price" in n.classes for lst in lists for n in lst.walk()):
-        return html, []
-    names = [n for lst in lists for n in _names(lst)]
-    known = [_named(html, n, said) for n in names]
-    edits, found, first = [], [], lists[0]
-    if "prices" in kinds and all(known):
-        form = next((f for pattern, f in _CURRENCY if pattern.search(said)), t[8]) if t is _T["en"] else t[8]
-        for i, n in enumerate(names):
-            if "menu__line" in (n.parent.classes if n.parent else ()):
-                edits.append((n.end, n.end, f'<span class="menu__dots" aria-hidden="true"></span><span class="menu__price">{form.format(_STEPS[i % len(_STEPS)])}</span>'))
-        found, words = ["prices"], t[6]
-    elif "menu" in kinds and 2 * sum(known) < len(known):
-        found, words = ["menu"], t[7]
-    if not found or found == ["prices"] and not edits:
-        return html, []
-    # Above the first list, or above the row of columns it stands in.
-    top = first
-    beside = any("menu-show" in p.classes for p in structure._ancestors(first))  # a photo beside the list: the line stays with the list
-    while not beside and top.parent is not None and top.parent.tag == "div" and not {"container", "split", "visit"} & set(top.parent.classes):
-        top = top.parent
-        if len([c for c in top.children if c.find("ul", "ol") is not None or c.tag in ("ul", "ol")]) > 1:
-            break
-    edits.append((top.start, top.start, f'<p class="example-note">{words}</p>\n'))
-    return structure.splice(html, sorted(edits)), found
-
-
-def sample_menu(html: str, said: str) -> list[tuple[int, int]]:
-    """Where the lists stand that `add` will mark "Example menu": dishes mostly nobody named, without a price."""
-    lists = [lst for lst in _lists(html, structure.tree(html)) if _names(lst)]
-    names = [n for lst in lists for n in _names(lst)]
-    if not names or any("menu__price" in n.classes for lst in lists for n in lst.walk()) or 2 * sum(_named(html, n, said) for n in names) >= len(names):
-        return []
-    return [(lst.start, lst.end) for lst in lists]
-
-
-def _fact_row(t: tuple, kinds: list[str]) -> str:
-    rows = [(t[3], t[1]) for k in kinds if k == "hours"] + [(t[4], t[2]) for k in kinds if k == "address"]
-    return '<dl class="fact-row">' + "".join(f"<div><dt>{dt}</dt><dd>{t[0]}{dd}</dd></div>" for dt, dd in rows) + "</dl>"
-
-
-def _where(html: str, t: tuple, kinds: list[str], section_id: str = "") -> str:
-    """The hours and the address, in the section that tells where to come, else in one of their own at the end."""
-    root = structure.tree(html)
-    sections = [s for s in structure.top_sections(root) if "hero" not in s.classes and s.find("h1") is None]
-    place = [s for s in sections if _PLACE.search(s.attrs.get("id") or "")]
-    timed = [s for s in place if _HOURS.search(s.attrs.get("id") or "")]
-    if len(kinds) == 2 and timed and timed[-1] is not place[-1]:  # a section for the hours and another for the way there
-        return _where(_where(html, t, ["address"]), t, ["hours"], timed[-1].attrs["id"])
-    if section_id:
-        place = [s for s in place if s.attrs.get("id") == section_id]
-    if place:
-        s = place[-1]
-        box = next((c for c in s.children if "container" in c.classes), s)
-        # In a row of two columns the facts go under the words, not into the photo's side.
-        column = next((c for c in box.children if "split" in c.classes), None)
-        if column is not None:
-            box = next((c for c in column.children if c.tag == "div" and c.find("img", "picture") is None), box)
-        actions = next((c for c in box.children if "actions" in c.classes), None)
-        at = actions.start if actions is not None else box.close
-        return structure.splice(html, [(at, at, _fact_row(t, kinds) + "\n")])
-    main = root.find("main")
-    if main is None:
-        return html
-    section = (f'<section class="section section--tint" id="visit"><div class="container"><div class="section__head"><h2>{t[5]}</h2></div>'
-               f'{_fact_row(t, kinds)}</div></section>\n')
-    edits = [(main.close, main.close, section)]
-    nav = next((n for n in root.walk() if "site-nav" in n.classes), None)
-    menu = nav.find("ul") if nav is not None else None
-    if menu is not None and 1 <= len(menu.children) <= 4 and all((a := li.find("a")) is not None and (a.attrs.get("href") or "").startswith("#") for li in menu.children):
-        edits.append((menu.close, menu.close, f'<li><a href="#visit">{t[5]}</a></li>'))
-    return structure.splice(html, sorted(edits))
-
-
 _DAY_OFF = re.compile(r"^(?:on )?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b.{0,12}\bclosed\b|^(?:понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)\b.{0,8}(?:выходн|закрыт)|"
                       r"^(?:երկուշաբթի|երեքշաբթի|չորեքշաբթի|հինգշաբթի|ուրբաթ|շաբաթ|կիրակի)\b.{0,8}փակ|^\S*شنبه.{0,8}تعطیل|^(?:يوم )?ال\S+.{0,8}مغلق", re.I)
 
 
-def _only_ours(html: str, language: str, said: str = "x") -> str:
-    """The page without samples the Builder wrote itself ("Mon – Fri: Example 7:00 – 18:00" in the footer): there is one set, ours.
-    A box left with only its heading goes too."""
-    word = re.escape(_T.get(_short(language), _T["en"])[0].strip().rstrip(":՝").strip())
-    mark = re.compile(rf"(?:^|[\s(–—:-]){word}\s*(?:[:՝)]|(?=\d))", re.I)
+_MARK = re.compile(r"(?:^|[\s(–—:-])(?:" + "|".join(re.escape(t[0].strip().rstrip(":՝").strip()) for t in _T.values()) + r")\s*(?:[:՝)]|(?=\d))", re.I)
+# What a template says where a detail belongs, without the word "Example": "Your street 1, your city", "123 Main Street", "[address]".
+_TEMPLATE = re.compile("|".join(re.escape(t[2]) for t in _T.values()) + r"|\b123 (?:main|example|any) (?:street|st|road)\b|"
+                       r"^\W*your (?:street|address|city|town|phone(?: number)?|email|opening hours)\b[^.!?]{0,25}$|"
+                       r"[\[{<](?:your |the )?(?:street|address|city|phone|email|hours|name|price)[^\]}>]{0,20}[\]}>]|^ваш(?:а|е)? (?:улица|адрес|город)\b[^.!?]{0,25}$|^ձեր (?:փողոցը|հասցեն|քաղաքը)[^։.!?]{0,25}$", re.I)
+
+
+def _stripped(html: str, said: str) -> str:
+    """The page without samples. A box left with only its heading goes too."""
     root = structure.tree(html)
     edits, held = [], []
     for n in root.walk():
@@ -258,7 +112,7 @@ def _only_ours(html: str, language: str, said: str = "x") -> str:
         text = " ".join(html_lib.unescape(structure.text_of(html, n)).split())
         box = n.parent if n.tag in ("dt", "dd") and n.parent is not None and n.parent.tag == "div" else n
         off = not _TIMES.search(said) and _DAY_OFF.search(" ".join(html_lib.unescape(structure.text_of(html, box)).split()))  # a day off nobody told us
-        if len(text) <= 90 and mark.search(text) or text.casefold() in _LINES or off:
+        if len(text) <= 90 and (_MARK.search(text) or _TEMPLATE.search(text)) or _LINES.get(text.casefold()) in KINDS or off:
             edits.append((box.start, box.end, ""))
             held.append(box)
     if not edits:
@@ -271,28 +125,14 @@ def _only_ours(html: str, language: str, said: str = "x") -> str:
     return structure.splice(html, sorted(set(edits)))
 
 
-def add(files: list[SiteFile], plan, said: str) -> tuple[list[SiteFile], list[str]]:
-    """A new site's files with the samples it may show, and their kinds. All on one page: the price list where it stands, the
-    hours and the address on the page that has a place for them, else on the home page."""
-    files = [f.model_copy(update={"content": _only_ours(f.content, plan.language, said)}) if f.encoding == "utf8" and extension(f.path) == "html" else f for f in files]
-    kinds = wanted(plan, said, files)
-    if not kinds:
-        return files, []
-    t, out, found = _T[_short(plan.language)], {}, []
-    pages = [f for f in files if f.encoding == "utf8" and extension(f.path) == "html"]
-    for f in pages:
-        html, new = _price_list(f.content, t, kinds, said)
-        if new and (not found or found == new):
-            out[f.path], found = html, new
-    places = [k for k in ("hours", "address") if k in kinds]
-    if places:
-        home = sorted(pages, key=lambda f: (not re.search(r"contact|visit|find|location", f.path), f.path != "index.html"))
-        for f in home[:1]:
-            html = out.get(f.path, f.content)
-            new = _where(html, t, places)
-            if new != html:
-                out[f.path], found = new, places + found
-    return [f.model_copy(update={"content": out[f.path]}) if f.path in out else f for f in files], found
+def strip(files: list[SiteFile], said: str) -> list[SiteFile]:
+    """A new site's files without any sample: a visitor never reads a made-up street, hour or price, marked or not."""
+    out = []
+    for f in files:
+        if f.encoding == "utf8" and extension(f.path) == "html" and (html := _stripped(f.content, said)) != f.content:
+            f = f.model_copy(update={"content": html})
+        out.append(f)
+    return out
 
 
 # ---- on a page that has them ---------------------------------------------------------------------------------------------

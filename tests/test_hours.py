@@ -42,7 +42,7 @@ def test_marked_examples_prices_and_what_was_already_live_stay():
     assert run("Make it blue", before={"index.html": PAGE}) == (PAGE, 0)
 
 
-def test_a_new_site_shows_the_marked_example_instead_of_invented_hours():
+def test_a_new_site_shows_no_hours_nobody_gave():
     from agent.pipeline import Models, run_pipeline
     from agent.schemas import MasterPlan, Review, SiteFiles
     from tests.fakes import FakeAgenTack, FakeLLM, plan, site
@@ -53,11 +53,11 @@ def test_a_new_site_shows_the_marked_example_instead_of_invented_hours():
     llm = FakeLLM([(MasterPlan, {**plan(), "language": "en", "style": "local", "useful_details": ["hours"]}), (SiteFiles, built), (Review, {**Review(passed=True, issues=[]).model_dump()})])
     events = list(run_pipeline("A bakery website with a menu and opening hours", llm=llm, agentack=FakeAgenTack().client(), models=Models("p", "b", "r")))
     home = next(f.content for f in events[-1].files if f.path == "index.html")
-    assert "7:00 am" not in home and "Mondays" not in home and "Example: Monday to Friday" in home
+    assert "7:00 am" not in home and "Mondays" not in home and "When to come" not in home and "Example" not in home
 
 
 def test_hours_nobody_gave_cost_no_fix_round():
-    """A live bakery paid two rounds: the Reviewer asked for the hours section that code itself fills with an example."""
+    """A live bakery paid two rounds: the Reviewer asked for an hours section, and the owner had given no hours."""
     from agent.pipeline import Models, run_pipeline
     from agent.schemas import Issue, MasterPlan, Review, SiteFiles
     from tests.fakes import FakeAgenTack, FakeLLM, plan, site
@@ -66,5 +66,5 @@ def test_hours_nobody_gave_cost_no_fix_round():
     llm = FakeLLM([(MasterPlan, {**plan(), "language": "en", "style": "local", "useful_details": ["hours"]}), (SiteFiles, site()), (Review, asked)])
     events = list(run_pipeline("A bakery website with opening hours", llm=llm, agentack=FakeAgenTack().client(), models=Models("p", "b", "r")))
     assert events[-1].type == "published" and not [e for e in events if e.type == "fixing"]
-    assert "Example: Monday to Friday" in next(f.content for f in events[-1].files if f.path == "index.html")
+    assert "Example" not in next(f.content for f in events[-1].files if f.path == "index.html")
     assert "no opening hours" in next(str(c) for c in llm.calls if "SiteFiles" in str(c))

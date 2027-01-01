@@ -77,7 +77,6 @@ bdi.price, .hours dd, .today b { font-variant-numeric: tabular-nums lining-nums;
 .eyebrow { font-weight: 700; font-size: .95rem; color: var(--accent-ink); margin-bottom: 1rem; }
 .lead { font-size: clamp(1.1rem, 1.5vw, 1.3rem); line-height: 1.55; max-width: 32rem; }
 .note { font-size: .875rem; color: var(--muted); margin-top: 1rem; }
-.note--examples { margin: -1.5rem 0 2rem; }
 .head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 1.5rem; margin-bottom: clamp(2.5rem, 5vw, 4rem); }
 .head, .title, .place__words, .visit__where { container-type: inline-size; }
 .head h2 { flex: 1 1 60%; font-size: clamp(2.4rem, 6vw, 5rem); font-size: clamp(2.25rem, min(6vw, calc(60vw / var(--long, 8))), 5rem); }
@@ -106,12 +105,14 @@ bdi.price, .hours dd, .today b { font-variant-numeric: tabular-nums lining-nums;
 .hero__media { grid-area: media; min-width: 0; }
 .hero__media img { width: 100%; height: 100%; object-fit: cover; }
 
-/* the cut-out: large, on a disc of the page's tint, its top tucked into the headline */
+/* the cut-out: large, its top tucked into the headline, on a disc of the page's tint. The disc is a circle around the whole
+   picture (--r its width / height, --k the circle's width / the picture's, from render.py), so its edge never crosses the object:
+   white multiplied onto two colours showed a plate half cream, half blue. */
 .hero--cut { overflow: hidden; }
 .hero--cut .today { align-self: start; margin-top: 2.5rem; }
-.hero--cut .hero__media { position: relative; align-self: start; margin-top: calc(-1 * min(3.5rem, 4vw)); }
-.hero--cut .hero__media img { position: relative; height: auto; max-height: 66vh; object-fit: contain; object-position: center top; mix-blend-mode: multiply; }
-.hero--cut .hero__media::before { content: ""; position: absolute; z-index: -1; width: min(96%, 46rem); aspect-ratio: 1; border-radius: 50%; inset-inline-end: -12%; top: -2%; background: var(--tint); }
+.hero--cut .hero__media { --size: min(100%, calc(66vh * var(--r, 1))); position: relative; align-self: start; margin-top: calc(-1 * min(3.5rem, 4vw)); }
+.hero--cut .hero__media img { position: relative; display: block; width: var(--size); height: auto; margin-inline: auto; mix-blend-mode: multiply; }
+.hero--cut .hero__media::before { content: ""; position: absolute; z-index: -1; width: calc(var(--size) * var(--k, 1.5)); aspect-ratio: 1; border-radius: 50%; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--tint); }
 
 /* a photo in one large shape, beside very large words */
 .hero--shape .hero__inner { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: 1fr auto auto auto auto 1fr; grid-template-areas: ". media" "kind media" "head media" "more media" "facts media" ". media"; min-height: min(56rem, calc(100vh - 5rem)); padding-block: 0; }
@@ -388,7 +389,7 @@ body:has(.opening) .site-header { background: var(--field); color: var(--on-fiel
 .look-evening .picks .head { flex-direction: column; align-items: center; }
 .look-evening .picks .head h2 { flex: none; }
 .look-evening .picks > .wrap > .rows { max-width: 56rem; margin-inline: auto; }
-.look-evening .picks .note, .look-evening .note--examples { text-align: center; }
+.look-evening .picks .note { text-align: center; }
 .look-evening .card img { aspect-ratio: 3 / 4; }
 .look-evening .card[style="--span:12"] img { aspect-ratio: 16 / 7; }
 .look-evening .card[style="--span:6"] img { aspect-ratio: 4 / 3; }
@@ -476,9 +477,7 @@ body:has(.opening) .site-header { background: var(--field); color: var(--on-fiel
   .hero .eyebrow { margin-bottom: .75rem; }
   .hero__inner, .hero--shape .hero__inner { padding-top: 1rem; }
   .look-evening .hero--shape .hero__inner { padding-top: 1.5rem; }
-  .hero--cut .hero__media img { max-height: 40vh; }
-  .hero--cut .hero__media { margin-bottom: .5rem; }
-  .hero--cut .hero__media::before { width: 82%; inset-inline-end: -8%; top: -6%; }
+  .hero--cut .hero__media { --size: min(100%, calc(40vh * var(--r, 1))); margin-bottom: .5rem; }
   .hero__more .lead { margin-bottom: 1.25rem; }
   .hero__more .actions .button { flex: 1 1 auto; }
   .hero--shape .hero__media, .look-morning .hero--shape .hero__media { height: 18rem; }

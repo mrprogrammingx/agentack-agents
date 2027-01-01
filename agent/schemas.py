@@ -77,7 +77,7 @@ class MasterPlan(BaseModel):
         default_factory=list, description="Concrete things the user asked for that the site must contain"
     )
     sells_items: bool = Field(default=False, description="True when the business sells things people buy by the item (bread, cakes, flowers, candles), not services")
-    products: list[Product] = Field(default_factory=list, description="With sells_items: every item they named, one each. When they named none, 3 or 4 plain examples of what such a business sells")
+    products: list[Product] = Field(default_factory=list, description="With sells_items: every item they named, one each. Empty when they named none: never one of your own")
     owner_facts: list[OwnerFact] = Field(default_factory=list, description="Every fact the person gave, one entry each; none may be left out")
     asked_to_go: list[str] = Field(
         default_factory=list,
@@ -227,8 +227,22 @@ class PhotoFit(BaseModel):
     same_trade: bool = Field(default=True, description="false if that is another kind of business than this one")
     welcoming: bool = Field(default=True, description="false if a new customer would not feel invited: gloomy, painful, dirty, empty or shabby")
     harsh: bool = Field(default=False, description="true for a hard close-up of a tool, instrument, machine or body part with neither a face nor the place to be seen")
+    near_face: bool = Field(default=False, description="true when somebody's face is the main subject or fills a good part of the picture, also half hidden behind a cup or hands; false for hands, for people seen whole in a room, and for no people")
+    one_dish: str = Field(default="", description="The one dish, bread, cake or snack that is the main subject, in 1 to 3 plain English words (\"ham sandwich\"); empty for several dishes, a laid table, a room, a drink, or no food")
     look: str = Field(default="fine", description="strong, fine or weak: how good the photo itself is, whatever it shows")
     fits: bool = Field(description="true only if the photo plainly shows something this business and topic is about")
+
+
+class Pair(BaseModel):
+    id: int
+    part_is_about: str = Field(default="", description="What this part of the page speaks of, at most 8 words")
+    belongs: bool = Field(description="true only if the photo plainly shows what the part speaks of")
+
+
+class PhotoPairs(BaseModel):
+    """Does each photo belong beside the words it stands with? (agent/beside.py)"""
+
+    pairs: list[Pair] = Field(default_factory=list)
 
 
 class Reworded(BaseModel):
@@ -245,8 +259,8 @@ class Rewordings(BaseModel):
 class Verdict(BaseModel):
     id: int
     states: str = Field(default="-", description="What it tells a customer that they could check, at most 8 words; - for none")
-    owner: str = Field(default="-", description="The owner's words that say so, copied; - for none")
-    kind: str = Field(description="ok, free, service, room, feature, number, rule, promise, making or people")
+    owner: str = Field(default="-", description="The owner's words that say so, copied, at most 8 words; - for none")
+    kind: str = Field(description="ok, free, service, room, feature, number, rule, promise, making, people, mood, area or guests")
     adds: str = Field(default="", description="Only when kind is not ok: the invented words, copied")
     instead: str = Field(default="", description="Only when kind is not ok: the text without them; empty to take it out")
 

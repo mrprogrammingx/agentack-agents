@@ -177,10 +177,10 @@ class FoodSite:
         draft = write.ask(self.llm, self.model, self.plan, self.request, self.said, issues, self.draft)
         same = (self.plan.request_language or self.plan.language).split("-")[0] == self.plan.language.split("-")[0]
         draft = write.grounded(draft, self.said, same)
-        if headline := orders.asked_headline(self.said):
+        if headline := (quoted := orders.asked_headline(self.said)):
             keeps = draft.headline_food and draft.headline_food.casefold() in headline.casefold()
             draft = draft.model_copy(update={"headline": headline[:90], **({} if keeps else {"headline_food": "", "headline_photo": ""})})
-        return write.checked_words(draft, self.clean)
+        return write.opening(write.checked_words(draft, self.clean), self.plan.site_name, bool(quoted))
 
     def _name(self, d: write.FoodDraft) -> str:
         name = self.plan.site_name.strip() or d.kind or d.headline

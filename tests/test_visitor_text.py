@@ -126,7 +126,7 @@ def test_only_the_owner_is_told_what_is_missing():
     events = list(run_pipeline("a bakery", llm=llm, agentack=FakeAgenTack().client(), models=Models("p", "b", "r")))
     done = next(e for e in events if e.type == "published")
     assert "ontact details" not in next(f.content for f in done.files if f.path == "index.html")
-    assert any("Visitors have no way to contact you" in str(e.data.get("text", "")) for e in events)
+    assert any("Visitors can't reach you through the site yet" in str(e.data.get("text", "")) for e in events)
 
 
 # ---- 3. the first screen holds together ------------------------------------------------------------------------------

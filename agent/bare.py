@@ -179,7 +179,7 @@ def labels(html: str) -> str:
                     alone = len(n.parent.children) == 1 and n.parent.tag in ("div", "section", "nav", "li")
                     edits.append((n.parent.start, n.parent.end, "") if alone else (n.start, n.end, ""))
         if not edits:
-            return html
+            return re.sub(r"([.!?։۔…])(?:\s+\.)+(?=\s*<)", r"\1", html)  # a full stop left of a sentence that went
         html = structure.splice(html, edits)
     return html
 

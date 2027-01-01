@@ -8,6 +8,7 @@ and fills in the URL. Agents never publish; the URL comes only from AgenTack's r
 
 import base64
 import contextvars
+import html as html_lib
 import logging
 import queue
 import re
@@ -15,10 +16,11 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 
-from agent import autofix, bare, checks, claims_fix, dead_ends, details, examples, facts, goods, hours, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, reword, section_styles, share, structure, usage, wording
+from agent import autofix, bare, beside, checks, cutoff, claims_fix, dead_ends, details, examples, facts, goods, hours, i18n, invented, keep, look, mend, mood, orders, owner_edits, pages, quality, render, repeats, reword, section_styles, share, structure, unnamed, usage, wording
 from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
@@ -367,7 +369,7 @@ def _run(
             plan.model_copy(update={"owner_facts": [v for f in owner_said if (v := facts.for_visitors(f, plan.language, plan.request_language or plan.language, orders.makes_sites(given))) is not None]}),
             request, said, guest=limits.kind == "trial", limits=limits, clean=read, owner=owner_said, images=images, leave_out=off,
             stock=None if own_photos else stock, exactly=dish_checker(llms.reviewer, models.reviewer, f"{plan.site_name}: {plan.summary}"),
-            fits=photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, language=plan.language, mood=plan.tone),
+            fits=photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, language=plan.language, mood=plan.tone, no_faces=True),
             agrees=scene_checker(llms.reviewer, models.reviewer), eyes=(llms.reviewer, models.reviewer),
         )
         try:
@@ -393,7 +395,7 @@ def _run(
             shop = plan.style == "shop"
             kinds = plan.photo_queries[:stock_photos.MAX_STOCK] if shop else []
             fits = photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, categories=kinds,
-                                 language=plan.language, mood=plan.tone)
+                                 language=plan.language, mood=plan.tone, owner_said=said or request)
             queries = plan.photo_queries[:stock_photos.MAX_STOCK if shop else stock_photos.MAX_SITE]
             roles: list[str] = []
             if shop and len(queries) < stock_photos.MAX_STOCK and any(_ABOUT_PAGE.search(p.path) for p in plan.pages):
@@ -524,7 +526,7 @@ def _run(
     live = list(current_files or []) if follow_up else []
     guarded = keep.owner_facts(history, live, asked) if live else owner
     if not follow_up:
-        plan = plan.model_copy(update={"headline": orders.asked_headline(given) or wording.true_headline(plan.headline, given)})
+        plan = plan.model_copy(update={"headline": orders.asked_headline(given) or wording.headline_without_claims(wording.true_headline(plan.headline, given), given)})
     for_site = [v for f in owner if (v := facts.for_visitors(f, plan.language, plan.request_language or plan.language, orders.makes_sites(given))) is not None]
     plan = plan.model_copy(update={"owner_facts": for_site})
 
@@ -591,7 +593,7 @@ def _run(
         with _timed("reviewing"):
             return reviewer.review(
                 llms.reviewer, models.reviewer, request, plan, food_build.without_css(owner_edits.brief(as_published(attempt.files), their_files)), follow_up,
-                made_up=attempt.built.made_up, images=notes, restyle=restyle, doubts=attempt.doubts, limits=limits,
+                made_up=attempt.built.made_up, images=[n for n in notes if n.path not in misplaced], restyle=restyle, doubts=attempt.doubts, limits=limits,
                 asked=issues if attempt.round else None, design=food.review_note() if food is not None else food_build.REVIEW_NOTE if food_css is not None else "",
             )
 
@@ -607,8 +609,12 @@ def _run(
         if theirs:
             attempt.review.issues = [i for i in attempt.review.issues if i not in theirs]
             attempt.review.passed = attempt.review.passed or not attempt.review.issues
-        if no_hours and "hours" in plan.useful_details:  # code adds the marked example at the end (agent/examples.py): no paid round asks for hours
+        if no_hours and "hours" in plan.useful_details:  # the owner gave none: the answer after the build asks for them, and no paid round does
             attempt.review.issues = [i for i in attempt.review.issues if i.category.strip().lower() == "safety" or not hours.about(i.detail)]
+            attempt.review.passed = attempt.review.passed or not attempt.review.issues
+        if ours and not follow_up and details.unreachable(f"{request}\n{given}", first_plan.owner_facts, plan.site_name):
+            # No contact was given, so none can be missing. (A live build paid 20 cents for "phone and mailto links prominent".)
+            attempt.review.issues = [i for i in attempt.review.issues if i.category.strip().lower() == "safety" or not _ABOUT_REACHING.search(i.detail)]
             attempt.review.passed = attempt.review.passed or not attempt.review.issues
         # What it found invented is corrected where it stands. One that can't be placed is never worth a round.
         found = [n for n in attempt.review.not_given[:12] if not dead_ends.may_stay(n.words)]
@@ -677,8 +683,33 @@ def _run(
         by_owner = [("fact", w.text) if what == "gone" else ("back", w.was) for what, w in guard.missing(attempt.files)]
         return [*by_owner, *keep.lost(live, attempt.files, asked, guarded)], bad
 
-    checker = food_reader or invented.Checker(llms.builder, models.builder, f"{history}\n{known}".strip(), plan.site_name, before,
-                               menu=not follow_up and "menu" in examples.wanted(plan, given, []), backup=(llms.reviewer, models.reviewer), readings=1 if follow_up else 2)
+    checker = food_reader or invented.Checker(llms.builder, models.builder, f"{history}\n{known}".strip(), plan.site_name, before, backup=(llms.reviewer, models.reviewer), readings=1 if follow_up else 2)
+
+    # New sites in the usual design: each photo beside words about what it shows, and nothing said twice in one section.
+    places = beside.Checker(llms.reviewer, models.reviewer, given, alts) if ours and not follow_up and food is None and any("images/stock-" in p for p in alts) else None
+    misplaced: set[str] = set()
+
+    def in_place(files: list[SiteFile], wrong: set) -> list[SiteFile]:
+        files, n = beside.without(files, wrong)
+        if n:
+            written = " ".join(f.content for f in files if f.encoding == "utf8")
+            gone = {p for _, p in wrong if p not in written}
+            misplaced.update(gone)
+            files = [f for f in files if f.path not in gone]
+            log.info("pipeline.photos_out_of_place photos=%d", n)
+        return files
+
+    def once(files: list[SiteFile]) -> list[SiteFile]:
+        if not ours or follow_up or food is not None:
+            return files
+        files, n = repeats.once(files, owner, plan.site_name)
+        if n:
+            log.info("pipeline.said_twice texts=%d", n)
+            files = working_links(whole(files, put_back=False))
+        return files
+
+    told_little = (ours and not follow_up and food is None and not own_photos and (plan.request_language or plan.language) == plan.language
+                   and unnamed.few_facts(given, plan.site_name, first_plan.owner_facts))
 
     def only_theirs(files: list[SiteFile], round_: int) -> list[SiteFile]:
         """The site without what the owner never said (agent/invented.py): each sentence read once per build."""
@@ -686,16 +717,26 @@ def _run(
         if not ours:
             return files
         try:
-            with _timed("fact_check"), usage.finishing() if stopped else nullcontext():
+            with _timed("fact_check"), usage.finishing() if stopped else nullcontext(), ThreadPoolExecutor(max_workers=1) as pool:
+                looked = pool.submit(contextvars.copy_context().run, places.misfits, files) if places is not None else None  # beside it: no second wait
                 clean, n = checker.clean(files)
+                wrong = looked.result() if looked is not None else set()
         except LLMError as exc:
             log.warning("pipeline.limit at=fact_check code=%s", exc.code)
             stopped = True
             return files
         if n:
             log.info("pipeline.invented round=%d texts=%d", round_, n)
-            clean = whole(clean, files)
-        return clean
+        if wrong:
+            clean = in_place(clean, wrong)
+        if told_little:  # no list of services or goods where the owner named none
+            clean, unnamed_ = unnamed.without(clean, f"{request}\n{given}")
+            if unnamed_:
+                log.info("pipeline.never_named round=%d items=%d", round_, unnamed_)
+                n += unnamed_
+        if n or wrong:
+            clean = working_links(whole(clean, files))
+        return once(clean)
 
     started = time.monotonic()
     stopped = False  # a limit or a failed call once a page exists: nothing more is bought, the best page is published
@@ -718,7 +759,7 @@ def _run(
                 built = yield from _build_streaming(
                   (lambda on_file: food.again(issues) if rounds else food_built) if food is not None else lambda on_file: builder.build(
                       llms.builder, models.builder, plan, request, issues, base,
-                      limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours, restyle=restyle,
+                      limits=limits, images=[n for n in notes if n.path not in misplaced], made_up=made_up, on_file=on_file, base_css=ours, restyle=restyle,
                       changes_only=changes_only or food_css is not None or (fix_changes_only and rounds > 0),
                       previous=repaired.built if repaired else None, design=food_build.CHANGE_NOTE if food_css is not None else "",
                   ),
@@ -730,8 +771,11 @@ def _run(
             log.warning("pipeline.limit at=building round=%d code=%s", rounds, exc.code)
             stopped, attempt = True, attempts[-1]
         if built is not None:  # a round the limit stopped adds no version: the choice below takes the earlier one
+            if rounds >= MAX_FIX_ROUNDS and not follow_up and (shut := cutoff.closed(built.files, plan.site_name)) != built.files:
+                log.warning("pipeline.cut_off_closed round=%d", rounds)  # no round left to ask for it again
+                built = built.model_copy(update={"files": shut})
             # Before the clean-up as well, which writes the share card and the like from the pages' own words.
-            start = guard.restore([f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry)
+            start = guard.restore([f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + [f for f in carry if f.path not in misplaced])
             files = no_empty_values(for_visitors_only(start))
             files, fixed = autofix.autofix_food(
                 files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language, alts=alts,
@@ -789,6 +833,8 @@ def _run(
                     claims = quality.unprovided_claims(files, given, before) if n else claims
                     if claims:  # what rewording couldn't save goes: one sentence less, not a round more
                         files, cut = wording.strip_claims(files, known, headings=True)
+                        if not follow_up and not asked_headline and (told := wording.true_h1(files, known, plan.site_name)) != files:
+                            files, cut = told, cut + 1
                         if cut:
                             log.info("pipeline.claims_cut round=%d texts=%d", rounds, cut)
                             claims = quality.unprovided_claims(files, given, before)
@@ -878,6 +924,9 @@ def _run(
             if chosen is None:
                 yield _against_the_rules(next(p for a in open_ones for p in checks.upload_problems(a.files, limits)), limits)
                 return
+            if not follow_up and (shut := cutoff.closed(chosen.files, plan.site_name)) != chosen.files:
+                log.warning("pipeline.cut_off_closed round=%d", chosen.round)
+                chosen.files = whole(shut)
             if chosen.check_issues:
                 log.warning("pipeline.published_with n=%d broken=%d", len(chosen.check_issues), chosen.broken)
             if chosen.review is None:
@@ -934,20 +983,23 @@ def _run(
                 log.info("pipeline.claims_cut texts=%d left=%d", cut, len(still))
         # The last look at the words: no instruction to us, no label with only a dash.
         was, unsaid = chosen.files, 0
-        if ours:  # opening hours nobody gave go; a new site gets the marked example instead
+        if ours:  # opening hours nobody gave go
             chosen.files, unsaid = hours.only_given(was, f"{history}\n{given}\n{said or ''}", before)
             if unsaid:
                 log.info("pipeline.hours_not_given texts=%d", unsaid)
         chosen.files = working_links(no_empty_values(for_visitors_only(chosen.files)))
         if chosen.files != was:
             chosen.files = whole(chosen.files, was)
-        # Samples of what a new site still lacks, clearly marked; on a change, the real detail in place of its sample.
-        if food is not None:  # a part the owner gave nothing for is not there, so no sample stands in for it
+        # A new site shows no sample of what its owner didn't give; on a change, the real detail takes the place of an old one.
+        if food is not None:  # a part the owner gave nothing for is not there
             pass
         elif ours and not follow_up:
-            chosen.files, samples = examples.add(chosen.files, plan, given)
-            if samples:
-                log.info("pipeline.examples kinds=%s", ",".join(samples))
+            was = chosen.files
+            chosen.files = examples.strip(was, given)
+            if chosen.files != was:
+                log.info("pipeline.examples_out")
+                chosen.files = working_links(whole(chosen.files, was))
+            chosen.files = once(chosen.files)
             chosen.files = [f.model_copy(update={"content": look.main_button(f.content)}) if f.encoding == "utf8" and checks.extension(f.path) == "html" else f for f in chosen.files]
         elif follow_up and ours and not restyle and not images and (alone := examples.only_details(chosen.files, before, request)):
             log.info("pipeline.only_details")
@@ -1037,6 +1089,12 @@ def _run(
         while samples and also and len(f"{add} {details.line(also, talk)}") > 355:
             also = also[:-1]  # the examples say most of it: the rest only as far as there is room
         add = " ".join(filter(None, [add, details.line(also, talk)]))
+        if ours and not follow_up and details.unreachable(f"{request}\n{given}", first_plan.owner_facts, plan.site_name):
+            # Nothing to reach them by: what helps most and a sentence to send, before any other line.
+            rest = " ".join(filter(None, [details.picture_line(unshown, talk), details.left_out_line(left_out_count, over_limit, talk, unchecked),
+                                          details.no_form_line(talk) if form_left_out else ""]))
+            told, ready = details.most_useful(f"{request}\n{given}", plan.style, talk, room=355 - len(rest) if rest else 360)
+            add = f"{told} {rest}".strip()
         kept = [m for m in built.made_up if not examples.marked(m.value)]
         built = built.model_copy(update={"made_up": [*examples.told(samples, talk, plan.language), *kept]}) if samples or len(kept) < len(built.made_up) else built
         # What the owner gave and the site doesn't show comes before everything else, with a message that adds it.
@@ -1045,8 +1103,12 @@ def _run(
         if removed_pages:
             titles = [p.title for p in plan.pages if p.path in removed_pages]
             built = built.model_copy(update={"summary": pages.without_pages(built.summary, titles)})
+        about = plan
+        if ours and not follow_up:  # the answer says no more of the business than its owner did ("by Dubai's creek, for locals and visitors")
+            about = plan.model_copy(update={"summary": _theirs(plan.summary, given)})
+            built = built.model_copy(update={"summary": _theirs(built.summary, given)})
         yield Event("summary", summary_event(
-            built, plan, chosen.files, ask_photos=not follow_up and not own_photos, add=add, ready=ready,
+            built, about, chosen.files, ask_photos=not follow_up and not own_photos, add=add, ready=ready,
             first=details.own_work_line(given, talk) if not follow_up and not own_photos and any(n.role.startswith("stock photo") for n in notes) else "",
         ))
         yield Event("preview", {"url": result.url, "round": chosen.round})
@@ -1057,6 +1119,16 @@ def _run(
             internal={} if base_version is None else {"owner_edits": by_hand.after(chosen.files).as_dict()},
         )
         return
+
+
+_ABOUT_REACHING = re.compile(r"\b(?:mailto|tel:|phone|e-?mail|whats ?app|contact (?:details?|links?|info\w*|method|form|button)|call[- ]to[- ]action to (?:call|contact)|way to (?:contact|reach|call))", re.I)
+
+
+def _theirs(summary: str, given: str) -> str:
+    """The summary without the sentences that claim what the person never said."""
+    page = lambda s: [SiteFile(path="index.html", content=f"<p>{html_lib.escape(s)}</p>")]  # noqa: E731
+    parts = re.findall(r".+?(?:[.!?؟։۔。]+(?=\s|$)|$)\s*", summary or "", re.S)
+    return "".join(p for p in parts if not quality.unprovided_claims(page(p), given)).strip()
 
 
 def _dark_page(plan: MasterPlan) -> bool:
@@ -1131,8 +1203,8 @@ _NO_CONTACT = ("Missing: any contact. No sentence, heading or button may ask vis
                "order or RSVP, nor name a host to ask: they have no way to. Leave that part out, and say nothing about what is missing.")
 _NO_ADDRESS = "Missing: the address. Don't promise it or say to ask for it; name the place only as the person did."
 _NOT_GIVEN = {("contact",): _NO_CONTACT, ("address",): _NO_ADDRESS, ("contact", "address"): f"{_NO_CONTACT} {_NO_ADDRESS}"}
-_NO_HOURS = ("The owner gave no opening hours: write no days or times, and no section or list for them. A marked example is added in code; "
-             "its absence is no fault.")
+_NO_HOURS = ("The owner gave no opening hours: write no days or times, and no section or list for them. "
+             "Their absence is no fault.")
 _ABOUT_PAGE = re.compile(r"(?:^|/)about(?:[-_]us)?\.html?$", re.IGNORECASE)
 
 
@@ -1261,6 +1333,8 @@ def summary_event(
         if made_up:
             text = clip(text + " Some details are made up; replace them with real ones.", 400)
     if add:
+        if re.search(r"\w$", text):  # "A bakery in Lisbon Visitors can't ..."
+            text += "։" if re.search(r"[\u0531-\u0587]$", text) else "."
         add = clip(add, 360)
         text = f"{whole_sentences(text, 399 - len(add))} {add}"
     if first:  # then what is still missing, then as much of the description as fits

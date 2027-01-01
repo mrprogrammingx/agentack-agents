@@ -35,8 +35,9 @@ from threading import Lock
 from urllib.parse import urlparse
 
 import httpx
+from PIL import Image
 
-from agent.checks import Limits, file_bytes
+from agent.checks import Limits, extension, file_bytes
 from agent.images import ImageError, ImageNote, _encode, _safe_name, text_heavy, too_dark
 from agent.llm import image_block
 from agent.schemas import PhotoFit, SiteFile
@@ -204,10 +205,53 @@ def other_trade(tags: str, business: str) -> str | None:
     return None
 
 
+# One particular dish or snack: beside a business it says "this is what you get here".
+_DISH = re.compile(
+    r"\b(?:sandwich(?:es)?|burgers?|hamburgers?|pizzas?|sushi|steaks?|hot ?dogs?|french fries|tacos?|burritos?|kebabs?|pasta|spaghetti|lasagn[ae]|noodles|ramen|salads?|soups?|omelett?es?|"
+    r"pancakes?|waffles?|croissants?|doughnuts?|donuts?|muffins?|cupcakes?|cakes?|pies?|cookies?|biscuits?|ice cream|toasts?|bagels?|curry|dumplings?|ribs|sausages?|ham|bacon|salmon|shrimps?|lobster|oysters?)\b", re.I)
+_FACE = re.compile(r"\b(?:faces?|portraits?|headshots?|eyes?|smil(?:e|es|ing)|selfies?|model|beauty|freckles|lips|girl|boy|young woman|pretty woman|handsome)\b", re.I)
+_SOMEBODY = re.compile(r"\b(?:wom[ae]n|m[ae]n|girls?|boys?|person|lady|guy|child(?:ren)?|couple|she|he|friends)\b(?:\W+\w+){0,4}?\W+(?:drink|sip|smil|look|laugh|eat|bit|tast|smell|gaz|enjoy)\w*", re.I)
+
+
+def foreign_dish(words: str, said: str) -> str | None:
+    """The dish these words (a photo's tags, or what the check saw) name and the owner (`said`) never did."""
+    def stem(w: str) -> str:
+        return re.sub(r"(?:es|s)$", "", w.lower())
+
+    told = {stem(w) for w in re.findall(r"[a-z]+", said.lower())}
+    return next((m[0] for m in _DISH.finditer(words) if not {stem(w) for w in m[0].split()} & told), None)
+
+
+def near_face(words: str) -> bool:
+    """A description or tags of somebody's face close up ("Woman drinking from a white cup")."""
+    return bool(_FACE.search(words) or _SOMEBODY.search(words))
+
+
 def _alike(one: str, other: str) -> bool:
     """Two photos with mostly the same library tags."""
     a, b = (set(re.findall(r"\w+", t.lower())) for t in (one, other))
     return bool(a and b) and len(a & b) >= 0.6 * min(len(a), len(b))
+
+
+def _colours(data: bytes) -> list[float]:
+    """How much of a picture each of 216 colours fills; nothing for one that is mostly a single colour (a cup on white), which
+    says little of the scene, or that doesn't open."""
+    try:
+        small = Image.open(io.BytesIO(data)).convert("RGB").resize((96, 96))
+    except (OSError, ValueError):
+        return []
+    out = [0] * 216
+    for n, (r, g, b) in small.getcolors(96 * 96):
+        out[r * 6 // 256 * 36 + g * 6 // 256 * 6 + b * 6 // 256] += n
+    return [n / 9216 for n in out] if max(out) <= 9216 // 2 else []
+
+
+SAME_SHOOT = .9  # two pictures of one shoot share .95 and more of their colours, different ones of our sites at most .87
+
+
+def same_shoot(one: list[float], other: list[float]) -> bool:
+    """The same cup on the same table, once from the left and once from the right (a live café showed it twice)."""
+    return sum(map(min, one, other)) >= SAME_SHOOT
 
 
 class Stock:
@@ -246,13 +290,14 @@ class Stock:
         used_urls: set[str] = set()
         used_alts: list[str] = []
         used_data: set[str] = set()  # the same picture can sit at two addresses
+        used_looks = [_colours(base64.b64decode(f.content)) for f in existing or [] if f.encoding == "base64" and extension(f.path) in ("webp", "jpg", "jpeg", "png")]
         first_found = False
         lock = Lock()
 
         def look(i: int, share: int):
             try:
                 return self._one(queries[i], share, used_urls, used_data, fits, categories or [], summary,
-                                 hero=shop and i == 0, used_alts=used_alts, first=i == 0, lock=lock, bright=bright, asked=asked)
+                                 hero=shop and i == 0, used_alts=used_alts, first=i == 0, lock=lock, bright=bright, asked=asked, used_looks=used_looks)
             except (httpx.HTTPError, ImageError, ValueError, KeyError, TypeError) as exc:
                 log.info("stock.skip reason=%s", type(exc).__name__)
                 return None
@@ -335,7 +380,7 @@ class Stock:
     def _one(self, query: str, max_bytes: int, used_urls: set[str], used_data: set[str], fits: Fits | None = None,
              categories: list[str] | None = None, summary: str = "", hero: bool = False,
              used_alts: list[str] | None = None, first: bool = False, lock=None, bright: bool = False,
-             asked: str | None = None):
+             asked: str | None = None, used_looks: list | None = None):
         if asked is not None and holiday(query, asked):
             query = " ".join(_HOLIDAY.sub(" ", query).split()) or query
         wanted, looked = f"{query} {summary}", 0
@@ -359,6 +404,9 @@ class Stock:
                 continue
             if asked is not None and holiday(alt, asked):
                 log.info("stock.holiday")
+                continue
+            if (off := getattr(fits, "off_tags", None)) and off(alt):
+                log.info("stock.face_or_dish")
                 continue
             if off_season(alt, wanted):
                 log.info("stock.off_season")
@@ -391,6 +439,10 @@ class Stock:
                     if text_heavy(data):  # signs, labels, a poster: cheap, so before the vision question
                         log.info("stock.text_heavy")
                         continue
+                    colours = _colours(data)
+                    if any(same_shoot(colours, used) for used in list(used_looks or ())):
+                        log.info("stock.same_shoot")
+                        continue
                     if (first or bright) and too_dark(data):
                         log.info("stock.too_dark")
                         continue
@@ -404,18 +456,26 @@ class Stock:
                         if not answer:
                             log.info("stock.unfit")
                             continue
+                    with lock:  # the searches run side by side
+                        if any(same_shoot(colours, used) for used in used_looks or ()):
+                            log.info("stock.same_shoot")
+                            continue
+                        if used_looks is not None:
+                            used_looks.append(colours)
                     return data, dims, re.sub(r"\s+", " ", alt).strip()[:60]
         return None
 
 
 def photo_checker(llm, model: str, summary: str, categories: list[str] | None = None, language: str = "",
-                  mood: str = "") -> Fits:
+                  mood: str = "", owner_said: str | None = None, no_faces: bool = False) -> Fits:
     """A `fits` for Stock.photos, made once per build: asks `llm` (a vision model) one yes/no question per
     photo, at most MAX_FIT_CHECKS times. A "no" on any part (subject, season, mood) skips the photo. After the first
     error (the model can't see images, a timeout, a bad answer) the check is off for the rest of the build and the
     answer is None: nobody looked, so the caller goes by the photo's tags. The same answer describes the photo (`fits.seen`). `mood`: the site's tone. `categories`: the kinds of
     goods a shop sells (the plan's), so a photo of other goods doesn't fit; `language`: the site's language, so a
-    photo whose subject is text in another one doesn't fit."""
+    photo whose subject is text in another one doesn't fit. `owner_said`: everything the owner told (a business that is no food
+    place): a photo of one dish they never named is refused, for a ham sandwich beside a guest house's restaurant says that it
+    serves ham sandwiches. `no_faces`: no stranger's face close up (a food place shows food, hands, a table or the room)."""
     system = (
         "You check stock photos for a small business's website. Answer whether the photo fits: it must "
         "plainly show something this business and the search are about. A photo of an unrelated trade or "
@@ -442,6 +502,7 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
         "gloom, an empty or shabby room: no. harsh: is it a hard close-up of a tool, an instrument or a machine (a comb pulled through hair, scissors, a drill, a needle), or of a "
         "body part, with neither a face nor the place to be seen? Hands with dough, food or flowers are not harsh. "
         "A photo with Christmas, Easter, Valentine's or Halloween things (a poinsettia included) does not fit unless the search or the business names that holiday. "
+        "near_face: is somebody's face the main subject or a good part of the picture? one_dish: the single dish or snack it is about, if it is about one. "
         "others_work, for any site: is a book cover or magazine with its title, somebody's painting or illustration, or a "
         "product with its brand plainly to be seen? fits is true only when the three are true and others_work is false. "
         "look: judge the photo itself as an art director who must show it very large. strong: sharp, well lit, natural colours, one "
@@ -485,6 +546,13 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
             if answer.get("harsh") or not answer.get("welcoming", True) or not answer.get("same_trade", True):
                 log.info("stock.not_welcoming harsh=%s same_trade=%s", bool(answer.get("harsh")), bool(answer.get("same_trade", True)))
                 return False
+            seen = f"{answer.get('shows') or ''} . {answer.get('alt') or ''}"
+            if no_faces and (answer.get("near_face") or near_face(seen)):
+                log.info("stock.face")
+                return False
+            if owner_said is not None and (dish := str(answer.get("one_dish") or "").strip()) and not _told(dish):
+                log.info("stock.unnamed_dish")
+                return False
             return all(answer.get(k, True) for k in ("subject", "season", "mood")) and not answer.get("others_work") \
                 and bool(answer.get("fits"))
         except Exception as exc:  # never a failed build, never a site without photos
@@ -493,6 +561,12 @@ def photo_checker(llm, model: str, summary: str, categories: list[str] | None = 
             log.warning("stock.fit_off")
             return None
 
+    def _told(dish: str) -> bool:
+        """The owner named this dish, or a food of its kind; without letters of its language to compare, its kinds decide."""
+        told = {w[:5] for w in re.findall(r"[a-z]{3,}", f"{owner_said} {' '.join(categories or [])}".lower())}
+        return any(w[:5] in told for w in re.findall(r"[a-z]{3,}", dish.lower()))
+
+    fits.off_tags = lambda tags: no_faces and near_face(tags) or owner_said is not None and bool(foreign_dish(tags, f"{owner_said} {' '.join(categories or [])}"))
     fits.strong = {}  # photo -> good enough to fill a screen
     fits.seen = {}  # photo -> its alt text, from the same answer
     return fits

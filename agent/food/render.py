@@ -6,6 +6,7 @@ The owner's logo stands in the header and the footer, and every photo of theirs 
 in the gallery.
 A section with nothing to say is left out."""
 
+import math
 import re
 from html import escape
 from pathlib import Path
@@ -20,6 +21,7 @@ from agent.schemas import SiteFile
 CSS = (Path(__file__).parent / "food.css").read_text(encoding="utf-8")
 MARK = "/* agentack-style: food */"
 MIN_WIDE, MIN_SIDE, MIN_CUT = 1100, 640, 700  # px: a full-width photo, a large shape, a cut-out
+DISC = 1.05  # the disc behind a cut-out: a circle around the whole picture, and a little more
 MIN_LIGHT = 0.3  # a darker photo never opens the page, in any look: the food must be clearly seen
 HYPHENATES, LONG_WORD = ("de", "ru", "uk"), 13  # headline words this long may break at a syllable
 HOME_ITEMS, ITEMS_FOR_A_PAGE, FACTS_FOR_A_PAGE, MAX_ITEM_PHOTOS = 5, 4, 4, 8
@@ -298,10 +300,6 @@ def _items(site: Site, items: list[Item], most: int = 4, feature: bool = False) 
     return "\n".join(out)
 
 
-def _example_line(site: Site) -> str:
-    return f'<p class="note note--examples">{t(site.c.examples_note)}</p>' if site.c.examples_note else ""
-
-
 def _actions(site: Site) -> str:
     out = []
     if site.items:
@@ -322,8 +320,8 @@ def _facts_strip(site: Site) -> str:
 
 def _hero(site: Site) -> str:
     c = site.c
-    head = c.headline or c.name
-    kind = f'<p class="eyebrow">{t(c.kind)}</p>' if c.kind and _plain(c.kind) != _plain(c.name) else ""
+    head = c.headline or c.kind or c.name  # the name stands in the header already
+    kind = f'<p class="eyebrow">{t(c.kind)}</p>' if c.kind and c.headline and _plain(c.kind) != _plain(c.name) else ""
     intro = f'<p class="lead">{t(c.intro)}</p>' if c.intro else ""
     words_ = (f'<div class="hero__words">\n{kind}\n<h1 class="size-{_length(head)}" style="{_fit(head, c.language)}"{_hyphens(head, c.language)}>{t(head)}</h1>\n'
               f'<div class="hero__more">{intro}{_actions(site)}</div>\n</div>')
@@ -331,7 +329,8 @@ def _hero(site: Site) -> str:
         media = f'<div class="hero__art">{shapes.svg(c.shape or shapes.BY_LOOK[c.look])}</div>'
     else:
         note = "" if site.hero.owner else f'<figcaption class="sr">{t(site.w["photos"])}</figcaption>'
-        media = f'<figure class="hero__media">{_img(site.hero, lazy=False)}{note}</figure>'
+        disc = f' style="--r:{site.hero.width / site.hero.height:.3f};--k:{DISC * math.hypot(1, site.hero.height / site.hero.width):.3f}"' if site.hero_shape == "cut" else ""
+        media = f'<figure class="hero__media"{disc}>{_img(site.hero, lazy=False)}{note}</figure>'
     whose = " hero--own" if site.hero and site.hero.owner else ""
     return (f'<section class="hero hero--{site.hero_shape}{whose}">\n<div class="hero__inner">\n{words_}\n{media}\n'
             f'{_facts_strip(site)}\n</div>\n</section>')
@@ -355,7 +354,7 @@ def _highlights(site: Site) -> str:
     title = site.c.items_title or site.w["highlights"]
     plain = "" if pictured else " picks--list"
     return (f'<section class="section picks{plain}" id="menu">\n<div class="wrap">\n<div class="head"><h2 style="--long:{_long(title)}">{t(title)}</h2>{more}</div>\n'
-            f'{_example_line(site)}\n{_items(site, chosen, feature=True)}\n</div>\n</section>')
+            f'\n{_items(site, chosen, feature=True)}\n</div>\n</section>')
 
 
 def _moment(site: Site) -> str:
@@ -390,7 +389,7 @@ def _menu(site: Site, level: str = "h2") -> str:
         top = f'<div class="title"><h1 style="--long:{_long(site.w["menu"])}">{t(site.w["menu"])}</h1></div>'
     else:
         top = ""
-    return (f'<section class="section menu{" menu--page" if level == "h1" else ""}" id="menu">\n<div class="wrap">\n{top}{jump}\n{_example_line(site)}\n'
+    return (f'<section class="section menu{" menu--page" if level == "h1" else ""}" id="menu">\n<div class="wrap">\n{top}{jump}\n\n'
             + "\n".join(blocks) + "\n</div>\n</section>")
 
 
@@ -604,7 +603,7 @@ def _page(site: Site, page: str, title: str, body: str) -> str:
     c = site.c
     lang = code(c.language)
     *_, fonts = looks.fonts(c.look, c.language)
-    about = c.intro or c.kind
+    about = c.intro or ". ".join(x.strip(" .") for x in (c.headline, c.kind) if x)
     meta = f'<meta name="description" content="{t(about)}">\n' if about else ""
     return (f'<!DOCTYPE html>\n<html lang="{t(c.language)}" dir="{"rtl" if lang in RTL else "ltr"}">\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n'

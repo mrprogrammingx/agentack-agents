@@ -31,7 +31,8 @@ def facts(data: bytes) -> dict:
 
 
 def cut_out(data: bytes) -> Image.Image:
-    """A plain-background picture with that background made pure white and cut close to its subject."""
+    """A plain-background picture with that background made pure white and cut close to its subject. A soft shadow that runs
+    out of the picture fades before the edge; it used to end in a straight line on the page."""
     im = _open(data)
     edge = _border(im)
     bands = []
@@ -45,4 +46,22 @@ def cut_out(data: bytes) -> Image.Image:
     if not box:
         return clean
     pad = round(max(clean.size) * .012)
-    return clean.crop((max(0, box[0] - pad), max(0, box[1] - pad), min(clean.width, box[2] + pad), min(clean.height, box[3] + pad)))
+    return _faded(clean.crop((max(0, box[0] - pad), max(0, box[1] - pad), min(clean.width, box[2] + pad), min(clean.height, box[3] + pad))))
+
+
+def _faded(im: Image.Image, share: float = .1) -> Image.Image:
+    """The picture with its pale, grey pixels running into white towards the edges. What is dark or coloured stays."""
+    w, h = im.size
+    def ramp(n: int) -> list[int]:
+        reach = max(1, round(n * share))
+        return [round(255 * max(0.0, 1 - min(i, n - 1 - i) / reach)) for i in range(n)]
+    across, down = Image.new("L", (w, 1)), Image.new("L", (1, h))
+    across.putdata(ramp(w))
+    down.putdata(ramp(h))
+    near = ImageChops.lighter(across.resize((w, h)), down.resize((w, h)))
+    r, g, b = im.split()
+    low = ImageChops.darker(ImageChops.darker(r, g), b)
+    high = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    pale = low.point([min(255, max(0, (v - 190) * 255 // 40)) for v in range(256)])
+    grey = ImageChops.subtract(high, low).point([max(0, 255 - v * 8) for v in range(256)])
+    return Image.composite(Image.new("RGB", im.size, "white"), im, ImageChops.multiply(near, ImageChops.multiply(pale, grey)))

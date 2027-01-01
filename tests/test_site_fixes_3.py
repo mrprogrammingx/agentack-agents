@@ -224,7 +224,9 @@ def test_the_published_reply_lists_missing_details_and_a_follow_up_adds_them():
     llm = FakeLLM([(MasterPlan, FA_PLAN), (SiteFiles, built("<p>دندانپزشکی</p>", "الف " * 200)), (Review, review())])
     first = list(run_pipeline("سایت دندانپزشکی", llm=llm, agentack=agentack.client(), models=MODELS))
     text = next(e.data["text"] for e in first if e.type == "summary")
-    assert len(text) <= 400 and text.endswith("اطلاعات واقعی را برایم بفرستید.") and "ساعات کاری، نشانی" in text  # both stand there as examples
+    # nothing to reach them by: what helps most, and a sentence to send (details.most_useful); no sample on the site
+    assert len(text) <= 400 and "شمارهٔ تلفن، واتساپ یا ایمیل، نشانی و ساعات کاری" in text and "مثلاً بنویسید: «تلفن ما 555 0100 است" in text
+    assert "555 0100" not in first[-1].files[0].content
     assert "جزئیاتی" not in first[-1].files[0].content  # never on the page
 
     message = "نشانی: خیابان آزادی ۱۲. ساعات کاری ۹ تا ۱۷"

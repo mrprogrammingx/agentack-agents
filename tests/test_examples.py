@@ -1,4 +1,4 @@
-"""Sample hours, address and prices on a new site: marked, never to Google, gone when the real ones come. Free: no model."""
+"""Example text is never published on a new site; on an older site that still shows some, it goes when the real detail comes. Free: no model."""
 
 import re
 
@@ -7,7 +7,7 @@ import pytest
 from agent import details, examples, jsonld, structure
 from agent.pipeline import Models, base_css, run_pipeline
 from agent.publisher import PublishResult
-from agent.schemas import MasterPlan, OwnerFact, Review, SiteFile, SiteFiles
+from agent.schemas import MasterPlan, Review, SiteFile, SiteFiles
 from tests.fakes import FakeAgenTack, FakeLLM, plan, review, site
 
 SAID = "A website for Crumb, a neighbourhood bakery. We bake rye bread, sourdough and cinnamon buns."
@@ -46,86 +46,40 @@ def text(f):
     return structure.text_of(f.content, structure.tree(f.content))
 
 
-def test_a_site_with_nothing_given_gets_marked_samples():
-    [f], kinds = examples.add([page(OURS + section("<h2>Find us</h2><p>On the corner.</p>", "find-us"))], the_plan(), SAID)
-    assert kinds == ["hours", "address", "prices"]
-    assert "<dd>Example: Monday to Friday, 9:00 to 17:00</dd>" in f.content and "<dd>Example: Your street 1, your city</dd>" in f.content
-    assert f.content.count("Example prices") == 1 and "Example: $" not in f.content
-    assert f.content.index("Example prices") < f.content.index('<ul class="menu">')
-    assert f.content.count('class="menu__price"') == 3
-    assert f.content.index("Example: Monday") > f.content.index('id="find-us"')
-
-
-def test_never_a_contact_a_link_a_review_or_anything_for_google():
-    [f], _ = examples.add([page(OURS)], the_plan(), SAID)
-    assert "<a" not in f.content and "@" not in f.content and "tel:" not in f.content and "★" not in f.content
-    assert jsonld.facts([f], "Crumb") is None
-    assert "Example" not in f.content[:f.content.index("<body>")]
-    real = f.model_copy(update={"content": f.content.replace("Example: Monday to Friday, 9:00 to 17:00", "Monday to Friday, 8:00 to 15:00")})
-    data = jsonld.facts([real], "Crumb")
-    assert data["openingHoursSpecification"] and "address" not in data
-
-
-def test_with_no_place_for_it_the_page_gets_one_and_the_menu_leads_there():
-    nav = '<nav class="site-nav"><ul><li><a href="#menu">Menu</a></li></ul></nav>'
-    [f], _ = examples.add([page(OURS, nav)], the_plan(), SAID)
-    assert '<section class="section section--tint" id="visit">' in f.content and '<a href="#visit">Visit us</a>' in f.content
-
-
-def test_no_prices_beside_items_the_owner_never_named():
-    [f], kinds = examples.add([page(section(menu(item("Butter croissant"), item("Almond Danish"))))], the_plan(), "A website for Crumb, a bakery, with the menu.")
-    assert "menu" in kinds and "prices" not in kinds and "Example menu" in f.content and "menu__price" not in f.content
-    [f], kinds = examples.add([page(section(menu(item("Rye bread"), item("Almond Danish"))))], the_plan(), SAID)
-    assert "prices" not in kinds and "menu" not in kinds  # half theirs: neither line would be true
-
-
-def test_two_columns_get_one_line_above_both():
-    cols = f'<div class="menu-cols"><div>{menu(item("Rye bread"))}</div><div>{menu(item("Sourdough"))}</div></div>'
-    [f], _ = examples.add([page(section(cols))], the_plan(), SAID)
-    assert f.content.count("Example prices") == 1 and '<p class="example-note">Example prices</p>\n<div class="menu-cols">' in f.content
-
-
-@pytest.mark.parametrize("said,none", [
-    ("Rye bread 4 euro, sourdough 6 euro.", {"prices"}), ("We are open from 8:00 to 15:00.", {"hours"}), ("We work evenings and Saturdays.", {"hours"}),
-    ("Find us at 4 Mill Street, York.", {"address"}), ("Please show no prices.", {"prices"}), ("Don't show the address.", {"address"}),
-])
-def test_what_the_owner_gave_or_does_not_want_gets_no_sample(said, none):
-    _, kinds = examples.add([page(OURS)], the_plan(), f"{SAID} {said}")
-    assert not none & set(kinds) and set(kinds) == {"hours", "address", "prices"} - none
-
-
-def test_a_fact_the_planner_heard_counts_too():
-    _, kinds = examples.add([page(OURS)], the_plan(owner_facts=[OwnerFact(kind="address", said="behind the old mill", label="Behind the old mill")]), SAID)
-    assert "address" not in kinds
-
-
-NO_INVENTING = {
-    "en": "Don't invent anything.", "hy": "Ոչինչ մի հորինիր։", "ru": "Ничего не выдумывай.", "uk": "Нічого не вигадуй.", "fa": "چیزی از خودت ننویس.",
-    "ar": "لا تخترع أي معلومات.", "es": "No inventes nada.", "fr": "N'invente rien.", "de": "Bitte nichts erfinden.", "pt": "Não inventes nada.",
-    "it": "Non inventare niente.", "tr": "Hiçbir şey uydurma.",
-}
-
-
-@pytest.mark.parametrize("said", [*NO_INVENTING.values(), "Do not make anything up.", "Please don't invent details like hours or awards.", "Only use the facts I gave.",
-                                  "No placeholder text.", "Without made-up prices.", "Never invent prices"])
-def test_dont_invent_means_none(said):
-    assert examples.refused(said) and examples.add([page(OURS)], the_plan(), f"{SAID} {said}")[1] == []
-
-
-@pytest.mark.parametrize("said", [SAID, "No reviews and no invented awards.", "Don't invent reviews.", "We never use fake flavours in reviews.", "Не придумывай отзывы.",
-                                  "We invented the seaweed loaf.", "Make up artist Anna"])
-def test_other_words_do_not_stop_them(said):
-    assert not examples.refused(said)
-
-
-def test_an_event_gets_none():
-    assert examples.add([page(OURS)], the_plan(style="event"), SAID)[1] == []
+SAMPLES = {lang: (t[0] + t[1], t[0] + t[2]) for lang, t in examples._T.items()}
 
 
 @pytest.mark.parametrize("lang", examples.LANGUAGES)
-def test_every_language_marks_reads_and_tells_its_own(lang):
-    [f], kinds = examples.add([page(section("<h2>x</h2><p>y</p>", "visit"))], the_plan(language=lang), "x")
-    assert kinds == ["hours", "address"] and examples.on_site([f]) == ["hours", "address"]
+def test_no_sample_a_model_writes_is_published_in_any_language(lang):
+    hours, address = SAMPLES[lang]
+    t = examples._T[lang]
+    rows = f"<dl class=\"fact-row\"><div><dt>{t[3]}</dt><dd>{hours}</dd></div><div><dt>{t[4]}</dt><dd>{address}</dd></div><div><dt>{t[4]}</dt><dd>{t[2]}</dd></div></dl>"
+    [f] = examples.strip([page(OURS + section(f"<h2>{t[5]}</h2>{rows}", "visit"))], "x")
+    assert not any(w in f.content for w in (hours, address, t[2], t[3], "fact-row")) and "Rye bread" in f.content
+
+
+@pytest.mark.parametrize("line", ["Your street 1, your city", "123 Main Street, Springfield", "[your address]", "{{phone number}}", "Your address here", "Example prices", "Example menu"])
+def test_a_template_line_without_the_word_example_goes_too(line):
+    [f] = examples.strip([page(section(f"<h2>Find us</h2><p>{line}</p><p>In the old town.</p>"))], "x")
+    assert line not in f.content and "In the old town." in f.content
+
+
+@pytest.mark.parametrize("line", ["For example, a rye loaf.", "We deliver to your address in Bristol.", "Bring your city map along.", "14 Main Street, York", "Your city break starts here.", "Example photos"])
+def test_ordinary_words_stay(line):
+    [f] = examples.strip([page(section(f"<p>{line}</p>"))], "x")
+    assert line in f.content
+
+
+def old_rows(lang="en"):
+    """What older versions of this builder put on a live site."""
+    t = examples._T[lang]
+    return f'<dl class="fact-row"><div><dt>{t[3]}</dt><dd>{t[0]}{t[1]}</dd></div><div><dt>{t[4]}</dt><dd>{t[0]}{t[2]}</dd></div></dl>'
+
+
+@pytest.mark.parametrize("lang", examples.LANGUAGES)
+def test_an_older_sites_samples_are_known_in_every_language(lang):
+    f = page(section(f"<h2>x</h2>{old_rows(lang)}", "visit"))
+    assert examples.on_site([f]) == ["hours", "address"]
     t = examples._T[lang]
     assert examples.marked(t[0] + t[1]) and examples.marked(t[0] + "anything") and examples.marked(t[6]) and examples.marked(t[7])
     told, ready = examples.line(["hours", "address", "prices"], lang, lang)
@@ -134,7 +88,8 @@ def test_every_language_marks_reads_and_tells_its_own(lang):
 
 
 def live():
-    return examples.add([page(OURS + section("<h2>Find us</h2>", "find-us"))], the_plan(), SAID)[0]
+    priced = section('<p class="example-note">Example prices</p>\n' + menu(item("Rye bread", "$12"), item("Sourdough", "$15"), item("Cinnamon buns", "$18")))
+    return [page(priced + section("<h2>Find us</h2>" + old_rows(), "find-us"))]
 
 
 def before(files):
@@ -183,17 +138,13 @@ def _run(request, body, site_id=None, current=None, planned=None):
     return events[-1].files, next(e.data for e in events if e.type == "summary")
 
 
-def test_a_build_adds_them_and_the_answer_asks_for_the_real_ones():
-    files, told = _run(SAID, HERO + OURS + section("<h2>Find us</h2><p>The corner with the blue door, near the park.</p>", "find-us"))
+def test_a_build_publishes_none_and_the_answer_asks_for_the_real_ones():
+    """The live guest house: "Address: Example: Your street 1, your city"."""
+    rows = '<dl class="fact-row"><div><dt>Address</dt><dd>Example: Your street 1, your city</dd></div><div><dt>Hours</dt><dd>Example: 9:00 to 17:00</dd></div></dl>'
+    files, told = _run(SAID, HERO + OURS + section("<h2>Visit us</h2>" + rows, "visit"))
     home = next(f.content for f in files if f.path == "index.html")
-    assert "Example: Your street 1, your city" in home and "Example prices" in home
-    assert "These are examples, marked on the site: opening hours, address, prices. Send me the real ones." in told["text"]
-    assert "delete the line “Example prices”" in told["text"]
-    assert {m["what"] for m in told["made_up"]} >= {"opening hours", "address", "prices"}
-    assert any(s["label"] == "Send the real details" for s in told["suggestions"])
-    ld = re.search(r"ld\+json[^>]*>(.*?)</script>", home, re.S)
-    assert not ld or "Your street" not in ld[1] and "opening" not in ld[1]
-    assert not re.search(r'<meta[^>]*Example', home)
+    assert not re.search(r"(?i)example|your street", home) and "Visit us" not in home and "menu__price" not in home
+    assert "address" in told["text"] and "opening hours" in told["text"] and "example" not in told["text"].casefold().split("for example")[0]
 
 
 def test_a_section_of_only_examples_may_go_when_the_real_details_stand_elsewhere():
@@ -209,30 +160,18 @@ def test_a_section_of_only_examples_may_go_when_the_real_details_stand_elsewhere
     assert [p.title for p in keep._parts([SiteFile(path="index.html", content=page(more))])] == ["Bread", "Visit us"]
 
 
-@pytest.mark.parametrize("said,style,opens,kinds", [
-    ("Harbour Plumbing. We work evenings and Saturdays. Call 020 7946 0123.", "clinic", "bold", []),
-    ("Lakeside House, a guesthouse with six rooms.", "local", "photo", ["address"])])
-def test_no_sample_that_makes_no_sense(said, style, opens, kinds):
-    p = MasterPlan.model_validate(plan(style=style, first_screen=opens, useful_details=["hours", "address"]))
-    page = SiteFile(path="index.html", content='<main><p>Call <a href="tel:02079460123">020 7946 0123</a></p></main>')
-    assert examples.wanted(p, said, [page]) == kinds
-
-
-def test_samples_the_builder_wrote_give_way_to_ours_each_in_its_place():
-    page = ('<main><section class="hero"><h1>Bread</h1></section><section class="section" id="hours"><div class="container"><h2>Opening hours</h2>'
+def test_samples_in_the_footer_and_half_a_row_go_with_their_headings():
+    html = ('<main><section class="hero"><h1>Bread</h1></section><section class="section" id="hours"><div class="container"><h2>Opening hours</h2>'
             '<dl class="fact-row"><div><dt>Example: Monday – Friday</dt><dd>Example: 7:00 – 18:00</dd></div><div><dt>Saturday</dt><dd>Example: 8:00 – 15:00</dd></div></dl></div></section>'
             '<section class="section" id="find-us"><div class="container"><p class="big-words">Come and find us.</p></div></section></main>'
             '<footer class="site-footer"><div class="container"><div><h3>Hours</h3><ul><li>Mon – Fri: Example 7:00 – 18:00</li></ul></div><p>For example, rye.</p></div></footer>')
-    p = MasterPlan.model_validate(plan(style="local", useful_details=["hours", "address"]))
-    [out], kinds = examples.add([SiteFile(path="index.html", content=page)], p, "a bakery")
-    html = out.content
-    assert html.count("Example:") == 2 and "<h3>Hours</h3>" not in html and "For example, rye." in html and set(kinds) == {"hours", "address"}
-    assert html.index("Example: Monday to Friday, 9:00") < html.index("Come and find us") < html.index("Example: Your street 1")
+    [out] = examples.strip([SiteFile(path="index.html", content=html)], "a bakery")
+    assert "Example" not in out.content and "<h3>Hours</h3>" not in out.content and "For example, rye." in out.content and "Come and find us." in out.content
 
 
 def test_a_day_off_nobody_told_us_goes():
     page = '<section id="hours"><div class="container"><h2>When</h2><dl><div><dt>Monday</dt><dd>Closed</dd></div></dl></div></section>'
-    assert "Closed" not in examples._only_ours(page, "en", "a bakery") and "Closed" in examples._only_ours(page, "en", "closed on Mondays")
+    assert "Closed" not in examples._stripped(page, "a bakery") and "Closed" in examples._stripped(page, "closed on Mondays")
 
 
 # ---- a message with only the real details changes only them --------------------------------------------------------------

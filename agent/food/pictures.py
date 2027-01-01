@@ -135,7 +135,7 @@ def _agreeing(fits, moment_query: str, agrees):
         answer = fits(data, query)
         return answer if not answer or query != moment_query else agrees(data)
 
-    both.seen, both.strong = getattr(fits, "seen", {}), getattr(fits, "strong", {})
+    both.seen, both.strong, both.off_tags = getattr(fits, "seen", {}), getattr(fits, "strong", {}), getattr(fits, "off_tags", None)
     return both
 
 

@@ -1,5 +1,6 @@
 """The honest summary (Milestone 5, feature 4): made_up, summary, suggestions. No network."""
 
+from agent import details
 from agent.events import validate
 from agent.pipeline import OWN_PHOTOS, Models, run_pipeline, summary_event
 from agent.schemas import MadeUp, MasterPlan, Review, SiteFiles
@@ -22,6 +23,10 @@ def run(llm, **kwargs):
     return list(run_pipeline("a bakery", llm=llm, agentack=FakeAgenTack().client(), models=MODELS, **kwargs))
 
 
+# The requests here name no phone, WhatsApp, email or address: the answer says what helps most (agent/details.py most_useful).
+USEFUL, ADD = details.most_useful("a bakery", "local", "en")
+
+
 def test_summary_comes_right_before_published_and_keeps_the_builders_words():
     built = honest_site(
         summary="A two-page site for Padaria Sol. The name, hours and phone are made up.",
@@ -31,11 +36,11 @@ def test_summary_comes_right_before_published_and_keeps_the_builders_words():
     assert [e.type for e in events][-3:] == ["summary", "preview", "published"]
     summary = next(e.data for e in events if e.type == "summary")
     assert summary == {
-        "text": "A two-page site for Padaria Sol. The name, hours and phone are made up.",
+        "text": f"A bakery in Lisbon. {USEFUL}",
         "made_up": MADE_UP,
         "suggestions": [
+            *ADD,
             {"label": "Add real shop details", "message": "Here are my real details: name, hours, phone."},
-            OWN_PHOTOS,
         ],
     }
     assert validate("summary", summary) == []
@@ -58,17 +63,17 @@ def test_summary_is_cut_to_the_contract():
 def test_empty_summary_and_no_suggestions_get_honest_defaults():
     events = run(FakeLLM([(MasterPlan, plan()), (SiteFiles, honest_site()), (Review, review())]))
     summary = next(e.data for e in events if e.type == "summary")
-    assert summary["text"] == "Padaria Sol: 2 pages. Some details are made up; replace them with real ones."
+    assert summary["text"] == f"Padaria Sol: 2 pages. Some details are made up; replace them with real ones. {USEFUL}"
     assert summary["suggestions"] == [
+        *ADD,
         {"label": "Add real details", "message": "Here are my real details: Business name, Opening hours, Phone:"},
-        OWN_PHOTOS,
     ]
 
 
 def test_nothing_made_up_means_no_made_up_suggestion():
     events = run(FakeLLM([(MasterPlan, plan()), (SiteFiles, honest_site(made_up=[])), (Review, review())]))
     summary = next(e.data for e in events if e.type == "summary")
-    assert summary["made_up"] == [] and summary["suggestions"] == [OWN_PHOTOS]
+    assert summary["made_up"] == [] and summary["suggestions"] == [*ADD, OWN_PHOTOS]
 
 
 def test_own_photos_mean_no_photo_suggestion_and_follow_ups_get_none():
@@ -124,7 +129,7 @@ def test_summary_is_stored_as_the_services_message_and_used_next_time(tmp_path):
     chat_id = events[0][1]["chat_id"]
     chat = env.client.get(f"/v1/chats/{chat_id}", headers=AUTH).json()
     summary_message = chat["messages"][1]
-    assert summary_message["role"] == "service" and summary_message["text"] == "Two pages for Padaria Sol."
+    assert summary_message["role"] == "service" and summary_message["text"] == f"Two pages for Padaria Sol. {USEFUL}"
     assert summary_message["made_up"] == MADE_UP and summary_message["suggestions"]
     assert chat["messages"][2]["text"].startswith("Published version 1:")
 

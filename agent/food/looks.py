@@ -21,13 +21,14 @@ PALETTES = {
 }
 
 # Each look in several strong colours, so two places side by side don't look alike. The first is the look's own. The
-# poster is the accent in the light looks and `pop` in the dark one.
+# poster is the accent in the light looks and `pop` in the dark one. The morning look's page is warm cream, so its tints are warm
+# too, also beside a blue or green accent: a cool blue disc on cream looked like a mistake.
 TONES: dict[str, dict[str, dict[str, str]]] = {
     "morning": {
         "terracotta": {},
         "saffron": {"accent": "#f0ae2e", "on-accent": "#2b190f", "pop": "#c4431f", "tint": "#fae5b4", "deep": "#3a210a", "line": "#e8cf96"},
-        "cobalt": {"accent": "#2447a3", "on-accent": "#fff8ee", "pop": "#f6b93f", "tint": "#dfe5f2", "deep": "#14234d", "line": "#c5cee3", "on-deep-muted": "#b9c4e0"},
-        "petrol": {"accent": "#0e5d64", "on-accent": "#fff8ee", "pop": "#f79a68", "tint": "#d6e6e1", "deep": "#0a3237", "line": "#b9d0ca", "on-deep-muted": "#a9c9c8"},
+        "cobalt": {"accent": "#2447a3", "on-accent": "#fff8ee", "pop": "#f6b93f", "tint": "#f5e4c3", "deep": "#14234d", "line": "#e3d0a9", "on-deep-muted": "#b9c4e0"},
+        "petrol": {"accent": "#0e5d64", "on-accent": "#fff8ee", "pop": "#f79a68", "tint": "#f6dfcb", "deep": "#0a3237", "line": "#e5cdb6", "on-deep-muted": "#a9c9c8"},
         "berry": {"accent": "#8b2150", "on-accent": "#fff8ee", "pop": "#f5a9a8", "tint": "#f6dddb", "deep": "#3b0f25", "line": "#e6c3c3", "on-deep-muted": "#dfb9c6"},
         "olive": {"accent": "#5a6120", "on-accent": "#fffaea", "pop": "#f4c552", "tint": "#e9e7c6", "deep": "#2a2d10", "line": "#d2d1a6", "on-deep-muted": "#cfcfa4"},
     },

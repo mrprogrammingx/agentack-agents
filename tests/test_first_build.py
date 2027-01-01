@@ -77,10 +77,10 @@ def test_the_headline_asked_for_is_found_in_every_kind_of_quotes(request_, h1):
 
 def test_an_event_never_says_tonight_by_itself_and_its_headline_is_never_cut():
     request = "A page for our garden party on 14 August at 19:00."
-    html = _build(request, HERO.format("Dinner under the trees tonight") + section("<h2>Food</h2><p>Join us tonight at the long table. Bring a chair.</p><p>There is bread.</p>"),
-                  planned=plan(headline="Dinner under the garden trees"))
+    html = _build(request, HERO.format("A long table under the trees tonight") + section("<h2>Food</h2><p>Join us tonight at the long table. Bring a chair.</p><p>There is bread.</p>"),
+                  planned=plan(headline="A table under the garden trees"))
     text = facts.page_words(html)
-    assert "tonight" not in text and _h1(html) == "Dinner under the garden trees" and "Bring a chair" in text
+    assert "tonight" not in text and _h1(html) == "A table under the garden trees" and "Bring a chair" in text
 
 
 def test_a_headline_with_no_other_words_for_it_takes_the_sites_name_not_half_a_line():
