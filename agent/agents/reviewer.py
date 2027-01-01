@@ -47,6 +47,7 @@ def review(
     doubts: list[str] | None = None,
     limits: Limits | None = None,
     asked: list[Issue] | None = None,
+    design: str = "",
 ) -> Review:
     """`asked`: after a fix round, what the Builder was told to fix. This look is then about those issues and what the
     fix broke: a fresh opinion at every look sent each live build round twice."""
@@ -63,7 +64,9 @@ def review(
         parts.append("## Account limits\nNever ask for something these forbid; the site is right to do without it.\n" + limits.describe())
     if images:
         parts.append("## The person's images\n" + "\n".join(note.line() for note in images))
-    if note := styles.REVIEWER_NOTES.get(plan.style):
+    if design:
+        parts.append(f"## Design\n{design}")
+    elif note := styles.REVIEWER_NOTES.get(plan.style):
         changed = " The person asked for this new look, so a changed layout and styling is right." if restyle else ""
         parts.append(f"## Design style: {plan.style}\n{note}{changed}")
     if doubts:

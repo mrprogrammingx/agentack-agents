@@ -54,6 +54,14 @@ class FakeLLM:
             # And for the check of every sentence (agent/invented.py): unless scripted, nothing is invented.
             if schema.__name__ == "FactCheck" and not (self.script and self.script[0][0].__name__ == "FactCheck"):
                 return {"texts": [{"id": i, "kind": "ok"} for i in range(1, 400)]}
+            # Is this dish on the stock photo (agent/food/pictures.dish_checker): yes, as for PhotoFit.
+            if schema.__name__ == "DishFit" and not (self.script and self.script[0][0].__name__ == "DishFit"):
+                return {"one": True, "same": "yes"}
+            if schema.__name__ == "SceneFit" and not (self.script and self.script[0][0].__name__ == "SceneFit"):
+                return {"agrees": True}
+            # The looks at the owner's photos and logo on a food site: unless scripted, nobody can tell.
+            if schema.__name__ in ("OwnPhoto", "LogoWords") and not (self.script and self.script[0][0].__name__ == schema.__name__):
+                return schema().model_dump()
             self.calls.append(Call(model, schema.__name__, messages[-1]["content"]))
             assert self.script, f"unexpected LLM call for {schema.__name__}"
             expected, response = self.script.pop(0)

@@ -52,6 +52,7 @@ class Env:
             agent_ip_hash_salt="test-ip-salt",
             agent_client_ip_header="CF-Connecting-IP",
             agent_sse_ping_seconds=0.05,
+            agent_food_design=False,  # the scripts here are a Builder's; tests/test_food_build.py has the food design
             llm_model_planner="m-plan",
             llm_model_builder="m-build",
             llm_model_reviewer="m-review",

@@ -23,6 +23,8 @@ from agent import stock as stock_photos
 from agent.questions import about_the_questions, kinds_skipped, needed, with_contact_question, with_kinds_question
 from agent.agents import builder, planner, reviewer
 from agent.design import styles
+from agent.food import build as food_build
+from agent.food.pictures import dish_checker, scene_checker
 from agent.events import clip, clip_list
 from agent.llm import FallbackLLM, LLMClient, LLMError
 from agent.screenshots import Screened
@@ -145,6 +147,7 @@ def run_pipeline(
     by_hand: owner_edits.Edits | None = None,
     base_version: int | None = None,
     repair_seconds: float = REPAIR_SECONDS,
+    food_design: bool = False,
 ) -> Iterator[Event]:
     """Run the whole pipeline.
 
@@ -166,7 +169,8 @@ def run_pipeline(
     returns the pictures to use; they join `images`. `left_out_pictures` (left out, over the limit, not checked) carries an
     earlier run's counts over a round of questions. `by_hand`: what the owner changed on the live site outside the
     chat; the change keeps it (agent/owner_edits.py). `base_version`: the version `current_files` are; the update is
-    refused by AgenTack if the site has another by then.
+    refused by AgenTack if the site has another by then. `food_design`: a new site for a food place is drawn by code in the
+    handmade design (agent/food/); off, or when that doesn't fit, it is built like any other.
     """
     llms = llm if isinstance(llm, LLMs) else LLMs(llm, llm, llm)
     try:
@@ -181,7 +185,7 @@ def run_pipeline(
                 for event in _run(
                     request, llms, agentack, models, site_id, current_files, allow_name, limits,
                     ask, draft_plan, answers, images or [], made_up, before_build, stock, draw, changes_only,
-                    fix_changes_only, screen, left_out_pictures, history, by_hand, base_version, repair_seconds,
+                    fix_changes_only, screen, left_out_pictures, history, by_hand, base_version, repair_seconds, food_design,
                 ):
                     if event.type in ("questions", "published", "refused", "failed"):
                         outcome = event.type
@@ -243,7 +247,7 @@ def make_llms(settings, transport=None, bedrock_client=None) -> LLMs:
 def _run(
     request, llms: LLMs, agentack, models, site_id, current_files, allow_name, limits,
     ask, draft_plan, answers, images, made_up, before_build, stock=None, draw=None, changes_only=False,
-    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0), history="", by_hand=None, base_version=None, repair_seconds: float = REPAIR_SECONDS,
+    fix_changes_only=False, screen=None, left_out_pictures=(0, 0, 0), history="", by_hand=None, base_version=None, repair_seconds: float = REPAIR_SECONDS, food_design=False,
 ) -> Iterator[Event]:
     follow_up = site_id is not None
     by_hand = by_hand or owner_edits.Edits()
@@ -288,7 +292,12 @@ def _run(
     # Code has the last word on the style: an unknown one gets the default, and a follow-up keeps the site's
     # own unless the person asked for another look.
     plan = plan.model_copy(update={"style": styles.choose(plan.style, request, current_style)})
+    # A site in the handmade food design keeps it (its own base.css included), unless another look is asked for.
+    food_css = food_build.design_css(current_files or []) if follow_up else None
+    if food_css is not None and not plan.style and styles.asks_new_look(request):
+        plan = plan.model_copy(update={"style": "local"})
     restyle = follow_up and plan.style != current_style
+    food_css = None if restyle else food_css
     lacks: list[str] = []  # what a new site needs and the person didn't give: "contact", "address"
     no_hours = False  # a new site whose owner gave none: none is written, and nobody is sent back to write them
     said: str | None = None  # a new site's request and every answer: a shop's tiles name their kinds from these
@@ -337,7 +346,47 @@ def _run(
             log.info("pipeline.unfit_pictures count=%d", len(off))
     not_hero = off | quality.heavy_images(own)
     own_photos = any(f.path not in not_hero for f in own)
-    if stock is not None and not follow_up and not own_photos and plan.photo_queries:
+    # What the person wrote, answers included: the facts a new site may state (numbers, addresses).
+    given = "\n".join([request, *(a["answer"] for a in _answers(answers) if a.get("own"))])
+    food, food_built, food_reader, begun = None, None, None, False
+    if food_design and not follow_up and food_build.wanted(plan, said):
+        yield Event("building")
+        begun = True
+        food_reader = invented.Checker(llms.builder, models.builder, f"{history}\n{given}".strip(), plan.site_name, {},
+                                       backup=(llms.reviewer, models.reviewer), readings=2)
+
+        def read(files: list[SiteFile]) -> list[SiteFile]:
+            with _timed("fact_check"):
+                files = food_reader.clean(files)[0]
+            files = wording.strip_claims(orders.clean(files, given, [], {}, plan.site_name), given, headings=True)[0]
+            return files if hours.gave(f"{history}\n{given}\n{said}") else hours.only_given(files, f"{history}\n{given}\n{said}", {})[0]
+
+        owner_said = facts.collect(first_plan, given)
+        food = food_build.FoodSite(
+            llms.builder, models.builder,
+            plan.model_copy(update={"owner_facts": [v for f in owner_said if (v := facts.for_visitors(f, plan.language, plan.request_language or plan.language, orders.makes_sites(given))) is not None]}),
+            request, said, guest=limits.kind == "trial", limits=limits, clean=read, owner=owner_said, images=images, leave_out=off,
+            stock=None if own_photos else stock, exactly=dish_checker(llms.reviewer, models.reviewer, f"{plan.site_name}: {plan.summary}"),
+            fits=photo_checker(llms.reviewer, models.reviewer, plan.summary or plan.site_name, language=plan.language, mood=plan.tone),
+            agrees=scene_checker(llms.reviewer, models.reviewer), eyes=(llms.reviewer, models.reviewer),
+        )
+        try:
+            with _timed("food"):
+                food_built = food.first()
+            images = food.images
+            off = food.unshown  # every other one is on the pages
+            food_reader.fine |= {w for text in food.labels().values() for w in text.split("\n")}
+            plan = plan.model_copy(update={"style": "local", "pages": food.pages(plan), "color_palette": food.colours(), "typography": food.typefaces()})
+        except food_build.NotThisDesign as exc:
+            log.info("food.not_used reason=%s", exc)
+            food = None
+        except LLMError as exc:  # no content that fits: the site is built like any other
+            log.warning("food.not_used reason=%s", exc.code)
+            food = None
+        except (ValueError, OSError) as exc:  # a text the design can't take
+            log.warning("food.not_used reason=%s", type(exc).__name__)
+            food = None
+    if food is None and stock is not None and not follow_up and not own_photos and plan.photo_queries:
         with _timed("stock"):
             # A shop's searches are the store and then one per kind of thing sold: those kinds are what a photo
             # may show, so a clothes rack on a grocery's site is turned down (in code by its tags, then by the model).
@@ -372,14 +421,18 @@ def _run(
     carry = [f for f in current_files or [] if (f.encoding == "base64" or f.path in their_files) and f.path not in new_paths] + image_files
     # The starter design system: every new site gets it; an existing site keeps it up to date if it has it.
     own_base = next((f for f in current_files or [] if f.path == autofix.BASE_CSS and f.path in by_hand.files), None)
-    if own_base is not None and not restyle:  # the owner changed it: theirs stays
+    if food is not None:  # its own design, written with its pages
+        pass
+    elif food_css is not None:
+        carry = [f for f in carry if f.path != autofix.BASE_CSS] + [own_base or food_css]
+    elif own_base is not None and not restyle:  # the owner changed it: theirs stays
         carry = [f for f in carry if f.path != autofix.BASE_CSS] + [own_base]
     elif not follow_up or any(f.path == autofix.BASE_CSS for f in current_files or []):
         carry = [f for f in carry if f.path != autofix.BASE_CSS] + [base_css(plan.style, 3 if not follow_up or restyle or styles.asks_new_look(request) else styles.look_of(current_files or []))]
     carry_paths = {f.path for f in carry}
     # Our own sites (with base.css) are drawn in a browser before publishing; the person's own uploaded
     # sites are theirs, so only the static checks look at those.
-    ours = any(f.path == autofix.BASE_CSS for f in carry)
+    ours = food is not None or any(f.path == autofix.BASE_CSS for f in carry)
     before = {f.path: f.content for f in current_files or [] if f.encoding == "utf8"}
     heavy = quality.heavy_images(carry)
     notes = [_role_note(n, heavy, off) for n in notes]
@@ -403,7 +456,7 @@ def _run(
 
     def as_published(files: list[SiteFile]) -> list[SiteFile]:
         """A new site of ours as code will finish it: what the checks and the Reviewer judge, and what goes out."""
-        if not ours or follow_up:
+        if not ours or follow_up or food is not None:
             return files
         files = pages.no_stub_sections(pages.no_untold_times(files, given))
         files = pages.no_repeat_visit(pages.lean_home(pages.short_list(pages.only_planned(files, plan))))
@@ -458,9 +511,7 @@ def _run(
     }
     uploaded = {f.path for f in carry}
     allowed_urls = frozenset(re.findall(r"https://[^\s\"'<>)]+", request))
-    # What the person wrote, answers included: the facts a new site may state (numbers, addresses).
-    given = "\n".join([request, *(a["answer"] for a in _answers(answers) if a.get("own"))])
-    # ... and, on a change, what the pages already said.
+    # What they wrote (`given`, above) and, on a change, what the pages already said.
     known = " ".join([given, *(quality.page_text(h) for p, h in before.items() if checks.extension(p) == "html")])
     # WhatsApp's green: only if asked for, now or (a follow-up) before, when the site already has it.
     green = autofix.asks_whatsapp_green(given) or any(
@@ -483,7 +534,7 @@ def _run(
 
     def for_visitors_only(files: list[SiteFile]) -> list[SiteFile]:
         """No instruction from the request, and the headline the person quoted, word for word."""
-        return orders.keep_headline(orders.clean(files, given, told_us, before, plan.site_name), asked_headline)
+        return orders.keep_headline(orders.clean(files, given, told_us, food.labels() if food is not None else before, plan.site_name), asked_headline)
 
     def no_empty_values(files: list[SiteFile]) -> list[SiteFile]:
         return [f.model_copy(update={"content": bare.empty_values(f.content)}) if f.encoding == "utf8" and checks.extension(f.path) == "html"
@@ -493,7 +544,8 @@ def _run(
         if not ours:
             return files
         if not follow_up:
-            files = bare.no_made_up_map(files, given, any(f.kind.strip().lower() == "address" for f in first_plan.owner_facts))
+            files = bare.no_made_up_map(files, given, any(f.kind.strip().lower() == "address" for f in first_plan.owner_facts)
+                                          or food is not None and bool(food.content.address))  # compared with their words (agent/food/write.grounded)
         return bare.working_links(files, before if follow_up else None)
 
     def put_back_facts(files: list[SiteFile]) -> list[SiteFile]:
@@ -504,6 +556,8 @@ def _run(
     def code_fixes(files: list[SiteFile], issues: list[Issue]) -> list[SiteFile]:
         """What the checks found and code can put right (agent/mend.py): a paid round is for what needs writing."""
         nonlocal form_left_out
+        if food is not None or food_css is not None:  # its pages are code's own, and have none of the usual parts
+            return files
         mine = [i for i in issues if i.path and before.get(i.path) != next((f.content for f in files if f.path == i.path), None)]
         files, form = mend.mend(files, mine, logos=logos, uploaded=uploaded, not_hero=heavy | off | not_first,
                                 given=None if follow_up else given, allowed=allowed_urls, trial=limits.trial_rules,
@@ -536,9 +590,9 @@ def _run(
     def do_review(attempt: _Attempt) -> Review:
         with _timed("reviewing"):
             return reviewer.review(
-                llms.reviewer, models.reviewer, request, plan, owner_edits.brief(as_published(attempt.files), their_files), follow_up,
+                llms.reviewer, models.reviewer, request, plan, food_build.without_css(owner_edits.brief(as_published(attempt.files), their_files)), follow_up,
                 made_up=attempt.built.made_up, images=notes, restyle=restyle, doubts=attempt.doubts, limits=limits,
-                asked=issues if attempt.round else None,
+                asked=issues if attempt.round else None, design=food.review_note() if food is not None else food_build.REVIEW_NOTE if food_css is not None else "",
             )
 
     def put_right(attempt: _Attempt) -> None:
@@ -623,7 +677,7 @@ def _run(
         by_owner = [("fact", w.text) if what == "gone" else ("back", w.was) for what, w in guard.missing(attempt.files)]
         return [*by_owner, *keep.lost(live, attempt.files, asked, guarded)], bad
 
-    checker = invented.Checker(llms.builder, models.builder, f"{history}\n{known}".strip(), plan.site_name, before,
+    checker = food_reader or invented.Checker(llms.builder, models.builder, f"{history}\n{known}".strip(), plan.site_name, before,
                                menu=not follow_up and "menu" in examples.wanted(plan, given, []), backup=(llms.reviewer, models.reviewer), readings=1 if follow_up else 2)
 
     def only_theirs(files: list[SiteFile], round_: int) -> list[SiteFile]:
@@ -654,18 +708,19 @@ def _run(
     repaired: _Attempt | None = None  # the attempt a fix round starts from
     while True:
         if rounds == 0:
-            yield Event("building")
+            if not begun:
+                yield Event("building")
         else:
             yield Event("fixing", {"n_issues": len(issues), "round": rounds})
         built = None
         try:
             with _timed("building"):
                 built = yield from _build_streaming(
-                  lambda on_file: builder.build(
+                  (lambda on_file: food.again(issues) if rounds else food_built) if food is not None else lambda on_file: builder.build(
                       llms.builder, models.builder, plan, request, issues, base,
                       limits=limits, images=notes, made_up=made_up, on_file=on_file, base_css=ours, restyle=restyle,
-                      changes_only=changes_only or (fix_changes_only and rounds > 0),
-                      previous=repaired.built if repaired else None,
+                      changes_only=changes_only or food_css is not None or (fix_changes_only and rounds > 0),
+                      previous=repaired.built if repaired else None, design=food_build.CHANGE_NOTE if food_css is not None else "",
                   ),
                   rounds,
               )
@@ -678,7 +733,10 @@ def _run(
             # Before the clean-up as well, which writes the share card and the like from the pages' own words.
             start = guard.restore([f for f in built.files if f.path not in carry_paths and f.encoding == "utf8"] + carry)
             files = no_empty_values(for_visitors_only(start))
-            files, fixed = autofix.autofix(
+            files, fixed = autofix.autofix_food(
+                files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language, alts=alts,
+                allow_svg="svg" in limits.extensions and share.FAVICON not in by_hand.gone, allow_scripts=not limits.trial_rules,
+            ) if food is not None or food_css is not None else autofix.autofix(
                 files, site_name=plan.site_name, logos=logos, uploaded=uploaded, language=plan.language,
                 allow_svg="svg" in limits.extensions and share.FAVICON not in by_hand.gone, allow_scripts=not limits.trial_rules, whatsapp_green=green,
                 heavy=heavy, given=given, off=off, said=said, not_first=not_first, no_contact="contact" in lacks,
@@ -884,7 +942,9 @@ def _run(
         if chosen.files != was:
             chosen.files = whole(chosen.files, was)
         # Samples of what a new site still lacks, clearly marked; on a change, the real detail in place of its sample.
-        if ours and not follow_up:
+        if food is not None:  # a part the owner gave nothing for is not there, so no sample stands in for it
+            pass
+        elif ours and not follow_up:
             chosen.files, samples = examples.add(chosen.files, plan, given)
             if samples:
                 log.info("pipeline.examples kinds=%s", ",".join(samples))

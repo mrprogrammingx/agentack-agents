@@ -414,6 +414,38 @@ def autofix(
     return out, list(dict.fromkeys(notes))
 
 
+def autofix_food(
+    files: list[SiteFile], *, site_name: str = "", logos: set[str] | None = None, uploaded: set[str] | None = None, language: str = "",
+    allow_svg: bool = True, allow_scripts: bool = True, alts: dict[str, str] | None = None, site_url: str | None = None,
+) -> tuple[list[SiteFile], list[str]]:
+    """`autofix` for a site in the handmade food design (agent/food/), new or changed: its pages have their own header,
+    buttons and sections, so nothing of the usual layout is put into them. What doesn't depend on the layout is the same:
+    the design's stylesheet is linked, no invented logo, phone numbers and links to other sites work, and the share card,
+    icon, data for Google and robots.txt are there."""
+    out = []
+    for f in files:
+        if f.encoding != "utf8" or extension(f.path) != "html":
+            out.append(f)
+            continue
+        html = link_base_css(f.content, f.path)
+        html = _IMG.sub(lambda m: _logo_img(m.group(0), f.path, logos, site_name), html)
+        html = new_tab_links(link_phones(html), site_url)
+        out.append(f.model_copy(update={"content": html}) if html != f.content else f)
+    notes = ["put links and logos right"] if out != files else []
+    out = true_alts(out, alts or {})
+    out, more = share.apply(out, site_name=site_name, language=language, uploaded=uploaded, allow_svg=allow_svg, site_url=site_url)
+    notes += more
+    if allow_scripts:
+        out, more = jsonld.apply(out, site_name=site_name)
+        notes += more
+    else:
+        out = jsonld.remove(out)
+    if not any(f.path == ROBOTS for f in out):
+        out.append(SiteFile(path=ROBOTS, content=ROBOTS_TEXT, encoding="utf8"))
+        notes.append("added robots.txt")
+    return out, notes
+
+
 _A_TAG = re.compile(r"""<a\b(?:[^>"']|"[^"]*"|'[^']*')*>""", re.I)
 _TARGET = re.compile(r"""\s+target\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
 _REL = re.compile(r"""(\brel\s*=\s*)(["'])(.*?)\2""", re.I | re.S)

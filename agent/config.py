@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     # True: every site we build is drawn in a real browser (agent/render.py) before publishing, and a
     # site drawn broken is not published. Needs Chromium, which the Docker image installs.
     agent_draw_check: bool = True
+    # True: a new site for a café, bakery, restaurant or the like is drawn by code in the handmade design (agent/food/).
+    # False: every site is built by the Builder, as before. Sites already built keep their design either way.
+    agent_food_design: bool = True
     # True: a change starts from the live files, keeps what the owner changed there by hand (agent/owner_edits.py) and
     # is published only if the site is still that version. False: from the chat's own copy, as before.
     agent_read_live_site: bool = True

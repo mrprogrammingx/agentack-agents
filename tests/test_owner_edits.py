@@ -1,8 +1,9 @@
 """What the owner changed on the live site outside the chat survives the next AI change (agent/owner_edits.py). Free: no model."""
 
 import base64
-import re
 import json
+import re
+from datetime import date
 
 import httpx
 import pytest
@@ -296,9 +297,10 @@ OURS = [*files(), base_css("local"), SiteFile(path="robots.txt", content=autofix
 
 
 def test_our_clean_up_does_not_undo_the_owners_changes(tmp_path):
-    foot = '<footer class="site-footer"><div class="container"><p>© 2026 North Chair</p></div></footer>'
+    year = date.today().year  # ours follows the calendar; the owner's own year stays
+    foot = f'<footer class="site-footer"><div class="container"><p>© {year} North Chair</p></div></footer>'
     shop = Shop(tmp_path, first=[f.model_copy(update={"content": f.content.replace("</body>", foot + "</body>")}) if f.path.endswith("html") else f for f in OURS])
-    shop.by_hand("index.html", swap=("© 2026 North Chair", "© 2019 North Chair"))
+    shop.by_hand("index.html", swap=(f"© {year} North Chair", "© 2019 North Chair"))
     shop.by_hand("index.html", swap=("A barber shop with hot towels on the shelf.", "Our address is not yet provided, please ask for it."))
     shop.by_hand("styles.css", shop.live["styles.css"] + ".for-later{color:#123456}")
     shop.by_hand("robots.txt", None)

@@ -940,6 +940,7 @@ def create_app(
                 changes_only=settings.llm_edit_mode == "patch" or bool(job["site_id"] and job["files"] and not owner_edits.built_here(job["files"])),
                 fix_changes_only=settings.llm_fix_mode == "patch",
                 on_usage=on_usage,
+                food_design=settings.agent_food_design,
             )
             for event in pipeline_events:
                 seen.add(event.type)  # before anything that could fail: a published site is delivered

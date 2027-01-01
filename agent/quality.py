@@ -389,7 +389,7 @@ def heavy_images(files: list[SiteFile]) -> set[str]:
     person's own, never a logo or a stock photo. Cropping one cuts its words, so it is shown whole."""
     out = set()
     for f in files:
-        if f.encoding != "base64" or is_logo_path(f.path) or f.path.startswith("images/stock-"):
+        if f.encoding != "base64" or is_logo_path(f.path) or f.path.startswith(("images/stock-", "images/design-")):
             continue
         try:
             data = base64.b64decode(f.content)
@@ -449,7 +449,7 @@ def _hero_has_picture(html: str) -> bool:
         return True
     end = _SECTION_EDGE.search(html, m.end())
     inner = html[m.start(): end.start() if end else len(html)]
-    return bool(re.search(r"<img\b|url\(", inner, re.I))
+    return bool(re.search(r"<img\b|url\(|<svg class=\"motif", inner, re.I))  # a drawn poster is the picture (agent/food/shapes.py)
 
 
 class _Scan(HTMLParser):
